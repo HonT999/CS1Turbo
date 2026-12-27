@@ -1,0 +1,19 @@
+# Build outputs
+build/
+*.dll
+*.pdb
+
+# Personal backups, saves & logs
+benchmarks/backup/
+*.crp
+*.cgs
+*.log
+hw_telemetry.txt
+CS1Turbo_BenchRequest.json
+CS1Turbo_Config.xml
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.user
+*.suo

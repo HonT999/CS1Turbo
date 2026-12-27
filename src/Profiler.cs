@@ -1,0 +1,540 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using HarmonyLib;
+using UnityEngine;
+
+namespace CS1Turbo
+{
+    public struct CategoryDrawCalls
+    {
+        public string Name;
+        public int DefaultCalls;
+        public int LodCalls;
+        public int BatchedCalls;
+        public int OverlayCalls;
+
+        public int Total
+        {
+            get { return DefaultCalls + LodCalls + BatchedCalls + OverlayCalls; }
+        }
+    }
+
+    public struct ProfilerSnapshot
+    {
+        public float CurrentFps;
+        public float AvgFps;
+        public float MinFps;
+        public float OnePercentLowFps;
+        public float ZeroOnePercentLowFps;
+        public float FrameTimeMs;
+        public float SimStepMs;
+        public float RenderSubmitMs;
+        public float SimTicksPerSec;
+        public float SimSpeedRatio;
+        public int TotalDrawCalls;
+        public int DefaultDrawCalls;
+        public int LodDrawCalls;
+        public int BatchedDrawCalls;
+        public int OverlayDrawCalls;
+        public float ManagedHeapMB;
+        public float WorkingSetMB;
+        public float GcAllocKBPerSec;
+        public int GcGen0Delta;
+        public int GcGen1Delta;
+        public int GcGen2Delta;
+        public float CpuTotalPct;
+        public float CpuMaxCorePct;
+        public float Gpu3DPct;
+        public float VramDedicatedMB;
+        public float VramSharedMB;
+        public float CurrentResScale;
+        public int ShadowCascades;
+        public float ShadowDistance;
+        public string Bottleneck;
+        public bool IsPaused;
+    }
+
+    public class Profiler
+    {
+        private const int RingSize = 2048;
+        private readonly float[] _frameTimesMs = new float[RingSize];
+        private readonly float[] _sortScratch = new float[RingSize];
+        private int _ringIdx = 0;
+        private int _ringCount = 0;
+
+        // Per-frame timing
+        private float _smoothedFrameMs = 16.67f;
+        private static readonly Stopwatch _simWatch = new Stopwatch();
+        private static float _simAccumMs = 0f;
+        private static int _simAccumCount = 0;
+        private static readonly object _simLock = new object();
+
+        private readonly Stopwatch _renderWatch = new Stopwatch();
+        private float _renderAccumMs = 0f;
+        private int _renderAccumCount = 0;
+        private bool _camHooked = false;
+
+        // Simulation tick tracking
+        private uint _lastSimFrame = 0;
+        private float _lastSampleTime = 0f;
+
+        // GC & memory
+        private long _lastHeapBytes = 0;
+        private int _lastGen0 = 0;
+        private int _lastGen1 = 0;
+        private int _lastGen2 = 0;
+        private Process _selfProc;
+
+        // External telemetry sidecar (written by scripts\telemetry_collector.ps1)
+        private string _sidecarPath;
+        private float _lastSidecarPoll = -10f;
+        private float _extCpuTotal = -1f;
+        private float _extCpuMaxCore = -1f;
+        private float _extGpu3D = -1f;
+        private float _extVramDed = -1f;
+        private float _extVramShared = -1f;
+
+        // Draw calls
+        private readonly List<CategoryDrawCalls> _categories = new List<CategoryDrawCalls>(16);
+        private float _lastDrawCallPoll = -10f;
+        private static readonly FieldInfo _renderablesField = typeof(RenderManager).GetField("m_renderables", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+        // Recording buffer for benchmark CSV/JSON export
+        private bool _recording = false;
+        private readonly List<float> _recFrameTimes = new List<float>(4096);
+        private readonly List<float> _recSimMs = new List<float>(1024);
+        private readonly List<float> _recRenderMs = new List<float>(1024);
+        private float _recStartTime = 0f;
+        private uint _recStartSimFrame = 0;
+
+        public ProfilerSnapshot Latest;
+
+        public IList<CategoryDrawCalls> Categories
+        {
+            get { return _categories; }
+        }
+
+        public float SmoothedFps
+        {
+            get { return _smoothedFrameMs > 0.01f ? (1000f / _smoothedFrameMs) : 0f; }
+        }
+
+        public Profiler()
+        {
+            _sidecarPath = Path.Combine(SafetyGuard.DataDir, "hw_telemetry.txt");
+            try
+            {
+                _selfProc = Process.GetCurrentProcess();
+                _lastHeapBytes = GC.GetTotalMemory(false);
+                _lastGen0 = GC.CollectionCount(0);
+                _lastGen1 = GC.CollectionCount(1);
+                _lastGen2 = GC.CollectionCount(2);
+            }
+            catch { }
+            Latest.Bottleneck = "Warming up";
+            Latest.CpuTotalPct = -1f;
+            Latest.CpuMaxCorePct = -1f;
+            Latest.Gpu3DPct = -1f;
+            Latest.VramDedicatedMB = -1f;
+            Latest.VramSharedMB = -1f;
+        }
+
+        public void PatchSimTiming(Harmony harmony)
+        {
+            if (harmony == null) return;
+            SafetyGuard.RunSafe("Profiler.SimPatch", delegate
+            {
+                MethodInfo m = typeof(SimulationManager).GetMethod("SimulationStep",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (m == null) return;
+                MethodInfo pre = typeof(Profiler).GetMethod("SimPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+                MethodInfo post = typeof(Profiler).GetMethod("SimPostfix", BindingFlags.Static | BindingFlags.NonPublic);
+                harmony.Patch(m, new HarmonyMethod(pre), new HarmonyMethod(post), null, null);
+                SafetyGuard.Log("Profiler patched SimulationManager.SimulationStep");
+            });
+        }
+
+        private static void SimPrefix()
+        {
+            _simWatch.Reset();
+            _simWatch.Start();
+        }
+
+        private static void SimPostfix()
+        {
+            _simWatch.Stop();
+            float ms = (float)(_simWatch.ElapsedTicks * 1000.0 / Stopwatch.Frequency);
+            lock (_simLock)
+            {
+                _simAccumMs += ms;
+                _simAccumCount++;
+            }
+        }
+
+        public void AttachCameraCallbacks()
+        {
+            if (_camHooked) return;
+            Camera.onPreCull += OnCameraPreCull;
+            Camera.onPostRender += OnCameraPostRender;
+            _camHooked = true;
+        }
+
+        public void DetachCameraCallbacks()
+        {
+            if (!_camHooked) return;
+            Camera.onPreCull -= OnCameraPreCull;
+            Camera.onPostRender -= OnCameraPostRender;
+            _camHooked = false;
+        }
+
+        private void OnCameraPreCull(Camera cam)
+        {
+            if (cam == Camera.main)
+            {
+                _renderWatch.Reset();
+                _renderWatch.Start();
+            }
+        }
+
+        private void OnCameraPostRender(Camera cam)
+        {
+            if (cam == Camera.main && _renderWatch.IsRunning)
+            {
+                _renderWatch.Stop();
+                _renderAccumMs += (float)(_renderWatch.ElapsedTicks * 1000.0 / Stopwatch.Frequency);
+                _renderAccumCount++;
+            }
+        }
+
+        public void ResetRingBuffer()
+        {
+            _ringIdx = 0;
+            _ringCount = 0;
+            _lastSimFrame = SimulationManager.exists ? SimulationManager.instance.m_currentFrameIndex : 0;
+            _lastSampleTime = Time.realtimeSinceStartup;
+        }
+
+        public void StartRecording()
+        {
+            _recFrameTimes.Clear();
+            _recSimMs.Clear();
+            _recRenderMs.Clear();
+            _recStartTime = Time.realtimeSinceStartup;
+            _recStartSimFrame = SimulationManager.exists ? SimulationManager.instance.m_currentFrameIndex : 0;
+            _recording = true;
+        }
+
+        public ProfilerSnapshot StopRecording(out float[] rawFrameTimesMs)
+        {
+            _recording = false;
+            float elapsed = Mathf.Max(0.001f, Time.realtimeSinceStartup - _recStartTime);
+            rawFrameTimesMs = _recFrameTimes.ToArray();
+            ProfilerSnapshot snap = Latest;
+            ComputePercentiles(rawFrameTimesMs, rawFrameTimesMs.Length, out snap.AvgFps, out snap.MinFps, out snap.OnePercentLowFps, out snap.ZeroOnePercentLowFps, out snap.FrameTimeMs);
+            if (_recSimMs.Count > 0)
+            {
+                float s = 0f;
+                for (int i = 0; i < _recSimMs.Count; i++) s += _recSimMs[i];
+                snap.SimStepMs = s / _recSimMs.Count;
+            }
+            if (_recRenderMs.Count > 0)
+            {
+                float r = 0f;
+                for (int i = 0; i < _recRenderMs.Count; i++) r += _recRenderMs[i];
+                snap.RenderSubmitMs = r / _recRenderMs.Count;
+            }
+            if (SimulationManager.exists)
+            {
+                uint delta = SimulationManager.instance.m_currentFrameIndex - _recStartSimFrame;
+                snap.SimTicksPerSec = delta / elapsed;
+                snap.SimSpeedRatio = snap.SimTicksPerSec / 60f;
+                snap.IsPaused = SimulationManager.instance.SimulationPaused || SimulationManager.instance.ForcedSimulationPaused;
+            }
+            return snap;
+        }
+
+        public void OnFrameUpdate(TurboConfig cfg, float currentResScale)
+        {
+            float dt = Time.unscaledDeltaTime;
+            if (dt <= 0f || dt > 1.0f) return;
+
+            float ms = dt * 1000f;
+            _frameTimesMs[_ringIdx] = ms;
+            _ringIdx = (_ringIdx + 1) % RingSize;
+            if (_ringCount < RingSize) _ringCount++;
+
+            _smoothedFrameMs = _smoothedFrameMs * 0.90f + ms * 0.10f;
+
+            if (_recording)
+            {
+                _recFrameTimes.Add(ms);
+            }
+
+            float now = Time.realtimeSinceStartup;
+            if (now - _lastDrawCallPoll >= 0.5f)
+            {
+                float elapsed = Mathf.Max(0.001f, now - _lastSampleTime);
+                _lastSampleTime = now;
+                _lastDrawCallPoll = now;
+
+                ComputePercentiles(_frameTimesMs, _ringCount, out Latest.AvgFps, out Latest.MinFps, out Latest.OnePercentLowFps, out Latest.ZeroOnePercentLowFps, out Latest.FrameTimeMs);
+                Latest.CurrentFps = 1000f / Mathf.Max(0.01f, _smoothedFrameMs);
+
+                // Simulation step time
+                float simMs = 0f;
+                int simCnt = 0;
+                lock (_simLock)
+                {
+                    simMs = _simAccumMs;
+                    simCnt = _simAccumCount;
+                    _simAccumMs = 0f;
+                    _simAccumCount = 0;
+                }
+                if (simCnt > 0)
+                {
+                    Latest.SimStepMs = simMs / simCnt;
+                    if (_recording) _recSimMs.Add(Latest.SimStepMs);
+                }
+                else
+                {
+                    Latest.SimStepMs = 0f;
+                }
+
+                // Render submit time
+                if (_renderAccumCount > 0)
+                {
+                    Latest.RenderSubmitMs = _renderAccumMs / _renderAccumCount;
+                    if (_recording) _recRenderMs.Add(Latest.RenderSubmitMs);
+                    _renderAccumMs = 0f;
+                    _renderAccumCount = 0;
+                }
+
+                // Sim tick speed
+                if (SimulationManager.exists)
+                {
+                    uint cur = SimulationManager.instance.m_currentFrameIndex;
+                    uint delta = cur - _lastSimFrame;
+                    _lastSimFrame = cur;
+                    Latest.SimTicksPerSec = delta / elapsed;
+                    Latest.SimSpeedRatio = Latest.SimTicksPerSec / 60f;
+                    Latest.IsPaused = SimulationManager.instance.SimulationPaused || SimulationManager.instance.ForcedSimulationPaused;
+                }
+
+                // GC & memory
+                try
+                {
+                    long heap = GC.GetTotalMemory(false);
+                    long dHeap = heap - _lastHeapBytes;
+                    _lastHeapBytes = heap;
+                    Latest.ManagedHeapMB = heap / (1024f * 1024f);
+                    Latest.GcAllocKBPerSec = dHeap > 0 ? (dHeap / 1024f / elapsed) : 0f;
+                    int g0 = GC.CollectionCount(0);
+                    int g1 = GC.CollectionCount(1);
+                    int g2 = GC.CollectionCount(2);
+                    Latest.GcGen0Delta = g0 - _lastGen0;
+                    Latest.GcGen1Delta = g1 - _lastGen1;
+                    Latest.GcGen2Delta = g2 - _lastGen2;
+                    _lastGen0 = g0;
+                    _lastGen1 = g1;
+                    _lastGen2 = g2;
+                    if (_selfProc != null)
+                    {
+                        _selfProc.Refresh();
+                        Latest.WorkingSetMB = _selfProc.WorkingSet64 / (1024f * 1024f);
+                    }
+                }
+                catch { }
+
+                // Draw calls per manager
+                if (cfg.EnableDrawCallProfiler)
+                {
+                    PollDrawCalls();
+                }
+
+                Latest.CurrentResScale = currentResScale;
+                Latest.ShadowCascades = QualitySettings.shadowCascades;
+                Latest.ShadowDistance = QualitySettings.shadowDistance;
+
+                // Sidecar HW telemetry
+                if (now - _lastSidecarPoll >= cfg.TelemetryPollIntervalSec)
+                {
+                    _lastSidecarPoll = now;
+                    PollExternalTelemetry();
+                }
+
+                Latest.CpuTotalPct = _extCpuTotal;
+                Latest.CpuMaxCorePct = _extCpuMaxCore;
+                Latest.Gpu3DPct = _extGpu3D;
+                Latest.VramDedicatedMB = _extVramDed;
+                Latest.VramSharedMB = _extVramShared;
+
+                Latest.Bottleneck = ClassifyBottleneck(Latest);
+            }
+        }
+
+        private void PollDrawCalls()
+        {
+            SafetyGuard.RunSafe("Profiler.DrawCalls", delegate
+            {
+                _categories.Clear();
+                int totDef = 0, totLod = 0, totBat = 0, totOvr = 0;
+                FastList<IRenderableManager> renderables = _renderablesField != null ? (_renderablesField.GetValue(null) as FastList<IRenderableManager>) : null;
+                if (renderables == null || renderables.m_buffer == null) return;
+                for (int i = 0; i < renderables.m_size; i++)
+                {
+                    IRenderableManager rm = renderables.m_buffer[i];
+                    if (rm == null) continue;
+                    DrawCallData d = rm.GetDrawCallData();
+                    CategoryDrawCalls c;
+                    c.Name = rm.GetName();
+                    c.DefaultCalls = d.m_defaultCalls;
+                    c.LodCalls = d.m_lodCalls;
+                    c.BatchedCalls = d.m_batchedCalls;
+                    c.OverlayCalls = d.m_overlayCalls;
+                    _categories.Add(c);
+                    totDef += d.m_defaultCalls;
+                    totLod += d.m_lodCalls;
+                    totBat += d.m_batchedCalls;
+                    totOvr += d.m_overlayCalls;
+                }
+                Latest.DefaultDrawCalls = totDef;
+                Latest.LodDrawCalls = totLod;
+                Latest.BatchedDrawCalls = totBat;
+                Latest.OverlayDrawCalls = totOvr;
+                Latest.TotalDrawCalls = totDef + totLod + totBat + totOvr;
+            });
+        }
+
+        private void PollExternalTelemetry()
+        {
+            try
+            {
+                if (!File.Exists(_sidecarPath)) return;
+                // Format written by telemetry_collector.ps1: cpuTotal,cpuMaxCore,gpu3d,vramDedMB,vramSharedMB
+                string text = File.ReadAllText(_sidecarPath).Trim();
+                if (text.Length == 0) return;
+                string[] parts = text.Split(',');
+                if (parts.Length >= 5)
+                {
+                    CultureInfo ci = CultureInfo.InvariantCulture;
+                    float.TryParse(parts[0], NumberStyles.Float, ci, out _extCpuTotal);
+                    float.TryParse(parts[1], NumberStyles.Float, ci, out _extCpuMaxCore);
+                    float.TryParse(parts[2], NumberStyles.Float, ci, out _extGpu3D);
+                    float.TryParse(parts[3], NumberStyles.Float, ci, out _extVramDed);
+                    float.TryParse(parts[4], NumberStyles.Float, ci, out _extVramShared);
+                }
+            }
+            catch { }
+        }
+
+        public static void ComputePercentiles(float[] source, int count, out float avgFps, out float minFps, out float onePctLow, out float zeroOnePctLow, out float avgFrameMs)
+        {
+            if (count <= 0)
+            {
+                avgFps = 0f; minFps = 0f; onePctLow = 0f; zeroOnePctLow = 0f; avgFrameMs = 0f;
+                return;
+            }
+            float[] arr = new float[count];
+            double sum = 0.0;
+            for (int i = 0; i < count; i++)
+            {
+                arr[i] = source[i];
+                sum += source[i];
+            }
+            Array.Sort(arr);
+            avgFrameMs = (float)(sum / count);
+            avgFps = avgFrameMs > 0.01f ? (1000f / avgFrameMs) : 0f;
+            float worst = arr[count - 1];
+            minFps = worst > 0.01f ? (1000f / worst) : 0f;
+
+            // Average of worst 1% frames (standard 1% low metric)
+            int n1 = Math.Max(1, (int)Math.Ceiling(count * 0.01));
+            double sum1 = 0.0;
+            for (int i = count - n1; i < count; i++) sum1 += arr[i];
+            onePctLow = (float)(1000.0 / Math.Max(0.01, sum1 / n1));
+
+            int n01 = Math.Max(1, (int)Math.Ceiling(count * 0.001));
+            double sum01 = 0.0;
+            for (int i = count - n01; i < count; i++) sum01 += arr[i];
+            zeroOnePctLow = (float)(1000.0 / Math.Max(0.01, sum01 / n01));
+        }
+
+        public static string ClassifyBottleneck(ProfilerSnapshot s)
+        {
+            if (s.VramSharedMB >= 512f && s.VramDedicatedMB >= 3500f)
+                return "VRAM / PCIe 3.0 x4 Spill";
+            if (s.GcGen2Delta > 0)
+                return "GC Spike (Gen2)";
+            if (s.Gpu3DPct >= 90f && s.CpuMaxCorePct >= 0f && s.CpuMaxCorePct < 88f)
+                return "GPU Fill / Shader";
+            if (s.CpuMaxCorePct >= 88f && s.Gpu3DPct >= 0f && s.Gpu3DPct < 85f)
+                return s.SimStepMs > 8f ? "CPU Simulation" : "CPU Main Thread";
+            if (s.SimStepMs > s.FrameTimeMs * 0.55f && s.SimStepMs > 6f)
+                return "CPU Simulation";
+            if (s.TotalDrawCalls > 5000 && s.RenderSubmitMs > s.FrameTimeMs * 0.45f)
+                return "Draw Call / Render Submit";
+            if (s.Gpu3DPct >= 92f && s.CpuMaxCorePct >= 88f)
+                return "CPU + GPU Bound";
+            return "Balanced";
+        }
+
+        public string ExportSnapshotJson(string tag)
+        {
+            string ts = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string file = Path.Combine(SafetyGuard.ExportDir, "cs1turbo_snapshot_" + tag + "_" + ts + ".json");
+            StringBuilder sb = new StringBuilder();
+            CultureInfo ci = CultureInfo.InvariantCulture;
+            sb.AppendLine("{");
+            sb.AppendLine("  \"timestamp\": \"" + DateTime.Now.ToString("o") + "\",");
+            sb.AppendLine("  \"tag\": \"" + EscapeJson(tag) + "\",");
+            sb.AppendLine("  \"avg_fps\": " + Latest.AvgFps.ToString("F2", ci) + ",");
+            sb.AppendLine("  \"min_fps\": " + Latest.MinFps.ToString("F2", ci) + ",");
+            sb.AppendLine("  \"low_1pct_fps\": " + Latest.OnePercentLowFps.ToString("F2", ci) + ",");
+            sb.AppendLine("  \"low_01pct_fps\": " + Latest.ZeroOnePercentLowFps.ToString("F2", ci) + ",");
+            sb.AppendLine("  \"frame_time_ms\": " + Latest.FrameTimeMs.ToString("F3", ci) + ",");
+            sb.AppendLine("  \"sim_step_ms\": " + Latest.SimStepMs.ToString("F3", ci) + ",");
+            sb.AppendLine("  \"render_submit_ms\": " + Latest.RenderSubmitMs.ToString("F3", ci) + ",");
+            sb.AppendLine("  \"sim_ticks_per_sec\": " + Latest.SimTicksPerSec.ToString("F2", ci) + ",");
+            sb.AppendLine("  \"total_draw_calls\": " + Latest.TotalDrawCalls + ",");
+            sb.AppendLine("  \"default_draw_calls\": " + Latest.DefaultDrawCalls + ",");
+            sb.AppendLine("  \"lod_draw_calls\": " + Latest.LodDrawCalls + ",");
+            sb.AppendLine("  \"batched_draw_calls\": " + Latest.BatchedDrawCalls + ",");
+            sb.AppendLine("  \"overlay_draw_calls\": " + Latest.OverlayDrawCalls + ",");
+            sb.AppendLine("  \"managed_heap_mb\": " + Latest.ManagedHeapMB.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"working_set_mb\": " + Latest.WorkingSetMB.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"gc_alloc_kb_s\": " + Latest.GcAllocKBPerSec.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"cpu_total_pct\": " + Latest.CpuTotalPct.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"cpu_max_core_pct\": " + Latest.CpuMaxCorePct.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"gpu_3d_pct\": " + Latest.Gpu3DPct.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"vram_dedicated_mb\": " + Latest.VramDedicatedMB.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"vram_shared_mb\": " + Latest.VramSharedMB.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"shadow_cascades\": " + Latest.ShadowCascades + ",");
+            sb.AppendLine("  \"shadow_distance\": " + Latest.ShadowDistance.ToString("F1", ci) + ",");
+            sb.AppendLine("  \"res_scale\": " + Latest.CurrentResScale.ToString("F3", ci) + ",");
+            sb.AppendLine("  \"bottleneck\": \"" + EscapeJson(Latest.Bottleneck) + "\",");
+            sb.AppendLine("  \"categories\": [");
+            for (int i = 0; i < _categories.Count; i++)
+            {
+                CategoryDrawCalls c = _categories[i];
+                string comma = (i + 1 < _categories.Count) ? "," : "";
+                sb.AppendLine("    {\"name\":\"" + EscapeJson(c.Name) + "\",\"default\":" + c.DefaultCalls + ",\"lod\":" + c.LodCalls + ",\"batched\":" + c.BatchedCalls + ",\"overlay\":" + c.OverlayCalls + ",\"total\":" + c.Total + "}" + comma);
+            }
+            sb.AppendLine("  ]");
+            sb.AppendLine("}");
+            File.WriteAllText(file, sb.ToString());
+            SafetyGuard.Log("Exported profiler snapshot to " + file);
+            return file;
+        }
+
+        public static string EscapeJson(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+    }
+}

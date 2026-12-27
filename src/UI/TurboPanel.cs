@@ -1,0 +1,177 @@
+using System;
+using CS1Turbo.Optimizations;
+using UnityEngine;
+
+namespace CS1Turbo.UI
+{
+    /// <summary>
+    /// Interactive in-game control panel (Ctrl+Shift+Y).
+    /// </summary>
+    public class TurboPanel
+    {
+        public bool Visible = false;
+        private Rect _windowRect = new Rect(345, 40, 420, 560);
+        private Vector2 _scroll = Vector2.zero;
+        private string _lastExportMsg = "";
+
+        public void Draw(TurboConfig cfg, Profiler profiler, GpuOptimizer gpu, AdaptiveQualityEngine adaptive, DynamicResolution dynRes, BenchmarkRunner bench, Action applyChanges)
+        {
+            if (!Visible) return;
+            _windowRect = GUI.Window(94821, _windowRect, delegate(int id)
+            {
+                DrawContents(cfg, profiler, gpu, adaptive, dynRes, bench, applyChanges);
+            }, "CS1 Turbo Control Panel  (F10)");
+        }
+
+        private void DrawContents(TurboConfig cfg, Profiler profiler, GpuOptimizer gpu, AdaptiveQualityEngine adaptive, DynamicResolution dynRes, BenchmarkRunner bench, Action applyChanges)
+        {
+            _scroll = GUILayout.BeginScrollView(_scroll, GUILayout.Height(510));
+
+            // Master & Overlay
+            bool newEnabled = GUILayout.Toggle(cfg.Enabled, " Enable CS1 Turbo Engine");
+            if (newEnabled != cfg.Enabled)
+            {
+                cfg.Enabled = newEnabled;
+                applyChanges();
+            }
+            cfg.ShowOverlay = GUILayout.Toggle(cfg.ShowOverlay, " Show Performance Overlay (F9)");
+            cfg.ShowCompactOverlay = GUILayout.Toggle(cfg.ShowCompactOverlay, " Compact Overlay Mode");
+            bool newSuppress = GUILayout.Toggle(cfg.SuppressStartupPopups, " Suppress TM:PE & CSM Update Popups");
+            if (newSuppress != cfg.SuppressStartupPopups) { cfg.SuppressStartupPopups = newSuppress; cfg.Save(); }
+
+            GUILayout.Space(6);
+            GUILayout.Label("--- Profiles ---");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Vanilla")) { cfg.ApplyProfile(TurboProfile.Vanilla); adaptive.Reset(gpu, cfg, dynRes); applyChanges(); }
+            if (GUILayout.Button("MaxQual")) { cfg.ApplyProfile(TurboProfile.MaximumQuality); adaptive.Reset(gpu, cfg, dynRes); applyChanges(); }
+            if (GUILayout.Button("Balanced")) { cfg.ApplyProfile(TurboProfile.Balanced); adaptive.Reset(gpu, cfg, dynRes); applyChanges(); }
+            if (GUILayout.Button("MaxPerf")) { cfg.ApplyProfile(TurboProfile.MaximumPerformance); adaptive.Reset(gpu, cfg, dynRes); applyChanges(); }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(6);
+            GUILayout.Label("Target FPS: " + cfg.TargetFps);
+            GUILayout.BeginHorizontal();
+            int[] presets = new int[] { 30, 60, 70, 80, 120 };
+            for (int i = 0; i < presets.Length; i++)
+            {
+                if (GUILayout.Button(presets[i].ToString()))
+                {
+                    cfg.TargetFps = presets[i];
+                    cfg.Save();
+                }
+            }
+            GUILayout.EndHorizontal();
+            cfg.TargetFps = Mathf.RoundToInt(GUILayout.HorizontalSlider(cfg.TargetFps, 24f, 144f));
+
+            GUILayout.Space(6);
+            GUILayout.Label("--- Adaptive Quality Engine ---");
+            bool newAdp = GUILayout.Toggle(cfg.EnableAdaptiveQuality, " Enable Adaptive Quality (Status: " + adaptive.Status + ")");
+            if (newAdp != cfg.EnableAdaptiveQuality) { cfg.EnableAdaptiveQuality = newAdp; applyChanges(); }
+
+            GUILayout.Label("--- Optimization Toggles (Custom) ---");
+            bool changed = false;
+            bool b;
+            b = GUILayout.Toggle(cfg.EnableSmartShadows, " Smart Camera-Height Shadows (Cascades: " + cfg.ShadowCascades + ")"); if (b != cfg.EnableSmartShadows) { cfg.EnableSmartShadows = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableLayerCulling, " Spherical Layer Culling (Props/Citizens/Vehicles)"); if (b != cfg.EnableLayerCulling) { cfg.EnableLayerCulling = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableLodTuning, " Prefab LOD Distance Tuning (High-preserving)"); if (b != cfg.EnableLodTuning) { cfg.EnableLodTuning = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnablePostFxTrim, " Trim Low-Value PostFX (TiltShift / Grain / SoftParticles)"); if (b != cfg.EnablePostFxTrim) { cfg.EnablePostFxTrim = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnablePcieUploadTuning, " Async Upload & Low-VRAM Buffer Tuning"); if (b != cfg.EnablePcieUploadTuning) { cfg.EnablePcieUploadTuning = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableFarClipTrim, " Far Clip Trim (" + Mathf.RoundToInt(cfg.FarClipDistance) + "m)"); if (b != cfg.EnableFarClipTrim) { cfg.EnableFarClipTrim = b; changed = true; }
+            b = GUILayout.Toggle(cfg.CapShadowResolutionHigh, " Cap VeryHigh ShadowRes -> High (saves VRAM)"); if (b != cfg.CapShadowResolutionHigh) { cfg.CapShadowResolutionHigh = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableVramSaver, " VRAM Saver (Medium Mipmap — frees ~1 GB VRAM)"); if (b != cfg.EnableVramSaver) { cfg.EnableVramSaver = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableHighProcessPriority, " CPU: High Process Priority"); if (b != cfg.EnableHighProcessPriority) { cfg.EnableHighProcessPriority = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableCpuNameThrottle, " CPU: Throttle Street Name Updates (stationary cam)"); if (b != cfg.EnableCpuNameThrottle) { cfg.EnableCpuNameThrottle = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableChirpThrottle, " CPU: Throttle ChirpPanel Poll (20 Hz)"); if (b != cfg.EnableChirpThrottle) { cfg.EnableChirpThrottle = b; changed = true; }
+            b = GUILayout.Toggle(cfg.EnableDynamicResolution, " Optional Dynamic Resolution (" + Mathf.RoundToInt(cfg.ResolutionScale * 100f) + "%)"); if (b != cfg.EnableDynamicResolution) { cfg.EnableDynamicResolution = b; changed = true; }
+            if (cfg.EnableDynamicResolution)
+            {
+                float newScale = GUILayout.HorizontalSlider(cfg.ResolutionScale, 0.70f, 1.0f);
+                if (Mathf.Abs(newScale - cfg.ResolutionScale) > 0.01f) { cfg.ResolutionScale = newScale; changed = true; }
+            }
+
+            GUILayout.Space(4);
+            GUILayout.Label("--- Visual Realism (0% FPS cost) ---");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Vanilla")) { cfg.ApplyVisualPreset(VisualPreset.Vanilla); applyChanges(); }
+            if (GUILayout.Button("Clean Cinema")) { cfg.ApplyVisualPreset(VisualPreset.RealisticDaylight); applyChanges(); }
+            if (GUILayout.Button("Golden")) { cfg.ApplyVisualPreset(VisualPreset.GoldenHour); applyChanges(); }
+            if (GUILayout.Button("Nordic")) { cfg.ApplyVisualPreset(VisualPreset.CrispNordic); applyChanges(); }
+            GUILayout.EndHorizontal();
+            bool vc = false;
+            b = GUILayout.Toggle(cfg.EnableRealisticLighting, " Clean Lighting (relative to vanilla)"); if (b != cfg.EnableRealisticLighting) { cfg.EnableRealisticLighting = b; vc = true; }
+            b = GUILayout.Toggle(cfg.EnableCleanFog, " Horizon Haze Only (remove milky fog)"); if (b != cfg.EnableCleanFog) { cfg.EnableCleanFog = b; vc = true; }
+            b = GUILayout.Toggle(cfg.EnableShadowBloomPolish, " Shadow Depth, Day/Night Bloom & Force Aniso"); if (b != cfg.EnableShadowBloomPolish) { cfg.EnableShadowBloomPolish = b; vc = true; }
+            float f;
+            GUILayout.Label("Exposure: " + Mathf.RoundToInt(cfg.VisualExposureMult * 100f) + "%");
+            f = GUILayout.HorizontalSlider(cfg.VisualExposureMult, 0.45f, 1.30f);
+            if (Mathf.Abs(f - cfg.VisualExposureMult) > 0.005f) { cfg.VisualExposureMult = f; vc = true; }
+            GUILayout.Label("Sun Intensity: " + Mathf.RoundToInt(cfg.VisualSunMult * 100f) + "%");
+            f = GUILayout.HorizontalSlider(cfg.VisualSunMult, 0.50f, 1.30f);
+            if (Mathf.Abs(f - cfg.VisualSunMult) > 0.005f) { cfg.VisualSunMult = f; vc = true; }
+            GUILayout.Label("Shadow Depth: " + Mathf.RoundToInt(cfg.VisualShadowStrength * 100f) + "%");
+            f = GUILayout.HorizontalSlider(cfg.VisualShadowStrength, 0.40f, 1.00f);
+            if (Mathf.Abs(f - cfg.VisualShadowStrength) > 0.005f) { cfg.VisualShadowStrength = f; vc = true; }
+            GUILayout.Label("Horizon Fog: " + Mathf.RoundToInt(cfg.VisualFogScale * 100f) + "%");
+            f = GUILayout.HorizontalSlider(cfg.VisualFogScale, 0.00f, 1.00f);
+            if (Mathf.Abs(f - cfg.VisualFogScale) > 0.005f) { cfg.VisualFogScale = f; vc = true; }
+            GUILayout.Label("Day Bloom (glare): " + cfg.VisualDayBloom.ToString("F2"));
+            f = GUILayout.HorizontalSlider(cfg.VisualDayBloom, 0.00f, 0.35f);
+            if (Mathf.Abs(f - cfg.VisualDayBloom) > 0.005f) { cfg.VisualDayBloom = f; vc = true; }
+            GUILayout.Label("Night Bloom: " + cfg.VisualNightBloom.ToString("F2"));
+            f = GUILayout.HorizontalSlider(cfg.VisualNightBloom, 0.00f, 0.45f);
+            if (Mathf.Abs(f - cfg.VisualNightBloom) > 0.005f) { cfg.VisualNightBloom = f; vc = true; }
+            if (vc && CS1TurboRuntime.Visual != null)
+            {
+                CS1TurboRuntime.Visual.Apply(cfg);
+            }
+
+            GUILayout.Space(4);
+            GUILayout.Label("--- Lock Settings (protect from Adaptive) ---");
+            cfg.LockShadowQuality = GUILayout.Toggle(cfg.LockShadowQuality, " Lock Shadow Cascades / Quality");
+            cfg.LockShadowDistance = GUILayout.Toggle(cfg.LockShadowDistance, " Lock Shadow Distance");
+            cfg.LockLodBias = GUILayout.Toggle(cfg.LockLodBias, " Lock LOD Bias");
+            cfg.LockResolutionScale = GUILayout.Toggle(cfg.LockResolutionScale, " Lock Resolution Scale");
+            cfg.LockPostProcessing = GUILayout.Toggle(cfg.LockPostProcessing, " Lock Post-Processing");
+
+            if (changed)
+            {
+                cfg.Profile = TurboProfile.Custom;
+                applyChanges();
+            }
+
+            GUILayout.Space(6);
+            GUILayout.Label("--- Diagnostics & Benchmark ---");
+            ProfilerSnapshot s = profiler.Latest;
+            GUILayout.Label("Bottleneck: " + s.Bottleneck);
+            GUILayout.Label("Watchdog Tripped: " + SafetyGuard.GetTrippedSummary());
+            if (cfg.BaselineAvgFps > 1f)
+            {
+                GUILayout.Label(string.Format("Baseline: {0:F1} FPS -> Now: {1:F1} FPS ({2:+0.0;-0.0})", cfg.BaselineAvgFps, s.AvgFps, s.AvgFps - cfg.BaselineAvgFps));
+            }
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Set Baseline"))
+            {
+                cfg.BaselineAvgFps = s.AvgFps;
+                cfg.BaselineOnePercentLow = s.OnePercentLowFps;
+                cfg.BaselineLabel = cfg.Enabled ? cfg.Profile.ToString() : "Vanilla";
+                cfg.Save();
+            }
+            if (GUILayout.Button("Export JSON"))
+            {
+                _lastExportMsg = profiler.ExportSnapshotJson(cfg.Enabled ? cfg.Profile.ToString() : "Vanilla");
+            }
+            if (GUILayout.Button(bench.IsRunning ? "Running..." : "Run Benchmark"))
+            {
+                if (!bench.IsRunning) bench.StartManual(cfg);
+            }
+            GUILayout.EndHorizontal();
+            if (_lastExportMsg.Length > 0) GUILayout.Label("Exported: " + System.IO.Path.GetFileName(_lastExportMsg));
+
+            if (GUILayout.Button("Save Config & Apply")) applyChanges();
+            if (GUILayout.Button("Close")) Visible = false;
+
+            GUILayout.EndScrollView();
+            GUI.DragWindow(new Rect(0, 0, 10000, 22));
+        }
+    }
+}

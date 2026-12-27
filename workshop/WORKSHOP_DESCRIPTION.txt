@@ -1,0 +1,61 @@
+[h1]CS1 Turbo — Performance Engine & Clean Lighting[/h1]
+
+[b]Maximize FPS, cut draw calls & VRAM spikes, monitor real bottlenecks, and clean up vanilla lighting — all in one lightweight, save-safe mod.[/b]
+
+Built for players who want smoother High-quality Cities: Skylines 1 without stacking 5 conflicting graphics/utility mods.
+
+[h2]Required Dependency[/h2]
+[list]
+[*][b]Harmony 2.2.2-0[/b] (Steam Workshop ID: [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2040656402]2040656402[/url])
+[/list]
+
+[h2]Key Features[/h2]
+[list]
+[*][b]Zero-Alloc In-Game Profiler (F9):[/b] Real FPS, Avg, Min, 1% & 0.1% lows, Frame Time, Simulation vs Render Submit time, per-manager Draw Calls, Managed Heap, GC allocation rate, and automatic bottleneck classification.
+[*][b]GPU & Low-VRAM Optimizations:[/b] Smart camera-height shadow distance & cascade scaling, spherical layer culling (Props / Citizens / Vehicles / Trees), far-clip trim, restorable prefab LOD tuning, async upload buffer tuning, and automatic shadow-map cap ([b]VeryHigh -> High[/b]).
+[*][b]Auto-Detected VRAM Saver:[/b] On GPUs with [b]<= 4 GB VRAM[/b], the [b]Balanced[/b] profile automatically enables [b]Medium Mipmap[/b] ([i]masterTextureLimit = 1[/i]) to prevent PCIe VRAM spill. Players with 8 GB+ VRAM keep full textures by default.
+[*][b]Adaptive Quality Engine:[/b] Optional closed-loop controller with hysteresis targeting your chosen FPS (30 / 60 / 70 / 80 / 120 / custom) with per-setting locks so it never touches settings you want protected.
+[*][b]Complementary CPU Tuning:[/b] Stationary-camera street name update throttling, 20 Hz ChirpPanel polling, scene-transition cleanup, and optional High Process Priority. Does [b]not[/b] duplicate [i]FPS Booster[/i].
+[*][b]Visual Realism Engine (~0% FPS cost):[/b] Presets ([b]Vanilla[/b], [b]Clean Cinema[/b], [b]Golden[/b], [b]Nordic[/b]) plus [b]6 live sliders[/b] for Exposure, Sun Intensity, Shadow Depth, Horizon Fog, Day Bloom (kills daytime glare), and Night Bloom — plus forced Anisotropic Filtering for crisp angled roads.
+[*][b]Safety Watchdog:[/b] Every optimization module is fault-isolated and automatically disables itself after 3 consecutive errors instead of crashing your game.
+[*][b]Built-in Repeatable Benchmark Runner:[/b] Fixed camera pose, Paused + Active phases, exports CSV & JSON telemetry.
+[/list]
+
+[h2]Controls[/h2]
+[list]
+[*][b]F9[/b] — Toggle Performance Overlay
+[*][b]F10[/b] (or [b]Ctrl+Shift+Y[/b]) — Open Control Panel
+[*][b]Options -> CS1 Turbo[/b] — Profiles, Target FPS, Watchdog Reset, JSON Export
+[/list]
+
+[h2]Real Measured Benchmark Results[/h2]
+Tested on [b]Ryzen 5 3600 | RX 6500 XT (4 GB VRAM, PCIe 3.0 x4) | 32 GB RAM | 1080p[/b] (city ~7,000 pop, repeatable fixed camera, 2 iterations x Paused/Active):
+[list]
+[*][b]Vanilla High:[/b] 55.7 FPS avg | 21.9–39.7 FPS 1% Low | 19,097 draw calls
+[*][b]High + CS1 Turbo Balanced:[/b] [b]62.0 FPS avg (+11%)[/b] | 25.4–40.7 FPS 1% Low | 18,317 draw calls
+[*][b]High + CS1 Turbo Adaptive (Target 75):[/b] [b]62.5–63.1 FPS avg (+13%)[/b] | [b]45.5–47.0 FPS 1% Low[/b] | 18,194 draw calls
+[/list]
+[i](Actual gains depend on your hardware, city size, and active assets.)[/i]
+
+[h2]Optional: 100+ FPS with Lossless Scaling (Frame Generation)[/h2]
+Because Unity 5.6's legacy DirectX 11 swapchain does not natively hook driver-level frame generation (e.g. AMD AFMF 2), [b]CS1 Turbo[/b] pairs great with [b]Lossless Scaling[/b] (paid Steam utility, completely optional):
+[list]
+[*][b]In-game:[/b] Display Mode [b]Fullscreen[/b] (borderless in CS1), V-Sync [b]Don't sync[/b], disable built-in [b]Anti-aliasing[/b] (CS1's legacy FXAA blurs textures when sharpened).
+[*][b]Lossless Scaling:[/b] Scaling Type [b]Off[/b], Frame Generation [b]LSFG 3.1[/b] -> Mode [b]Fixed 2x[/b], Performance [b]On[/b], Capture API [b]DXGI[/b], Queue Target [b]1[/b], FreeSync/G-Sync [b]On[/b].
+[*][b]Tip with CS1 Turbo:[/b] Enable [b]Adaptive Quality[/b] with Target FPS [b]45–50[/b] (lock Resolution Scale & LOD Bias) to keep real frames steady so LSFG 2x delivers smooth [b]90–120+ FPS[/b] without artifacts.
+[/list]
+[i](Note: Frame Generation increases visual smoothness only — it does not speed up simulation ticks.)[/i]
+
+[h2]Compatibility & Safety[/h2]
+[list]
+[*][b]100% Save-Safe:[/b] Never modifies original game files or save data. Removing the mod restores everything cleanly.
+[*][b]Complements existing mods:[/b] Designed to work alongside [i]FPS Booster[/i] (no duplicate UI loop patches) and [i]Loading Screen Mod Revisited[/i].
+[*][b]CSM Multiplayer:[/b] Client-side compatible — other players do not need CS1 Turbo installed to join.
+[*][b]No Telemetry / No Network Access:[/b] Zero internet connections, zero data collection. All logs and CSV/JSON exports stay strictly local.
+[*][b]Optional Startup Popup Silencer:[/b] Off by default; can be toggled in [b]F10[/b] if you want to suppress repetitive TM:PE / CSM update dialogs.
+[/list]
+
+[h2]License[/h2]
+Open-source under the [b]MIT License[/b]. Uses [i]CitiesHarmony.API[/i] (MIT) and requires [i]Harmony[/i] (MIT).
+
+[i]Cities: Skylines[/i] is a trademark of Paradox Interactive AB / Colossal Order Ltd.

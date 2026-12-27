@@ -1,0 +1,277 @@
+using System;
+using CitiesHarmony.API;
+using CS1Turbo.Optimizations;
+using CS1Turbo.UI;
+using HarmonyLib;
+using ICities;
+using UnityEngine;
+
+namespace CS1Turbo
+{
+    public class CS1TurboMod : IUserMod
+    {
+        public string Name
+        {
+            get { return "CS1 Turbo Performance Engine"; }
+        }
+
+        public string Description
+        {
+            get { return "Zero-overhead profiler, GPU/CPU/PCIe 3.0 x4 optimizations, Adaptive Quality & benchmark harness."; }
+        }
+
+        public void OnEnabled()
+        {
+            SafetyGuard.ResetAll();
+            SafetyGuard.Log("Mod enabled. Loading config from " + TurboConfig.ConfigPath);
+            CS1TurboRuntime.Config = TurboConfig.Load();
+            HarmonyHelper.DoOnHarmonyReady(CS1TurboRuntime.InstallHarmony);
+        }
+
+        public void OnDisabled()
+        {
+            CS1TurboRuntime.RemoveHarmony();
+            SafetyGuard.Log("Mod disabled.");
+        }
+
+        public void OnSettingsUI(UIHelperBase helper)
+        {
+            TurboConfig cfg = CS1TurboRuntime.Config ?? TurboConfig.Load();
+            CS1TurboRuntime.Config = cfg;
+
+            UIHelperBase grp = helper.AddGroup("CS1 Turbo (In-game panel: F10 | Overlay: F9)");
+            grp.AddCheckbox("Enable CS1 Turbo Engine", cfg.Enabled, delegate(bool val)
+            {
+                cfg.Enabled = val;
+                cfg.Save();
+                CS1TurboRuntime.ApplyAll();
+            });
+            grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
+            {
+                cfg.ShowOverlay = val;
+                cfg.Save();
+            });
+            grp.AddCheckbox("Enable Adaptive Quality Engine", cfg.EnableAdaptiveQuality, delegate(bool val)
+            {
+                cfg.EnableAdaptiveQuality = val;
+                cfg.Save();
+                CS1TurboRuntime.ApplyAll();
+            });
+            string[] profiles = new string[] { "Vanilla", "MaximumQuality", "Balanced", "MaximumPerformance", "Custom" };
+            grp.AddDropdown("Profile", profiles, (int)cfg.Profile, delegate(int idx)
+            {
+                cfg.ApplyProfile((TurboProfile)idx);
+                cfg.Save();
+                CS1TurboRuntime.ApplyAll();
+            });
+            grp.AddSlider("Target FPS", 30f, 144f, 5f, cfg.TargetFps, delegate(float val)
+            {
+                cfg.TargetFps = Mathf.RoundToInt(val);
+                cfg.Save();
+            });
+            grp.AddButton("Export Profiler Snapshot (JSON)", delegate
+            {
+                if (CS1TurboRuntime.Profiler != null) CS1TurboRuntime.Profiler.ExportSnapshotJson("OptionsUI");
+            });
+            grp.AddButton("Reset Watchdog Errors", delegate
+            {
+                SafetyGuard.ResetAll();
+                SafetyGuard.Log("Watchdog reset from Options UI.");
+            });
+        }
+    }
+
+    public class CS1TurboLoading : LoadingExtensionBase
+    {
+        public override void OnLevelLoaded(LoadMode mode)
+        {
+            base.OnLevelLoaded(mode);
+            if (mode != LoadMode.LoadGame && mode != LoadMode.NewGame && mode != LoadMode.NewGameFromScenario)
+                return;
+
+            SafetyGuard.Log("OnLevelLoaded: " + mode);
+            CameraControllerRef.Clear();
+            CS1TurboRuntime.EnsureController(true);
+            CS1TurboRuntime.OnGameLevelLoaded();
+        }
+
+        public override void OnLevelUnloading()
+        {
+            base.OnLevelUnloading();
+            CS1TurboRuntime.OnGameLevelUnloading();
+        }
+    }
+
+    public static class CS1TurboRuntime
+    {
+        public const string HarmonyId = "com.cs1turbo.performance";
+
+        public static TurboConfig Config;
+        public static Harmony HarmonyInstance;
+        public static Profiler Profiler;
+        public static CpuOptimizer CpuOpt;
+        public static GpuOptimizer GpuOpt;
+        public static VisualEnhancer Visual;
+        public static AdaptiveQualityEngine Adaptive;
+        public static BenchmarkRunner Benchmark;
+        public static DynamicResolution DynRes;
+        private static GameObject _hostObj;
+        private static bool _harmonyPatched = false;
+
+        public static void InstallHarmony()
+        {
+            if (_harmonyPatched) return;
+            SafetyGuard.RunSafe("Harmony.Init", delegate
+            {
+                Config = Config ?? TurboConfig.Load();
+                HarmonyInstance = new Harmony(HarmonyId);
+                Profiler = Profiler ?? new Profiler();
+                CpuOpt = CpuOpt ?? new CpuOptimizer();
+                Profiler.PatchSimTiming(HarmonyInstance);
+                CpuOpt.InstallPatches(HarmonyInstance, Config);
+                StartupCleanups.InstallPatches(HarmonyInstance, Config);
+                _harmonyPatched = true;
+                EnsureMenuWatcher();
+                SafetyGuard.Log("Harmony patches installed successfully.");
+            });
+        }
+
+        public static void RemoveHarmony()
+        {
+            if (!_harmonyPatched || HarmonyInstance == null) return;
+            SafetyGuard.RunSafe("Harmony.Unpatch", delegate
+            {
+                if (GpuOpt != null) GpuOpt.RestoreVanilla();
+                if (Visual != null) Visual.RestoreVanilla();
+                if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
+                if (DynRes != null) DynRes.ReleaseTarget();
+                if (Profiler != null) Profiler.DetachCameraCallbacks();
+                HarmonyInstance.UnpatchAll(HarmonyId);
+                _harmonyPatched = false;
+            });
+        }
+
+        private static void EnsureMenuWatcher()
+        {
+            if (_hostObj != null) return;
+            _hostObj = new GameObject("CS1Turbo_Host");
+            UnityEngine.Object.DontDestroyOnLoad(_hostObj);
+            _hostObj.AddComponent<CS1TurboBehaviour>();
+        }
+
+        public static void EnsureController(bool inGame)
+        {
+            if (Config == null) Config = TurboConfig.Load();
+            if (Profiler == null) Profiler = new Profiler();
+            if (CpuOpt == null) CpuOpt = new CpuOptimizer();
+            if (GpuOpt == null) GpuOpt = new GpuOptimizer();
+            if (Visual == null) Visual = new VisualEnhancer();
+            if (Adaptive == null) Adaptive = new AdaptiveQualityEngine();
+            if (Benchmark == null) Benchmark = new BenchmarkRunner();
+            EnsureMenuWatcher();
+            if (inGame && Camera.main != null && DynRes == null)
+            {
+                DynRes = Camera.main.gameObject.GetComponent<DynamicResolution>();
+                if (DynRes == null) DynRes = Camera.main.gameObject.AddComponent<DynamicResolution>();
+            }
+        }
+
+        public static void OnGameLevelLoaded()
+        {
+            GpuOpt.ResetSessionCaptures();
+            GpuOpt.CaptureVanilla();
+            GpuOpt.CapturePrefabs();
+            Visual.ResetSessionCapture();
+            Visual.CaptureVanilla();
+            Profiler.AttachCameraCallbacks();
+            Profiler.ResetRingBuffer();
+            CpuOpt.OnSceneTransitionGc(Config);
+            ApplyAll();
+            Benchmark.CheckPendingInGameRequest(Config, GpuOpt, Adaptive, DynRes);
+        }
+
+        public static void OnGameLevelUnloading()
+        {
+            if (Profiler != null) Profiler.DetachCameraCallbacks();
+            if (DynRes != null) { DynRes.ReleaseTarget(); DynRes = null; }
+            if (Visual != null) Visual.RestoreVanilla();
+            if (GpuOpt != null) GpuOpt.RestoreVanilla();
+            if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
+            CameraControllerRef.Clear();
+        }
+
+        public static void ApplyAll()
+        {
+            if (Config == null) return;
+            if (CpuOpt != null)
+            {
+                CpuOpt.UpdateConfig(Config);
+                CpuOpt.ApplyProcessPriority(Config);
+            }
+            StartupCleanups.UpdateConfig(Config);
+            if (GpuOpt != null) GpuOpt.ApplyStaticSettings(Config);
+            if (Visual != null) Visual.Apply(Config);
+            if (DynRes != null)
+            {
+                DynRes.ApplyScale((Config.Enabled && Config.EnableDynamicResolution) ? Config.ResolutionScale : 1.0f);
+            }
+        }
+    }
+
+    public class CS1TurboBehaviour : MonoBehaviour
+    {
+        private readonly TurboOverlay _overlay = new TurboOverlay();
+        private readonly TurboPanel _panel = new TurboPanel();
+
+        private void Awake()
+        {
+            CS1TurboRuntime.EnsureController(false);
+        }
+
+        private void Update()
+        {
+            float dt = Time.unscaledDeltaTime;
+            bool inGame = SimulationManager.exists && LoadingManager.exists && LoadingManager.instance.m_loadingComplete;
+
+            if (!inGame)
+            {
+                if (CS1TurboRuntime.Benchmark != null)
+                    CS1TurboRuntime.Benchmark.TryAutoLoadFromMenu(dt);
+                return;
+            }
+
+            // Hotkeys: F9 (overlay), F10 or Ctrl+Shift+Y (panel) — avoids PowerToys Text Extractor (Ctrl+Shift+T)
+            bool ctrlShift = (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)) &&
+                             (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift));
+            if (Input.GetKeyDown(KeyCode.F9))
+            {
+                CS1TurboRuntime.Config.ShowOverlay = !CS1TurboRuntime.Config.ShowOverlay;
+                CS1TurboRuntime.Config.Save();
+            }
+            if (Input.GetKeyDown(KeyCode.F10) || (ctrlShift && Input.GetKeyDown(KeyCode.Y)))
+            {
+                _panel.Visible = !_panel.Visible;
+            }
+
+            float resScale = CS1TurboRuntime.DynRes != null ? CS1TurboRuntime.DynRes.ActiveScale : 1.0f;
+            CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale);
+            CS1TurboRuntime.GpuOpt.UpdatePerFrame(CS1TurboRuntime.Config);
+            if (CS1TurboRuntime.Visual != null) CS1TurboRuntime.Visual.UpdatePeriodic(dt, CS1TurboRuntime.Config);
+            CS1TurboRuntime.Adaptive.Update(dt, CS1TurboRuntime.Profiler.SmoothedFps, CS1TurboRuntime.Config, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.DynRes);
+            CS1TurboRuntime.Benchmark.Update(dt, CS1TurboRuntime.Profiler, CS1TurboRuntime.Config);
+        }
+
+        private void OnGUI()
+        {
+            bool inGame = SimulationManager.exists && LoadingManager.exists && LoadingManager.instance.m_loadingComplete;
+            if (!inGame || CS1TurboRuntime.Config == null || CS1TurboRuntime.Profiler == null) return;
+
+            _overlay.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.Adaptive, CS1TurboRuntime.Benchmark);
+            _panel.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.Adaptive, CS1TurboRuntime.DynRes, CS1TurboRuntime.Benchmark, delegate
+            {
+                CS1TurboRuntime.Config.Save();
+                CS1TurboRuntime.ApplyAll();
+            });
+        }
+    }
+}
