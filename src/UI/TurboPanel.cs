@@ -90,7 +90,8 @@ namespace CS1Turbo.UI
             }
 
             GUILayout.Space(4);
-            GUILayout.Label("--- Visual Realism (0% FPS cost) ---");
+            string visualLabel = (cfg.VisualPreset == VisualPreset.Vanilla) ? "Vanilla (Off)" : cfg.VisualPreset.ToString();
+            GUILayout.Label("--- Visual Realism [" + visualLabel + "] (Off = Theme Mixer/Fog safe) ---");
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Vanilla")) { cfg.ApplyVisualPreset(VisualPreset.Vanilla); applyChanges(); }
             if (GUILayout.Button("Clean Cinema")) { cfg.ApplyVisualPreset(VisualPreset.RealisticDaylight); applyChanges(); }
@@ -98,9 +99,19 @@ namespace CS1Turbo.UI
             if (GUILayout.Button("Nordic")) { cfg.ApplyVisualPreset(VisualPreset.CrispNordic); applyChanges(); }
             GUILayout.EndHorizontal();
             bool vc = false;
-            b = GUILayout.Toggle(cfg.EnableRealisticLighting, " Clean Lighting (relative to vanilla)"); if (b != cfg.EnableRealisticLighting) { cfg.EnableRealisticLighting = b; vc = true; }
-            b = GUILayout.Toggle(cfg.EnableCleanFog, " Horizon Haze Only (remove milky fog)"); if (b != cfg.EnableCleanFog) { cfg.EnableCleanFog = b; vc = true; }
-            b = GUILayout.Toggle(cfg.EnableShadowBloomPolish, " Shadow Depth, Day/Night Bloom & Force Aniso"); if (b != cfg.EnableShadowBloomPolish) { cfg.EnableShadowBloomPolish = b; vc = true; }
+            bool vToggle = false;
+            b = GUILayout.Toggle(cfg.EnableRealisticLighting, " Clean Lighting (relative to vanilla)"); if (b != cfg.EnableRealisticLighting) { cfg.EnableRealisticLighting = b; vc = true; vToggle = true; }
+            b = GUILayout.Toggle(cfg.EnableCleanFog, " Horizon Haze Only (remove milky fog)"); if (b != cfg.EnableCleanFog) { cfg.EnableCleanFog = b; vc = true; vToggle = true; }
+            b = GUILayout.Toggle(cfg.EnableShadowBloomPolish, " Shadow Depth, Day/Night Bloom & Force Aniso"); if (b != cfg.EnableShadowBloomPolish) { cfg.EnableShadowBloomPolish = b; vc = true; vToggle = true; }
+            if (vToggle)
+            {
+                bool anyOn = cfg.EnableRealisticLighting || cfg.EnableCleanFog || cfg.EnableShadowBloomPolish;
+                if (anyOn && cfg.VisualPreset == VisualPreset.Vanilla)
+                    cfg.VisualPreset = VisualPreset.RealisticDaylight;
+                else if (!anyOn)
+                    cfg.VisualPreset = VisualPreset.Vanilla;
+                cfg.Save();
+            }
             float f;
             GUILayout.Label("Exposure: " + Mathf.RoundToInt(cfg.VisualExposureMult * 100f) + "%");
             f = GUILayout.HorizontalSlider(cfg.VisualExposureMult, 0.45f, 1.30f);

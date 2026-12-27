@@ -20,6 +20,9 @@ namespace CS1Turbo.Optimizations
     public class VisualEnhancer
     {
         private bool _captured = false;
+        private bool _appliedLighting = false;
+        private bool _appliedFog = false;
+        private bool _appliedShadowBloom = false;
         private float _refreshTimer = 0f;
 
         // Cached DayNightProperties
@@ -71,6 +74,9 @@ namespace CS1Turbo.Optimizations
         public void ResetSessionCapture()
         {
             _captured = false;
+            _appliedLighting = false;
+            _appliedFog = false;
+            _appliedShadowBloom = false;
             _hasDnp = false;
             _hasSunLight = false;
             _sunLight = null;
@@ -159,12 +165,18 @@ namespace CS1Turbo.Optimizations
 
         public void Apply(TurboConfig cfg)
         {
-            if (!_captured) CaptureVanilla();
-            if (!cfg.Enabled || cfg.VisualPreset == VisualPreset.Vanilla)
+            bool wantAny = cfg.Enabled
+                && cfg.VisualPreset != VisualPreset.Vanilla
+                && (cfg.EnableRealisticLighting || cfg.EnableCleanFog || cfg.EnableShadowBloomPolish);
+
+            if (!wantAny)
             {
-                RestoreVanilla();
+                if (_appliedLighting || _appliedFog || _appliedShadowBloom)
+                    RestoreVanilla();
                 return;
             }
+
+            if (!_captured) CaptureVanilla();
 
             // Relative multipliers against vanilla so brightness/reflections never blow out
             float rayleighMult = 0.92f;
@@ -195,11 +207,13 @@ namespace CS1Turbo.Optimizations
                     dnp.m_RayleighScattering = _origRayleigh * rayleighMult;
                     dnp.m_MieScattering = _origMie * mieMult;
                     dnp.m_SkyTint = Color.Lerp(_origSkyTint, skyTint, 0.55f);
+                    _appliedLighting = true;
                 });
             }
-            else if (_hasDnp)
+            else if (_appliedLighting)
             {
                 RestoreLighting();
+                _appliedLighting = false;
             }
 
             if (cfg.EnableCleanFog)
@@ -215,6 +229,7 @@ namespace CS1Turbo.Optimizations
                         _fog.m_FogDistance = Mathf.Max(_origFogDistance, 7500f);
                         _fog.m_ColorDecay = Mathf.Min(_origColorDecay, 0.22f);
                         _fog.m_Scattering = _origScattering * 0.45f;
+                        _appliedFog = true;
                     }
                     if (_hasRp && _rp != null)
                     {
@@ -223,12 +238,14 @@ namespace CS1Turbo.Optimizations
                         _rp.m_edgeFogDistance = Mathf.Max(8000f, _origRpEdgeFogDist);
                         _rp.m_inscatteringIntensity = _origInscattering * 0.35f;
                         _rp.m_pollutionFogIntensity = _origPollutionFog * 0.6f;
+                        _appliedFog = true;
                     }
                 });
             }
-            else
+            else if (_appliedFog)
             {
                 RestoreFog();
+                _appliedFog = false;
             }
 
             if (cfg.EnableShadowBloomPolish)
@@ -243,11 +260,13 @@ namespace CS1Turbo.Optimizations
                     }
                     ApplySmartBloom(cfg);
                     QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+                    _appliedShadowBloom = true;
                 });
             }
-            else
+            else if (_appliedShadowBloom)
             {
                 RestoreShadowBloom();
+                _appliedShadowBloom = false;
             }
         }
 
@@ -336,9 +355,21 @@ namespace CS1Turbo.Optimizations
         public void RestoreVanilla()
         {
             if (!_captured) return;
-            RestoreLighting();
-            RestoreFog();
-            RestoreShadowBloom();
+            if (_appliedLighting)
+            {
+                RestoreLighting();
+                _appliedLighting = false;
+            }
+            if (_appliedFog)
+            {
+                RestoreFog();
+                _appliedFog = false;
+            }
+            if (_appliedShadowBloom)
+            {
+                RestoreShadowBloom();
+                _appliedShadowBloom = false;
+            }
         }
 
         private static MemberInfo FindFloatMember(Type t, string[] names)

@@ -77,11 +77,11 @@ namespace CS1Turbo
         public bool CapShadowResolutionHigh = true;
         public bool EnableVramSaver = true;
 
-        // Visual Realism Engine (Daylight Classic / Relight / Lumina inspired, ~0% FPS cost)
-        public VisualPreset VisualPreset = VisualPreset.RealisticDaylight;
-        public bool EnableRealisticLighting = true;
-        public bool EnableCleanFog = true;
-        public bool EnableShadowBloomPolish = true;
+        // Visual Realism Engine (Daylight Classic / Relight / Lumina inspired, ~0% FPS cost, opt-in)
+        public VisualPreset VisualPreset = VisualPreset.Vanilla;
+        public bool EnableRealisticLighting = false;
+        public bool EnableCleanFog = false;
+        public bool EnableShadowBloomPolish = false;
         public float VisualExposureMult = 0.92f;
         public float VisualSunMult = 0.95f;
         public float VisualShadowStrength = 0.72f;
@@ -210,6 +210,9 @@ namespace CS1Turbo
             VisualPreset = preset;
             if (preset == VisualPreset.Vanilla)
             {
+                EnableRealisticLighting = false;
+                EnableCleanFog = false;
+                EnableShadowBloomPolish = false;
                 VisualExposureMult = 1.00f;
                 VisualSunMult = 1.00f;
                 VisualShadowStrength = 0.65f;
@@ -220,6 +223,9 @@ namespace CS1Turbo
             else if (preset == VisualPreset.RealisticDaylight)
             {
                 // Clean Cinema: balanced natural daylight, deeper-but-readable shadows, ~0 daytime glare
+                EnableRealisticLighting = true;
+                EnableCleanFog = true;
+                EnableShadowBloomPolish = true;
                 VisualExposureMult = 0.92f;
                 VisualSunMult = 0.95f;
                 VisualShadowStrength = 0.72f;
@@ -229,6 +235,9 @@ namespace CS1Turbo
             }
             else if (preset == VisualPreset.GoldenHour)
             {
+                EnableRealisticLighting = true;
+                EnableCleanFog = true;
+                EnableShadowBloomPolish = true;
                 VisualExposureMult = 0.84f;
                 VisualSunMult = 0.92f;
                 VisualShadowStrength = 0.90f;
@@ -238,6 +247,9 @@ namespace CS1Turbo
             }
             else if (preset == VisualPreset.CrispNordic)
             {
+                EnableRealisticLighting = true;
+                EnableCleanFog = true;
+                EnableShadowBloomPolish = true;
                 VisualExposureMult = 0.74f;
                 VisualSunMult = 0.80f;
                 VisualShadowStrength = 0.80f;
@@ -297,10 +309,6 @@ namespace CS1Turbo
                 PixelLightCount = 3;
                 CapShadowResolutionHigh = true;
                 EnableVramSaver = false;
-                VisualPreset = VisualPreset.RealisticDaylight;
-                EnableRealisticLighting = true;
-                EnableCleanFog = true;
-                EnableShadowBloomPolish = true;
                 EnableLodTuning = true;
                 BuildingLodMultiplier = 1.0f;
                 TreeLodMultiplier = 0.95f;
@@ -348,10 +356,6 @@ namespace CS1Turbo
                 }
                 catch { lowVram = false; }
                 EnableVramSaver = lowVram;
-                VisualPreset = VisualPreset.RealisticDaylight;
-                EnableRealisticLighting = true;
-                EnableCleanFog = true;
-                EnableShadowBloomPolish = true;
                 EnableLodTuning = true;
                 BuildingLodMultiplier = 0.85f;
                 TreeLodMultiplier = 0.78f;
@@ -392,10 +396,6 @@ namespace CS1Turbo
                 PixelLightCount = 1;
                 CapShadowResolutionHigh = true;
                 EnableVramSaver = true;
-                VisualPreset = VisualPreset.RealisticDaylight;
-                EnableRealisticLighting = true;
-                EnableCleanFog = true;
-                EnableShadowBloomPolish = true;
                 EnableLodTuning = true;
                 BuildingLodMultiplier = 0.68f;
                 TreeLodMultiplier = 0.58f;
@@ -414,7 +414,6 @@ namespace CS1Turbo
                 ResolutionScale = 0.85f;
                 MinResolutionScale = 0.75f;
             }
-            ApplyVisualPreset(VisualPreset);
             Clamp();
         }
     }

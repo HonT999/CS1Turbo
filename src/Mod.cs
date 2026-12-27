@@ -182,7 +182,6 @@ namespace CS1Turbo
             GpuOpt.CaptureVanilla();
             GpuOpt.CapturePrefabs();
             Visual.ResetSessionCapture();
-            Visual.CaptureVanilla();
             Profiler.AttachCameraCallbacks();
             Profiler.ResetRingBuffer();
             CpuOpt.OnSceneTransitionGc(Config);
