@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using HarmonyLib;
 using UnityEngine;
@@ -80,7 +81,13 @@ namespace CS1Turbo
         private bool _camHooked = false;
 
         // Simulation tick tracking
-        private uint _lastSimFrame = 0;
+        // Completed SimulationStep calls are ticks, including paused housekeeping.
+        // City frames are a separate counter: one tick can advance multiple frames.
+        private static long _simTotalTicks = 0;
+        private static long _simTotalFrames = 0;
+        private long _lastSimTicks = 0;
+        private long _lastSimFrames = 0;
+        private bool _hasSample = false;
         private float _lastSampleTime = 0f;
 
         // GC & memory
@@ -110,9 +117,66 @@ namespace CS1Turbo
         private readonly List<float> _recSimMs = new List<float>(1024);
         private readonly List<float> _recRenderMs = new List<float>(1024);
         private float _recStartTime = 0f;
-        private uint _recStartSimFrame = 0;
+        private long _recStartSimTicks = 0;
+        private long _recStartSimFrames = 0;
 
         public ProfilerSnapshot Latest;
+
+        public bool HasValidFrames { get { return _ringCount >= 2 && _hasSample; } }
+        public int RecordedFrameCount { get { return _recFrameTimes.Count; } }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessMemoryCounters
+        {
+            public uint Size, PageFaultCount;
+            public UIntPtr PeakWorkingSetSize, WorkingSetSize;
+            public UIntPtr QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage;
+            public UIntPtr QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage;
+            public UIntPtr PagefileUsage, PeakPagefileUsage;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("psapi.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetProcessMemoryInfo(IntPtr process,
+            ref ProcessMemoryCounters counters, uint size);
+
+        private float ReadWorkingSetMB()
+        {
+            try
+            {
+                if (_selfProc == null) _selfProc = Process.GetCurrentProcess();
+                _selfProc.Refresh();
+                long bytes = _selfProc.WorkingSet64;
+                if (bytes > 0) return bytes / (1024f * 1024f);
+            }
+            catch { }
+            // Older Unity Mono may return zero or throw for Process.WorkingSet64.
+            // The sidecar only supplies CPU/GPU/VRAM, so query Windows directly.
+            try
+            {
+                ProcessMemoryCounters counters = new ProcessMemoryCounters();
+                counters.Size = (uint)Marshal.SizeOf(typeof(ProcessMemoryCounters));
+                if (GetProcessMemoryInfo(GetCurrentProcess(), ref counters, counters.Size))
+                {
+                    ulong bytes = counters.WorkingSetSize.ToUInt64();
+                    if (bytes > 0) return bytes / (1024f * 1024f);
+                }
+            }
+            catch { }
+            return -1f; // Unavailable, never a misleading zero-byte process.
+        }
+
+        private static void ReadSimCounters(out long ticks, out long frames)
+        {
+            lock (_simLock)
+            {
+                ticks = _simTotalTicks;
+                frames = _simTotalFrames;
+            }
+        }
 
         public IList<CategoryDrawCalls> Categories
         {
@@ -136,6 +200,7 @@ namespace CS1Turbo
                 _lastGen2 = GC.CollectionCount(2);
             }
             catch { }
+            Latest.WorkingSetMB = -1f;
             Latest.Bottleneck = "Warming up";
             Latest.CpuTotalPct = -1f;
             Latest.CpuMaxCorePct = -1f;
@@ -159,13 +224,14 @@ namespace CS1Turbo
             });
         }
 
-        private static void SimPrefix()
+        private static void SimPrefix(SimulationManager __instance, out uint __state)
         {
+            __state = __instance.m_currentFrameIndex;
             _simWatch.Reset();
             _simWatch.Start();
         }
 
-        private static void SimPostfix()
+        private static void SimPostfix(SimulationManager __instance, uint __state)
         {
             _simWatch.Stop();
             float ms = (float)(_simWatch.ElapsedTicks * 1000.0 / Stopwatch.Frequency);
@@ -173,6 +239,8 @@ namespace CS1Turbo
             {
                 _simAccumMs += ms;
                 _simAccumCount++;
+                _simTotalTicks++;
+                _simTotalFrames += unchecked(__instance.m_currentFrameIndex - __state);
             }
         }
 
@@ -215,7 +283,26 @@ namespace CS1Turbo
         {
             _ringIdx = 0;
             _ringCount = 0;
-            _lastSimFrame = SimulationManager.exists ? SimulationManager.instance.m_currentFrameIndex : 0;
+            _hasSample = false;
+            _lastDrawCallPoll = -10f;
+            lock (_simLock)
+            {
+                _lastSimTicks = _simTotalTicks;
+                _lastSimFrames = _simTotalFrames;
+                _simAccumMs = 0f;
+                _simAccumCount = 0;
+            }
+            _renderAccumMs = 0f;
+            _renderAccumCount = 0;
+            // Match GC deltas to the new sample interval, excluding warmup allocations.
+            try
+            {
+                _lastHeapBytes = GC.GetTotalMemory(false);
+                _lastGen0 = GC.CollectionCount(0);
+                _lastGen1 = GC.CollectionCount(1);
+                _lastGen2 = GC.CollectionCount(2);
+            }
+            catch { }
             _lastSampleTime = Time.realtimeSinceStartup;
         }
 
@@ -225,7 +312,7 @@ namespace CS1Turbo
             _recSimMs.Clear();
             _recRenderMs.Clear();
             _recStartTime = Time.realtimeSinceStartup;
-            _recStartSimFrame = SimulationManager.exists ? SimulationManager.instance.m_currentFrameIndex : 0;
+            ReadSimCounters(out _recStartSimTicks, out _recStartSimFrames);
             _recording = true;
         }
 
@@ -248,20 +335,19 @@ namespace CS1Turbo
                 for (int i = 0; i < _recRenderMs.Count; i++) r += _recRenderMs[i];
                 snap.RenderSubmitMs = r / _recRenderMs.Count;
             }
+            long ticks, frames;
+            ReadSimCounters(out ticks, out frames);
+            snap.SimTicksPerSec = (ticks - _recStartSimTicks) / elapsed;
+            snap.SimSpeedRatio = (frames - _recStartSimFrames) / elapsed / 60f;
             if (SimulationManager.exists)
-            {
-                uint delta = SimulationManager.instance.m_currentFrameIndex - _recStartSimFrame;
-                snap.SimTicksPerSec = delta / elapsed;
-                snap.SimSpeedRatio = snap.SimTicksPerSec / 60f;
                 snap.IsPaused = SimulationManager.instance.SimulationPaused || SimulationManager.instance.ForcedSimulationPaused;
-            }
             return snap;
         }
 
         public void OnFrameUpdate(TurboConfig cfg, float currentResScale)
         {
             float dt = Time.unscaledDeltaTime;
-            if (dt <= 0f || dt > 1.0f) return;
+            if (!(dt > 0f && dt <= 1.0f)) return;
 
             float ms = dt * 1000f;
             _frameTimesMs[_ringIdx] = ms;
@@ -314,16 +400,16 @@ namespace CS1Turbo
                     _renderAccumCount = 0;
                 }
 
-                // Sim tick speed
+                // Use the synchronized SimulationStep totals, not a city-frame index
+                // that remains unchanged during paused housekeeping ticks.
+                long ticks, frames;
+                ReadSimCounters(out ticks, out frames);
+                Latest.SimTicksPerSec = (ticks - _lastSimTicks) / elapsed;
+                Latest.SimSpeedRatio = (frames - _lastSimFrames) / elapsed / 60f;
+                _lastSimTicks = ticks;
+                _lastSimFrames = frames;
                 if (SimulationManager.exists)
-                {
-                    uint cur = SimulationManager.instance.m_currentFrameIndex;
-                    uint delta = cur - _lastSimFrame;
-                    _lastSimFrame = cur;
-                    Latest.SimTicksPerSec = delta / elapsed;
-                    Latest.SimSpeedRatio = Latest.SimTicksPerSec / 60f;
                     Latest.IsPaused = SimulationManager.instance.SimulationPaused || SimulationManager.instance.ForcedSimulationPaused;
-                }
 
                 // GC & memory
                 try
@@ -342,13 +428,11 @@ namespace CS1Turbo
                     _lastGen0 = g0;
                     _lastGen1 = g1;
                     _lastGen2 = g2;
-                    if (_selfProc != null)
-                    {
-                        _selfProc.Refresh();
-                        Latest.WorkingSetMB = _selfProc.WorkingSet64 / (1024f * 1024f);
-                    }
+
                 }
                 catch { }
+
+                Latest.WorkingSetMB = ReadWorkingSetMB();
 
                 // Draw calls per manager
                 if (cfg.EnableDrawCallProfiler)
@@ -374,6 +458,7 @@ namespace CS1Turbo
                 Latest.VramSharedMB = _extVramShared;
 
                 Latest.Bottleneck = ClassifyBottleneck(Latest);
+                _hasSample = true;
             }
         }
 

@@ -1,8 +1,9 @@
 param(
     [ValidateRange(1, 600)][float]$WarmupSec = 4.0,
-    [ValidateRange(1, 600)][float]$MeasureSec = 10.0,
+    [ValidateRange(1, 600)][float]$MeasureSec = 30.0,
+    [ValidateRange(1, 100)][int]$Iterations = 3,
     [ValidateRange(60, 7200)][int]$TimeoutSec = 600,
-    [ValidateRange(1, 5)][int]$StartFrom = 1,
+    [ValidateRange(1, 6)][int]$StartFrom = 1,
     [switch]$UseSteamLaunch
 )
 $ErrorActionPreference = 'Stop'
@@ -44,19 +45,20 @@ foreach ($file in $originals) {
 Write-Output "Original settings backed up to: $backupDir"
 
 $scenarios = @(
-    @{ Name = '1_v110_AllNewOff';       UiGc = 0; FastFrustum = 0; TreeAtlas = 0 },
-    @{ Name = '2_v110_UiGcOnly';        UiGc = 1; FastFrustum = 0; TreeAtlas = 0 },
-    @{ Name = '3_v110_FastFrustumOnly'; UiGc = 0; FastFrustum = 1; TreeAtlas = 0 },
-    @{ Name = '4_v110_TreeAtlasOnly';   UiGc = 0; FastFrustum = 0; TreeAtlas = 1 },
-    @{ Name = '5_v110_AllPhaseA';      UiGc = 1; FastFrustum = 1; TreeAtlas = 1 }
+    @{ Name = '1_v110_AllNewOff';       UiGc = 0; FastFrustum = 0; TreeAtlas = 0; SimSpeed = 1 },
+    @{ Name = '2_v110_FastFrustumOnly'; UiGc = 0; FastFrustum = 1; TreeAtlas = 0; SimSpeed = 1 },
+    @{ Name = '3_v110_UiGc_TreeAtlas';   UiGc = 1; FastFrustum = 0; TreeAtlas = 1; SimSpeed = 1 },
+    @{ Name = '4_v110_AllPhaseA';       UiGc = 1; FastFrustum = 1; TreeAtlas = 1; SimSpeed = 1 },
+    @{ Name = '5_v110_TreeAtlas_3x';     UiGc = 0; FastFrustum = 0; TreeAtlas = 1; SimSpeed = 3 },
+    @{ Name = '6_v110_Baseline_3x';      UiGc = 0; FastFrustum = 0; TreeAtlas = 0; SimSpeed = 3 }
 )
 $scenarios = @($scenarios[($StartFrom - 1)..($scenarios.Count - 1)])
 Write-Output "Running scenarios from #$StartFrom ($($scenarios.Count) remaining)..."
 
 try {
     foreach ($scenario in $scenarios) {
-        # Every invocation launches a fresh Cities.exe and auto-quits after three
-        # Paused/Active1x pairs. Startup JSON overrides select Harmony patches.
+        # Every invocation launches a fresh Cities.exe and auto-quits after the requested
+        # Paused/Active pairs. Startup JSON overrides select Harmony patches.
         # No scenario settings are written to CS1Turbo_Config.xml.
         if (Get-Process -Name Cities -ErrorAction SilentlyContinue) {
             throw 'The previous Cities.exe has not exited; refusing to reuse its patches.'
@@ -71,7 +73,8 @@ try {
             AdaptiveEnabled = $false
             DynamicResEnabled = $false
             TargetFps = 75
-            Iterations = 3
+            Iterations = $Iterations
+            SimSpeed = $scenario.SimSpeed
             WarmupSec = $WarmupSec
             MeasureSec = $MeasureSec
             TimeoutSec = $TimeoutSec
@@ -94,13 +97,17 @@ try {
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $result) { throw "No new benchmark CSV for $($scenario.Name)." }
         $rows = @(Import-Csv -LiteralPath $result.FullName)
-        if ($rows.Count -ne 6) { throw "Expected six samples for $($scenario.Name), got $($rows.Count)." }
-        foreach ($iteration in 1..3) {
-            foreach ($phase in @('Paused', 'Active1x')) {
+        if ($rows.Count -ne (2 * $Iterations)) { throw "Expected $(2 * $Iterations) samples for $($scenario.Name), got $($rows.Count)." }
+        foreach ($iteration in 1..$Iterations) {
+            foreach ($phase in @('Paused', ('Active' + $scenario.SimSpeed + 'x'))) {
                 $sample = @($rows | Where-Object {
                     $_.scenario -eq $scenario.Name -and $_.iteration -eq $iteration -and $_.phase -eq $phase
                 })
                 if ($sample.Count -ne 1) { throw "Missing or duplicate sample: $($scenario.Name) / $iteration / $phase" }
+                $fps = [double]::Parse($sample[0].avg_fps, [Globalization.CultureInfo]::InvariantCulture)
+                if (-not ($fps -gt 0) -or [double]::IsInfinity($fps) -or $sample[0].bottleneck -eq 'Warming up') {
+                    throw "Invalid profiler sample: $($scenario.Name) / $iteration / $phase"
+                }
             }
         }
     }
@@ -135,4 +142,4 @@ try {
     } catch { $cleanupErrors += $_.Exception.Message }
     if ($cleanupErrors.Count -gt 0) { throw ($cleanupErrors -join [Environment]::NewLine) }
 }
-Write-Output 'Phase A complete: five scenarios, three iterations each, Paused and Active1x.'
+Write-Output "Phase A complete: $($scenarios.Count) scenarios, $Iterations iterations each, Paused and Active1x/Active3x."

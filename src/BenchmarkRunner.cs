@@ -19,6 +19,7 @@ namespace CS1Turbo
         public bool AdaptiveEnabled = false;
         public bool DynamicResEnabled = false;
         public int TargetFps = 75;
+        public int SimSpeed = 1;
         public int Iterations = 2;
         public float WarmupSec = 4.0f;
         public float MeasureSec = 10.0f;
@@ -70,6 +71,7 @@ namespace CS1Turbo
                 req.DynamicResEnabled = GetBool(raw, "dynres", req.DynamicResEnabled);
                 req.TargetFps = GetInt(raw, "targetFps", req.TargetFps);
                 req.Iterations = GetInt(raw, "iterations", req.Iterations);
+                req.SimSpeed = Math.Max(1, Math.Min(3, GetInt(raw, "simSpeed", req.SimSpeed)));
                 req.WarmupSec = GetFloat(raw, "warmupSec", req.WarmupSec);
                 req.MeasureSec = GetFloat(raw, "measureSec", req.MeasureSec);
                 req.AutoQuit = GetBool(raw, "autoQuit", req.AutoQuit);
@@ -132,8 +134,9 @@ namespace CS1Turbo
         private BenchState _state = BenchState.Idle;
         private BenchRequest _req;
         private int _iter = 0;
-        private bool _activePhase = false; // false = Paused, true = Active 1x
+        private bool _activePhase = false; // false = Paused, true = requested simulation speed
         private float _phaseTimer = 0f;
+        private int _warmupFrames = 0;
         private readonly List<string> _csvLines = new List<string>();
         private readonly List<string> _jsonEntries = new List<string>();
         private string _status = "Idle";
@@ -249,7 +252,9 @@ namespace CS1Turbo
 
         private void StartBenchmark(BenchRequest req)
         {
+            req.SimSpeed = Math.Max(1, Math.Min(3, req.SimSpeed));
             _req = req;
+            _warmupFrames = 0;
             _iter = 0;
             _activePhase = false;
             _phaseTimer = 0f;
@@ -316,15 +321,16 @@ namespace CS1Turbo
             if (!SimulationManager.exists) return;
             if (!_activePhase)
             {
+                // Setting SelectedSimulationSpeed clears SimulationPaused in the game.
+                SimulationManager.instance.SelectedSimulationSpeed = _req.SimSpeed;
                 SimulationManager.instance.SimulationPaused = true;
                 SimulationManager.instance.ForcedSimulationPaused = true;
-                SimulationManager.instance.SelectedSimulationSpeed = 0;
             }
             else
             {
                 SimulationManager.instance.ForcedSimulationPaused = false;
                 SimulationManager.instance.SimulationPaused = false;
-                SimulationManager.instance.SelectedSimulationSpeed = 1;
+                SimulationManager.instance.SelectedSimulationSpeed = _req.SimSpeed;
             }
         }
 
@@ -332,13 +338,17 @@ namespace CS1Turbo
         {
             if (!IsRunning) return;
             LockCamera();
+            // The first loading frames can span seconds and are rejected by Profiler.
+            // Never let those same frames consume warmup or an entire measurement.
+            if (!(dt > 0f && dt <= 1.0f)) return;
             _phaseTimer += dt;
 
-            string phaseName = _activePhase ? "Active1x" : "Paused";
+            string phaseName = _activePhase ? "Active" + _req.SimSpeed + "x" : "Paused";
             if (_state == BenchState.Warmup)
             {
+                _warmupFrames++;
                 _status = _req.ScenarioName + " | Warmup " + (_iter + 1) + "/" + _req.Iterations + " (" + phaseName + ") " + Mathf.CeilToInt(_req.WarmupSec - _phaseTimer) + "s";
-                if (_phaseTimer >= _req.WarmupSec)
+                if (_phaseTimer >= _req.WarmupSec && _warmupFrames >= 2 && profiler.HasValidFrames)
                 {
                     _phaseTimer = 0f;
                     profiler.ResetRingBuffer();
@@ -349,13 +359,13 @@ namespace CS1Turbo
             else if (_state == BenchState.Measuring)
             {
                 _status = _req.ScenarioName + " | Run " + (_iter + 1) + "/" + _req.Iterations + " (" + phaseName + ") " + Mathf.CeilToInt(_req.MeasureSec - _phaseTimer) + "s";
-                if (_phaseTimer >= _req.MeasureSec)
+                if (_phaseTimer >= _req.MeasureSec && profiler.RecordedFrameCount > 0 && profiler.HasValidFrames)
                 {
                     float[] raw;
                     ProfilerSnapshot snap = profiler.StopRecording(out raw);
                     RecordSample(phaseName, _iter + 1, snap);
 
-                    // Advance: Paused -> Active1x -> next iter
+                    // Advance: Paused -> Active at requested speed -> next iter
                     if (!_activePhase)
                     {
                         _activePhase = true;
@@ -374,6 +384,7 @@ namespace CS1Turbo
                     {
                         ApplyPhaseState();
                         _phaseTimer = 0f;
+                        _warmupFrames = 0;
                         _state = BenchState.Warmup;
                     }
                 }

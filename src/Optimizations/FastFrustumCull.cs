@@ -4,7 +4,7 @@
  *
  * Adapted from MOREFPS/Source/Inquadratura.cs:
  * https://github.com/AndreaGhirardi83/MOREFPS/blob/main/Source/Inquadratura.cs
- * CS1 Turbo adaptation: opt-in lifecycle, thread guards, exact staleness checks,
+ * CS1 Turbo adaptation: opt-in lifecycle, frame-boundary preparation, camera identity guards,
  * finite-input validation and guarded Harmony installation.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -39,7 +39,9 @@ namespace CS1Turbo.Optimizations
     {
         private static bool _runtimeEnabled = false;
         private static int _mainThreadId = -1;
-        public static RenderManager.CameraInfo PreparedCamera = null;
+        // Only the main thread publishes a camera; worker threads always use vanilla.
+        [ThreadStatic]
+        public static RenderManager.CameraInfo PreparedCamera;
 
         private const int Outside = 0, Inside = 1, Doubt = -1;
         private const float MaxRadius = 4000f;
@@ -182,34 +184,11 @@ namespace CS1Turbo.Optimizations
             return Valid(value.x) && Valid(value.y) && Valid(value.z);
         }
 
-        private static bool SameVector(Vector3 a, Vector3 b)
-        {
-            // Unity's Vector3 == is approximate; even small external edits must invalidate.
-            return a.x == b.x && a.y == b.y && a.z == b.z;
-        }
-
-        private static bool SamePlane(ref Plane a, ref Plane b)
-        {
-            return a.distance == b.distance && SameVector(a.normal, b.normal);
-        }
-
-        private static bool IsCurrent()
-        {
-            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId || !_runtimeEnabled) return false;
-            RenderManager.CameraInfo c = PreparedCamera;
-            if (c == null) return false;
-            if (SamePlane(ref oA, ref c.m_planeA) && SamePlane(ref oB, ref c.m_planeB) &&
-                SamePlane(ref oC, ref c.m_planeC) && SamePlane(ref oD, ref c.m_planeD) &&
-                SamePlane(ref oE, ref c.m_planeE) && SamePlane(ref oF, ref c.m_planeF) &&
-                SameVector(oBounds.center, c.m_bounds.center) && SameVector(oBounds.extents, c.m_bounds.extents) &&
-                SameVector(oShadowOffset, c.m_shadowOffset)) return true;
-            PreparedCamera = null;
-            return false;
-        }
-
+        // UpdateCameraInfoPostfix validates once per camera update. The transpiler
+        // checks this == PreparedCamera before entering either hot helper.
         public static int TestSphere(Vector3 point, float radius)
         {
-            if (!IsCurrent() || !(radius >= 0f && radius <= MaxRadius) || !ValidVector(point)) return Doubt;
+            if (!(radius >= 0f && radius <= MaxRadius) || !ValidVector(point)) return Doubt;
             float x = point.x, y = point.y, z = point.z, m = margin;
             int aabb = TestAabb(x, y, z, radius, radius, radius);
             if (aabb != Inside) return aabb;
@@ -225,7 +204,6 @@ namespace CS1Turbo.Optimizations
 
         public static int TestBox(ref Bounds b)
         {
-            if (!IsCurrent()) return Doubt;
             Vector3 c = b.center, e = b.extents;
             float rx = e.x, ry = e.y, rz = e.z;
             if (!ValidVector(c) || !(rx >= 0f && rx <= MaxRadius && ry >= 0f && ry <= MaxRadius && rz >= 0f && rz <= MaxRadius)) return Doubt;

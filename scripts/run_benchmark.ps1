@@ -5,9 +5,10 @@ param(
     [bool]$AdaptiveEnabled = $false,
     [bool]$DynamicResEnabled = $false,
     [int]$TargetFps = 75,
-    [int]$Iterations = 2,
+    [ValidateRange(1, 3)][int]$SimSpeed = 1,
+    [int]$Iterations = 3,
     [float]$WarmupSec = 4.0,
-    [float]$MeasureSec = 10.0,
+    [float]$MeasureSec = 30.0,
     [int]$QualityLevel = 5,
     [int]$ShadowQuality = 2,
     [int]$ShadowDistance = 1000,
@@ -43,6 +44,7 @@ $req = @{
     adaptive = $AdaptiveEnabled
     dynres = $DynamicResEnabled
     targetFps = $TargetFps
+    simSpeed = $SimSpeed
     iterations = $Iterations
     warmupSec = $WarmupSec
     measureSec = $MeasureSec
@@ -92,7 +94,11 @@ try {
     if (-not $gameProc.HasExited) {
         Write-Output "TIMEOUT after ${TimeoutSec}s for $ScenarioName - stopping hung process."
         Stop-Process -Id $gameProc.Id -Force -ErrorAction SilentlyContinue
+        throw "Benchmark timed out: $ScenarioName"
     } else {
+        if ($null -ne $gameProc.ExitCode -and $gameProc.ExitCode -ne 0) {
+            throw "Cities.exe failed for $ScenarioName (ExitCode=$($gameProc.ExitCode))."
+        }
         Write-Output "Cities.exe exited cleanly after $([math]::Round(((Get-Date)-$startTime).TotalSeconds,1))s (ExitCode=$($gameProc.ExitCode))."
     }
 } finally {
