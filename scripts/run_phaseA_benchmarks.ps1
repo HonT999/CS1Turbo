@@ -2,6 +2,7 @@ param(
     [ValidateRange(1, 600)][float]$WarmupSec = 4.0,
     [ValidateRange(1, 600)][float]$MeasureSec = 10.0,
     [ValidateRange(60, 7200)][int]$TimeoutSec = 600,
+    [ValidateRange(1, 5)][int]$StartFrom = 1,
     [switch]$UseSteamLaunch
 )
 $ErrorActionPreference = 'Stop'
@@ -49,6 +50,8 @@ $scenarios = @(
     @{ Name = '4_v110_TreeAtlasOnly';   UiGc = 0; FastFrustum = 0; TreeAtlas = 1 },
     @{ Name = '5_v110_AllPhaseA';      UiGc = 1; FastFrustum = 1; TreeAtlas = 1 }
 )
+$scenarios = @($scenarios[($StartFrom - 1)..($scenarios.Count - 1)])
+Write-Output "Running scenarios from #$StartFrom ($($scenarios.Count) remaining)..."
 
 try {
     foreach ($scenario in $scenarios) {
