@@ -90,7 +90,7 @@ try {
         Start-Sleep -Seconds 3
     }
     if (-not $gameProc.HasExited) {
-        Write-Output "TIMEOUT after ${TimeoutSec}s for $ScenarioName — stopping hung process."
+        Write-Output "TIMEOUT after ${TimeoutSec}s for $ScenarioName - stopping hung process."
         Stop-Process -Id $gameProc.Id -Force -ErrorAction SilentlyContinue
     } else {
         Write-Output "Cities.exe exited cleanly after $([math]::Round(((Get-Date)-$startTime).TotalSeconds,1))s (ExitCode=$($gameProc.ExitCode))."
