@@ -409,11 +409,7 @@ namespace CS1Turbo
                 _lastSampleTime = now;
                 _lastDrawCallPoll = now;
 
-#if GC_PERCENTILES
                 ComputeInto(_frameTimesMs, _ringCount, _sortScratch, out Latest.AvgFps, out Latest.MinFps, out Latest.OnePercentLowFps, out Latest.ZeroOnePercentLowFps, out Latest.FrameTimeMs);
-#else
-                ComputePercentiles(_frameTimesMs, _ringCount, out Latest.AvgFps, out Latest.MinFps, out Latest.OnePercentLowFps, out Latest.ZeroOnePercentLowFps, out Latest.FrameTimeMs);
-#endif
                 Latest.CurrentFps = 1000f / Mathf.Max(0.01f, _smoothedFrameMs);
 
                 // Simulation step time
@@ -648,7 +644,6 @@ namespace CS1Turbo
         }
 
         public static void ComputePercentiles(float[] source, int count, out float avgFps, out float minFps, out float onePctLow, out float zeroOnePctLow, out float avgFrameMs)
-#if GC_PERCENTILES
         {
             // One-off exports may exceed RingSize and must not share live scratch storage.
             ComputeInto(source, count, count > 0 ? new float[count] : null,
@@ -657,27 +652,19 @@ namespace CS1Turbo
 
         private static void ComputeInto(float[] source, int count, float[] arr,
             out float avgFps, out float minFps, out float onePctLow, out float zeroOnePctLow, out float avgFrameMs)
-#endif
         {
             if (count <= 0)
             {
                 avgFps = 0f; minFps = 0f; onePctLow = 0f; zeroOnePctLow = 0f; avgFrameMs = 0f;
                 return;
             }
-#if !GC_PERCENTILES
-            float[] arr = new float[count];
-#endif
             double sum = 0.0;
             for (int i = 0; i < count; i++)
             {
                 arr[i] = source[i];
                 sum += source[i];
             }
-#if GC_PERCENTILES
             Array.Sort(arr, 0, count);
-#else
-            Array.Sort(arr);
-#endif
             avgFrameMs = (float)(sum / count);
             avgFps = avgFrameMs > 0.01f ? (1000f / avgFrameMs) : 0f;
             float worst = arr[count - 1];

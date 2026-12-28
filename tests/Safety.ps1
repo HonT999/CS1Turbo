@@ -8,7 +8,7 @@ foreach ($name in 'UnityEngine','ColossalManaged','ICities','Assembly-CSharp') {
     [void][Reflection.Assembly]::LoadFrom("$managed\$name.dll")
 }
 $asm = [Reflection.Assembly]::LoadFrom((Resolve-Path $Dll).Path)
-if ($asm.GetName().Version.ToString() -notin '1.2.0.0','1.2.1.0','1.2.2.0') { throw 'Unexpected build' }
+if ($asm.GetName().Version.ToString() -notin '1.2.0.0','1.2.1.0','1.2.2.0','1.2.3.0') { throw 'Unexpected build' }
 $configType = $asm.GetType('CS1Turbo.TurboConfig',$true)
 $xml = [Xml.Serialization.XmlSerializer]::new($configType)
 $count = 0

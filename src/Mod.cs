@@ -204,6 +204,9 @@ namespace CS1Turbo
                     TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
                 }
                 else SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
+#if ALLOC_DIAG
+                AllocProfiler.InstallPatches(HarmonyInstance);
+#endif
                 _harmonyPatched = true;
                 EnsureMenuWatcher();
                 SafetyGuard.Log("Harmony patches installed successfully.");
@@ -271,12 +274,18 @@ namespace CS1Turbo
             CpuOpt.OnSceneTransitionGc(Config);
             ApplyAll();
             Benchmark.CheckPendingInGameRequest(Config, GpuOpt, Adaptive, DynRes);
+#if ALLOC_DIAG
+            AllocProfiler.StartSession();
+#endif
         }
 
         public static void OnGameLevelUnloading()
         {
 #if SPIKE_DIAG
             if (Profiler != null) Profiler.FlushSpikeDiagnostics("LevelUnloading");
+#endif
+#if ALLOC_DIAG
+            AllocProfiler.Flush("LevelUnloading");
 #endif
             RestoreSession();
             SafetyGuard.EndSessionCleanly();
@@ -405,12 +414,19 @@ namespace CS1Turbo
             bool benchRunning = CS1TurboRuntime.Benchmark != null && CS1TurboRuntime.Benchmark.IsRunning;
             bool needExtended = showGui || benchRunning;
 
+#if ALLOC_DIAG
+            long allocStart = AllocProfiler.BeginTurboUpdate();
+#endif
             float resScale = CS1TurboRuntime.DynRes != null ? CS1TurboRuntime.DynRes.ActiveScale : 1.0f;
             CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale, needExtended);
             if (!CS1TurboRuntime.SafeModeActive) CS1TurboRuntime.GpuOpt.UpdatePerFrame(CS1TurboRuntime.Config);
             if (CS1TurboRuntime.Visual != null) CS1TurboRuntime.Visual.UpdatePeriodic(dt, CS1TurboRuntime.Config);
             CS1TurboRuntime.Adaptive.Update(dt, CS1TurboRuntime.Profiler.SmoothedFps, CS1TurboRuntime.Config, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.DynRes);
             CS1TurboRuntime.Benchmark.Update(dt, CS1TurboRuntime.Profiler, CS1TurboRuntime.Config);
+#if ALLOC_DIAG
+            AllocProfiler.EndTurboUpdate(allocStart);
+            AllocProfiler.OnFrameUpdate();
+#endif
         }
 
         private void OnApplicationQuit()
