@@ -130,6 +130,7 @@ namespace CS1Turbo
                 Profiler.PatchSimTiming(HarmonyInstance);
                 CpuOpt.InstallPatches(HarmonyInstance, Config);
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
+                UiGcOptimizer.InstallPatches(HarmonyInstance, Config);
                 _harmonyPatched = true;
                 EnsureMenuWatcher();
                 SafetyGuard.Log("Harmony patches installed successfully.");
@@ -193,6 +194,7 @@ namespace CS1Turbo
 
         public static void OnGameLevelUnloading()
         {
+            UiGcOptimizer.ResetSessionCache();
             if (Profiler != null) Profiler.DetachCameraCallbacks();
             if (DynRes != null) { DynRes.ReleaseTarget(); DynRes = null; }
             if (Visual != null) Visual.RestoreVanilla();
@@ -210,6 +212,7 @@ namespace CS1Turbo
                 CpuOpt.ApplyProcessPriority(Config);
             }
             StartupCleanups.UpdateConfig(Config);
+            UiGcOptimizer.UpdateConfig(Config);
             if (GpuOpt != null) GpuOpt.ApplyStaticSettings(Config);
             if (Visual != null) Visual.Apply(Config);
             if (DynRes != null)

@@ -5,12 +5,12 @@
 
 ## Phase A Checklist
 
-- [ ] **Step 1 — Foundation (`v1.1.0-step1`)**
+- [x] **Step 1 — Foundation (`v1.1.0-step1`)**
   - Create git checkpoint tag `v1.0.2-checkpoint`.
   - Add MIT copyright & attribution for **MOREFPS** (`THIRD_PARTY_NOTICES.md`).
   - Add opt-in Phase A flags (`EnableUiGcReduction`, `EnableFastFrustumCull`, `EnableTreeAtlasThrottle`, all `false` by default) and `CompatMoreFps` / `CompatMcsb` auto-detection.
   - Add UI checkboxes with `(restart)` labels in `TurboPanel.cs`.
-- [ ] **Step 2 — UI Zero-Alloc GC Reduction (`v1.1.0-step2`, clean-room)**
+- [x] **Step 2 — UI Zero-Alloc GC Reduction (`v1.1.0-step2`, clean-room)**
   - `UIView.ShaderEqual` bounded `InstanceID -> name` cache (zero per-frame `.name` string allocations, cleared on level unload).
   - `UIView.IsEmptyBuffer` pool release guard against leaked empty `UIRenderData` buffers.
   - Optional guarded `UIView.Render` reusable triangle buffer transpiler (safe IL fallback).
