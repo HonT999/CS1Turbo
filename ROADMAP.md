@@ -15,7 +15,7 @@
   - `UIView.IsEmptyBuffer` pool release guard against leaked empty `UIRenderData` buffers.
   - Optional guarded `UIView.Render` reusable triangle buffer transpiler (safe IL fallback).
   - Auto-disabled when `MultiCoreSimulationBoost` compat is active.
-- [ ] **Step 3 — Fast Frustum Intersect (`v1.1.0-step3`, MIT `MOREFPS/Source/Inquadratura.cs` adaptation)**
+- [x] **Step 3 — Fast Frustum Intersect (`v1.1.0-step3`, MIT `MOREFPS/Source/Inquadratura.cs` adaptation)**
   - Cached 6 frustum planes + shadow offset + bounds per `RenderManager.UpdateCameraInfo`.
   - Main-thread + `this == PreparedCamera` guard (ignores shadow/reflection/secondary cameras).
   - Conservative margin + fallback to vanilla method on doubt / NaN / radius > 4000m.

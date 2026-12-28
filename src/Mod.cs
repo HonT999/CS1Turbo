@@ -131,6 +131,7 @@ namespace CS1Turbo
                 CpuOpt.InstallPatches(HarmonyInstance, Config);
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
                 UiGcOptimizer.InstallPatches(HarmonyInstance, Config);
+                FastFrustumCull.InstallPatches(HarmonyInstance, Config);
                 _harmonyPatched = true;
                 EnsureMenuWatcher();
                 SafetyGuard.Log("Harmony patches installed successfully.");
@@ -139,6 +140,7 @@ namespace CS1Turbo
 
         public static void RemoveHarmony()
         {
+            FastFrustumCull.ResetSessionCache();
             if (!_harmonyPatched || HarmonyInstance == null) return;
             SafetyGuard.RunSafe("Harmony.Unpatch", delegate
             {
@@ -195,6 +197,7 @@ namespace CS1Turbo
         public static void OnGameLevelUnloading()
         {
             UiGcOptimizer.ResetSessionCache();
+            FastFrustumCull.ResetSessionCache();
             if (Profiler != null) Profiler.DetachCameraCallbacks();
             if (DynRes != null) { DynRes.ReleaseTarget(); DynRes = null; }
             if (Visual != null) Visual.RestoreVanilla();
@@ -213,6 +216,7 @@ namespace CS1Turbo
             }
             StartupCleanups.UpdateConfig(Config);
             UiGcOptimizer.UpdateConfig(Config);
+            FastFrustumCull.UpdateConfig(Config);
             if (GpuOpt != null) GpuOpt.ApplyStaticSettings(Config);
             if (Visual != null) Visual.Apply(Config);
             if (DynRes != null)
