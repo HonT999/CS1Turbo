@@ -55,6 +55,10 @@ namespace CS1Turbo
         public float CitizenCullDistance = 240f;
         public float VehicleCullDistance = 900f;
         public bool EnableLodTuning = true;
+        public bool AutoDetectCompatMods = true;
+        public bool CompatUlod = false;
+        public bool CompatThemeMixer = false;
+        public bool CompatDynamicResolution = false;
         public float BuildingLodMultiplier = 0.85f;
         public float TreeLodMultiplier = 0.78f;
         public float PropLodMultiplier = 0.65f;

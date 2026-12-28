@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using ColossalFramework.Plugins;
+using ICities;
 using UnityEngine;
 
 namespace CS1Turbo.Optimizations
@@ -38,6 +40,87 @@ namespace CS1Turbo.Optimizations
         private readonly Dictionary<VehicleInfo, Vector2> _origVehicleLod = new Dictionary<VehicleInfo, Vector2>(); // x=lod, y=max
 
         private bool _lodCurrentlyApplied = false;
+        private bool _appliedLayerCull = false;
+        private bool _appliedLodBias = false;
+        private bool _appliedShadowDist = false;
+        private bool _ulodDetected = false;
+        private bool _themeMixerDetected = false;
+        private bool _dynamicResModDetected = false;
+        private bool _compatDetectionLogged = false;
+
+        public bool UlodDetected { get { return _ulodDetected; } }
+        public bool ThemeMixerDetected { get { return _themeMixerDetected; } }
+        public bool DynamicResModDetected { get { return _dynamicResModDetected; } }
+
+        public bool IsUlodCompatActive(TurboConfig cfg)
+        {
+            return cfg != null && (cfg.CompatUlod || (cfg.AutoDetectCompatMods && UlodDetected));
+        }
+
+        public bool IsThemeMixerCompatActive(TurboConfig cfg)
+        {
+            return cfg != null && (cfg.CompatThemeMixer || (cfg.AutoDetectCompatMods && ThemeMixerDetected));
+        }
+
+        public bool IsDynResCompatActive(TurboConfig cfg)
+        {
+            return cfg != null && (cfg.CompatDynamicResolution || (cfg.AutoDetectCompatMods && DynamicResModDetected));
+        }
+
+        public void DetectCompatMods()
+        {
+            _ulodDetected = false;
+            _themeMixerDetected = false;
+            _dynamicResModDetected = false;
+            try
+            {
+                foreach (PluginManager.PluginInfo plugin in PluginManager.instance.GetPluginsInfo())
+                {
+                    if (!plugin.isEnabled) continue;
+                    try
+                    {
+                        string identity = (plugin.name ?? "") + " " + (plugin.modPath ?? "") + " " + plugin.publishedFileID;
+                        IUserMod mod = plugin.userModInstance as IUserMod;
+                        if (mod != null)
+                        {
+                            Type type = mod.GetType();
+                            identity += " " + type.FullName + " " + type.Assembly.GetName().Name;
+                        }
+                        DetectCompatIdentity(identity);
+                    }
+                    catch (Exception ex)
+                    {
+                        // A broken mod instance must not prevent detection of other plugins.
+                        DetectCompatIdentity((plugin.name ?? "") + " " + (plugin.modPath ?? ""));
+                        SafetyGuard.LogError("GpuOptimizer.DetectCompatPlugin", ex);
+                    }
+                }
+            }
+            catch (Exception ex) { SafetyGuard.LogError("GpuOptimizer.DetectCompatMods", ex); }
+            if (!_compatDetectionLogged && (_ulodDetected || _themeMixerDetected || _dynamicResModDetected))
+            {
+                _compatDetectionLogged = true;
+                SafetyGuard.Log("Compatibility mods detected: ULOD=" + _ulodDetected +
+                    ", Theme Mixer / visual mods=" + _themeMixerDetected + ", Dynamic Resolution=" + _dynamicResModDetected);
+            }
+        }
+
+        private void DetectCompatIdentity(string identity)
+        {
+            if (ContainsCompatName(identity, "ULOD") || ContainsCompatName(identity, "UltimateLevelOfDetail") ||
+                ContainsCompatName(identity, "Ultimate Level Of Detail")) _ulodDetected = true;
+            if (ContainsCompatName(identity, "ThemeMixer") || ContainsCompatName(identity, "Theme Mixer") ||
+                ContainsCompatName(identity, "Lumina") || ContainsCompatName(identity, "RenderIt") ||
+                ContainsCompatName(identity, "CloudAndFogToggler") || ContainsCompatName(identity, "Relight")) _themeMixerDetected = true;
+            if (!ContainsCompatName(identity, "CS1Turbo") &&
+                (ContainsCompatName(identity, "DynamicResolution") || ContainsCompatName(identity, "Dynamic Resolution") ||
+                 ContainsCompatName(identity, "812713438"))) _dynamicResModDetected = true;
+        }
+
+        private static bool ContainsCompatName(string value, string name)
+        {
+            return value.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
         private float _lastAppliedBuildMult = -1f;
         private float _lastAppliedTreeMult = -1f;
         private float _lastAppliedPropMult = -1f;
@@ -60,6 +143,13 @@ namespace CS1Turbo.Optimizations
             _vanillaCaptured = false;
             _prefabsCaptured = false;
             _lodCurrentlyApplied = false;
+            _appliedLayerCull = false;
+            _appliedLodBias = false;
+            _appliedShadowDist = false;
+            _ulodDetected = false;
+            _themeMixerDetected = false;
+            _dynamicResModDetected = false;
+            _compatDetectionLogged = false;
             _origPostFxState.Clear();
             _origBuildingLod.Clear();
             _origTreeLod.Clear();
@@ -206,7 +296,7 @@ namespace CS1Turbo.Optimizations
             {
                 Camera cam = Camera.main;
                 if (cam == null) return;
-                if (cfg.EnableLayerCulling)
+                if (cfg.EnableLayerCulling && !IsUlodCompatActive(cfg))
                 {
                     float[] dists = (float[])(_origLayerCullDistances != null ? _origLayerCullDistances.Clone() : new float[32]);
                     int propsLayer = LayerMask.NameToLayer("Props");
@@ -219,11 +309,11 @@ namespace CS1Turbo.Optimizations
                     if (treesLayer >= 0 && treesLayer < 32) dists[treesLayer] = cfg.TreeCullDistance * AdaptiveLodMult;
                     cam.layerCullDistances = dists;
                     cam.layerCullSpherical = true;
+                    _appliedLayerCull = true;
                 }
-                else if (_origLayerCullDistances != null)
+                else if (_appliedLayerCull)
                 {
-                    cam.layerCullDistances = (float[])_origLayerCullDistances.Clone();
-                    cam.layerCullSpherical = _origLayerCullSpherical;
+                    RestoreLayerCull();
                 }
                 cam.farClipPlane = cfg.EnableFarClipTrim ? Mathf.Min(_origFarClipPlane, cfg.FarClipDistance) : _origFarClipPlane;
             });
@@ -249,11 +339,17 @@ namespace CS1Turbo.Optimizations
             });
 
             // 4. Unity & Prefab LOD tuning
-            if (!cfg.LockLodBias)
+            if (IsUlodCompatActive(cfg))
+            {
+                RestoreLodBias();
+                RestorePrefabLod();
+            }
+            else if (!cfg.LockLodBias)
             {
                 if (cfg.EnableLodTuning)
                 {
                     QualitySettings.lodBias = Mathf.Clamp(cfg.UnityLodBias * AdaptiveLodMult, 0.6f, 3.0f);
+                    _appliedLodBias = true;
                     ApplyPrefabLod(cfg.BuildingLodMultiplier * AdaptiveLodMult,
                         cfg.TreeLodMultiplier * AdaptiveLodMult,
                         cfg.PropLodMultiplier * AdaptiveLodMult,
@@ -261,15 +357,24 @@ namespace CS1Turbo.Optimizations
                 }
                 else
                 {
-                    QualitySettings.lodBias = _origLodBias;
+                    RestoreLodBias();
                     RestorePrefabLod();
                 }
             }
+            if (IsUlodCompatActive(cfg) || !cfg.EnableSmartShadows)
+                RestoreShadowDistance();
         }
 
         public void UpdatePerFrame(TurboConfig cfg)
         {
-            if (!cfg.Enabled || !cfg.EnableSmartShadows || cfg.LockShadowDistance) return;
+            if (!cfg.Enabled || !cfg.EnableSmartShadows)
+            {
+                RestoreShadowDistance();
+                return;
+            }
+            bool ulodCompat = IsUlodCompatActive(cfg);
+            if (ulodCompat) RestoreShadowDistance();
+            if (cfg.LockShadowDistance && !ulodCompat) return;
             if (SafetyGuard.IsTripped("GpuOptimizer.Shadows")) return;
 
             SafetyGuard.RunSafe("GpuOptimizer.Shadows", delegate
@@ -280,14 +385,15 @@ namespace CS1Turbo.Optimizations
                 // Scale shadow distance smoothly with camera altitude (zoom level)
                 float zoom = Mathf.Clamp(cc.m_currentSize, 40f, 3000f);
                 float t = Mathf.InverseLerp(80f, 1400f, zoom);
-                float targetDist = Mathf.Lerp(cfg.ShadowBaseDistance, cfg.ShadowMaxZoomDistance, t) * AdaptiveShadowDistMult;
-                targetDist = Mathf.Clamp(targetDist, 140f, 2500f);
-
-                if (Mathf.Abs(QualitySettings.shadowDistance - targetDist) > 10f)
+                if (!ulodCompat)
                 {
-                    QualitySettings.shadowDistance = targetDist;
+                    float targetDist = Mathf.Lerp(cfg.ShadowBaseDistance, cfg.ShadowMaxZoomDistance, t) * AdaptiveShadowDistMult;
+                    targetDist = Mathf.Clamp(targetDist, 140f, 2500f);
+                    if (Mathf.Abs(QualitySettings.shadowDistance - targetDist) > 10f)
+                        QualitySettings.shadowDistance = targetDist;
+                    cc.m_maxShadowDistance = targetDist;
+                    _appliedShadowDist = true;
                 }
-                cc.m_maxShadowDistance = targetDist;
 
                 if (!cfg.LockShadowQuality)
                 {
@@ -377,13 +483,42 @@ namespace CS1Turbo.Optimizations
             _lodCurrentlyApplied = false;
         }
 
+        private void RestoreLayerCull()
+        {
+            if (!_appliedLayerCull) return;
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            if (_origLayerCullDistances != null)
+                cam.layerCullDistances = (float[])_origLayerCullDistances.Clone();
+            cam.layerCullSpherical = _origLayerCullSpherical;
+            _appliedLayerCull = false;
+        }
+
+        private void RestoreLodBias()
+        {
+            if (!_appliedLodBias) return;
+            QualitySettings.lodBias = _origLodBias;
+            _appliedLodBias = false;
+        }
+
+        private void RestoreShadowDistance()
+        {
+            if (!_appliedShadowDist) return;
+            QualitySettings.shadowDistance = _origShadowDistance;
+            CameraController cc = CameraControllerRef.Get();
+            if (cc != null && _origCamMaxShadowDist > 0f)
+                cc.m_maxShadowDistance = _origCamMaxShadowDist;
+            _appliedShadowDist = false;
+        }
+
         public void RestoreVanilla()
         {
             if (!_vanillaCaptured) return;
             QualitySettings.shadowCascades = _origShadowCascades;
             QualitySettings.shadowCascade2Split = _origShadowCascade2Split;
-            QualitySettings.shadowDistance = _origShadowDistance;
-            QualitySettings.lodBias = _origLodBias;
+            RestoreShadowDistance();
+            RestoreLodBias();
+            RestoreLayerCull();
             QualitySettings.softParticles = _origSoftParticles;
             QualitySettings.asyncUploadBufferSize = _origAsyncUploadBuf;
             QualitySettings.asyncUploadTimeSlice = _origAsyncUploadSlice;
@@ -394,12 +529,6 @@ namespace CS1Turbo.Optimizations
             QualitySettings.shadowResolution = _origShadowResolution;
             QualitySettings.masterTextureLimit = _origMasterTextureLimit;
 
-            CameraController cc = CameraControllerRef.Get();
-            if (cc != null && _origCamMaxShadowDist > 0f)
-            {
-                cc.m_maxShadowDistance = _origCamMaxShadowDist;
-                cc.m_minShadowDistance = _origCamMinShadowDist;
-            }
             foreach (KeyValuePair<MonoBehaviour, bool> kv in _origPostFxState)
             {
                 if (kv.Key != null) kv.Key.enabled = kv.Value;
@@ -408,11 +537,6 @@ namespace CS1Turbo.Optimizations
             if (cam != null)
             {
                 cam.farClipPlane = _origFarClipPlane;
-                if (_origLayerCullDistances != null)
-                {
-                    cam.layerCullDistances = (float[])_origLayerCullDistances.Clone();
-                    cam.layerCullSpherical = _origLayerCullSpherical;
-                }
             }
             RestorePrefabLod();
         }

@@ -169,7 +169,7 @@ namespace CS1Turbo
             if (Adaptive == null) Adaptive = new AdaptiveQualityEngine();
             if (Benchmark == null) Benchmark = new BenchmarkRunner();
             EnsureMenuWatcher();
-            if (inGame && Camera.main != null && DynRes == null)
+            if (inGame && Camera.main != null && DynRes == null && !(GpuOpt != null && GpuOpt.IsDynResCompatActive(Config)))
             {
                 DynRes = Camera.main.gameObject.GetComponent<DynamicResolution>();
                 if (DynRes == null) DynRes = Camera.main.gameObject.AddComponent<DynamicResolution>();
@@ -180,7 +180,9 @@ namespace CS1Turbo
         {
             GpuOpt.ResetSessionCaptures();
             GpuOpt.CaptureVanilla();
-            GpuOpt.CapturePrefabs();
+            GpuOpt.DetectCompatMods();
+            if (!GpuOpt.IsUlodCompatActive(Config))
+                GpuOpt.CapturePrefabs();
             Visual.ResetSessionCapture();
             Profiler.AttachCameraCallbacks();
             Profiler.ResetRingBuffer();
@@ -212,7 +214,10 @@ namespace CS1Turbo
             if (Visual != null) Visual.Apply(Config);
             if (DynRes != null)
             {
-                DynRes.ApplyScale((Config.Enabled && Config.EnableDynamicResolution) ? Config.ResolutionScale : 1.0f);
+                if (GpuOpt != null && GpuOpt.IsDynResCompatActive(Config))
+                    DynRes.ReleaseTarget();
+                else
+                    DynRes.ApplyScale((Config.Enabled && Config.EnableDynamicResolution) ? Config.ResolutionScale : 1.0f);
             }
         }
     }
@@ -247,7 +252,8 @@ namespace CS1Turbo
                 CS1TurboRuntime.Config.ShowOverlay = !CS1TurboRuntime.Config.ShowOverlay;
                 CS1TurboRuntime.Config.Save();
             }
-            if (Input.GetKeyDown(KeyCode.F10) || (ctrlShift && Input.GetKeyDown(KeyCode.Y)))
+            bool allowF10 = !(CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsDynResCompatActive(CS1TurboRuntime.Config));
+            if ((allowF10 && Input.GetKeyDown(KeyCode.F10)) || (ctrlShift && Input.GetKeyDown(KeyCode.Y)))
             {
                 _panel.Visible = !_panel.Visible;
             }

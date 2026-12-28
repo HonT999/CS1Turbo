@@ -137,6 +137,23 @@ namespace CS1Turbo.UI
             }
 
             GUILayout.Space(4);
+            GUILayout.Label("--- Mod Compatibility (hands-off when active) ---");
+            bool compatChanged = false;
+            b = GUILayout.Toggle(cfg.AutoDetectCompatMods, " Auto-detect Compatible Mods");
+            if (b != cfg.AutoDetectCompatMods) { cfg.AutoDetectCompatMods = b; compatChanged = true; }
+            b = GUILayout.Toggle(cfg.CompatUlod, " ULOD Compat" + ((gpu != null && gpu.UlodDetected) ? " [detected]" : "") + " (keeps LOD/cull/shadowDist)");
+            if (b != cfg.CompatUlod) { cfg.CompatUlod = b; compatChanged = true; }
+            b = GUILayout.Toggle(cfg.CompatThemeMixer, " Theme Mixer / Visual Mods Compat" + ((gpu != null && gpu.ThemeMixerDetected) ? " [detected]" : "") + " (keeps lighting/fog)");
+            if (b != cfg.CompatThemeMixer) { cfg.CompatThemeMixer = b; compatChanged = true; }
+            b = GUILayout.Toggle(cfg.CompatDynamicResolution, " Dynamic Resolution Mod Compat" + ((gpu != null && gpu.DynamicResModDetected) ? " [detected]" : "") + " (no Turbo DynRes, panel = Ctrl+Shift+Y)");
+            if (b != cfg.CompatDynamicResolution) { cfg.CompatDynamicResolution = b; compatChanged = true; }
+            if (compatChanged)
+            {
+                cfg.Save();
+                applyChanges();
+            }
+
+            GUILayout.Space(4);
             GUILayout.Label("--- Lock Settings (protect from Adaptive) ---");
             cfg.LockShadowQuality = GUILayout.Toggle(cfg.LockShadowQuality, " Lock Shadow Cascades / Quality");
             cfg.LockShadowDistance = GUILayout.Toggle(cfg.LockShadowDistance, " Lock Shadow Distance");

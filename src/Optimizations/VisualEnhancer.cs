@@ -165,7 +165,9 @@ namespace CS1Turbo.Optimizations
 
         public void Apply(TurboConfig cfg)
         {
+            bool themeCompat = CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsThemeMixerCompatActive(cfg);
             bool wantAny = cfg.Enabled
+                && !themeCompat
                 && cfg.VisualPreset != VisualPreset.Vanilla
                 && (cfg.EnableRealisticLighting || cfg.EnableCleanFog || cfg.EnableShadowBloomPolish);
 
@@ -287,6 +289,7 @@ namespace CS1Turbo.Optimizations
 
         public void UpdatePeriodic(float dt, TurboConfig cfg)
         {
+            if (CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsThemeMixerCompatActive(cfg)) return;
             if (!cfg.Enabled || cfg.VisualPreset == VisualPreset.Vanilla || !cfg.EnableShadowBloomPolish) return;
             _refreshTimer += dt;
             if (_refreshTimer < 0.5f) return; // 2 Hz guard against CS1 day/night loop overwriting shadowStrength/bloom
