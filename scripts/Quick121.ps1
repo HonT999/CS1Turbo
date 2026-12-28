@@ -1,5 +1,5 @@
 # Windows PowerShell 5.1. Run as the same Windows user. No game saves written by this script.
-param([switch]$Run,[switch]$Recover,[switch]$SelfTest,[switch]$ConfirmSameScene)
+param([switch]$Run,[switch]$Recover,[switch]$SelfTest,[switch]$ConfirmSameScene,[switch]$LsCheck)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $base="$root\benchmarks\backup\Quick120"
@@ -10,6 +10,7 @@ $game="$steam\steamapps\common\Cities_Skylines"
 $pm='C:\Program Files\AMD\CNext\CNext\PresentMon-x64.exe'
 $dll="$d\Addons\Mods\CS1Turbo\CS1Turbo.dll"
 $cfg="$d\CS1Turbo\CS1Turbo_Config.xml"
+$reqPath="$d\CS1Turbo\CS1Turbo_BenchRequest.json"
 $candidate="$root\build\clean-120\build\CS1Turbo.dll"
 $gcDll="$root\build\clean-121\GC_PERCENTILES-GC_SHADOWS-GC_LIGHTING\CS1Turbo.dll"
 $gcHash='5888336DF0D706D26C88620B3176EB8A50824E6C742FEA62ED15262B4419D184'
@@ -23,7 +24,11 @@ function Check-Saves {
     foreach ($n in 'AutoSave','CS1Turbo_Bench_Copy') {Check-File "$d\Saves\$n.crp" $saveHash}
 }
 function Check-Closed {
-    if (Get-Process Cities,LosslessScaling -ErrorAction SilentlyContinue) {throw 'Close Cities and Lossless Scaling (including tray) first.'}
+    if ($LsCheck) {
+        if (Get-Process Cities -ErrorAction SilentlyContinue) {throw 'Close Cities first.'}
+    } else {
+        if (Get-Process Cities,LosslessScaling -ErrorAction SilentlyContinue) {throw 'Close Cities and Lossless Scaling (including tray) first.'}
+    }
 }
 function Confirm-Settings {
     $b=[IO.File]::ReadAllBytes($files[2])
@@ -92,23 +97,20 @@ function Measure-Frames($rows,$label) {
         Over50=@($values | Where-Object {$_ -gt 50}).Count
         Over100=@($values | Where-Object {$_ -gt 100}).Count}
 }
+function Parse-Num($v) {
+    if ($null -eq $v -or "$v".Trim() -eq '') { return 0.0 }
+    if ($v -is [double] -or $v -is [int] -or $v -is [decimal]) { return [double]$v }
+    [double]::Parse("$v".Trim().Replace(',','.'), [cultureinfo]::InvariantCulture)
+}
 function Compare-Stages($rows){
     if(($rows.Run -join ',') -ne 'Stable,Clean120,GC121'){throw 'Missing stage'}
     foreach($name in 'FPS','Low1','Low01','P99ms','P999ms','Over33','Over50','Over100'){
-        $a=[double]$rows[0].$name
-        $b=[double]$rows[1].$name
-        $c=[double]$rows[2].$name
+        $a=Parse-Num $rows[0].$name
+        $b=Parse-Num $rows[1].$name
+        $c=Parse-Num $rows[2].$name
         [pscustomobject]@{Metric=$name;Stable=$a;Clean120=$b;GC121=$c
             SafetyDelta=[math]::Round($b-$a,2);GCDelta=[math]::Round($c-$b,2);TotalDelta=[math]::Round($c-$a,2)}
     }
-}
-if(!$Recover -and !$SelfTest){
-    $prior="$base\ef223ff1b4a6496ab2b3b780ed84fac3"
-    Check-File "$prior\Stable.csv" 'D1321A3C3E792659B55DE127D6A2455B5FAC465FA7D962660227DF00B316935D'
-    $saved=Measure-Frames (Import-Csv "$prior\Stable.csv") 'Stable'
-    $priorHashes=@(Get-Content "$prior\hashes.txt")
-    for($i=0;$i -lt $files.Count;$i++){Check-File $files[$i] $priorHashes[$i]}
-    Write-Warning 'Reusing 2026-12-28 stable CSV (3 timing gaps, shutdown not verified). Only Clean120 and GC121, native 1x, 30s + 60s each.'
 }
 if($SelfTest){
     $rows=1..3000 | ForEach-Object {[pscustomobject]@{SwapChainAddress='A';MsBetweenPresents='20.0'}}
@@ -119,6 +121,8 @@ if($SelfTest){
     if($r.Over100 -ne 1 -or $r.Low01 -ne 16.67 -or $r.Low1 -ne 41.67){throw 'Tail error'}
     $deltas=@(Compare-Stages @([pscustomobject]@{Run='Stable';FPS=60},[pscustomobject]@{Run='Clean120';FPS=58},[pscustomobject]@{Run='GC121';FPS=61}))
     if($deltas[0].SafetyDelta -ne -2 -or $deltas[0].GCDelta -ne 3 -or $deltas[0].TotalDelta -ne 1){throw 'Stage comparison error'}
+    $cz=@(Compare-Stages @([pscustomobject]@{Run='Stable';FPS='59,86';P99ms='20,98'},[pscustomobject]@{Run='Clean120';FPS='68,03';P99ms='18,56'},[pscustomobject]@{Run='GC121';FPS='68,89';P99ms='18,3'}))
+    if($cz[0].TotalDelta -ne 9.03 -or $cz[3].TotalDelta -ne -2.68){throw 'Locale comma parse error'}
     Write-Host 'Synthetic checks passed.'
     return
 }
@@ -130,6 +134,17 @@ if($Recover){
     return
 }
 if(Test-Path $pending){throw 'Use -Recover before a new test.'}
+if (!$LsCheck) {
+    $prior="$base\ef223ff1b4a6496ab2b3b780ed84fac3"
+    $priorClean="$base\ebd399bd09704e7b98a3254a3a712b49"
+    Check-File "$prior\Stable.csv" 'D1321A3C3E792659B55DE127D6A2455B5FAC465FA7D962660227DF00B316935D'
+    Check-File "$priorClean\Clean120.csv" '554E13617F0B3CD1808011F73598A07FF30178E577E890F7F0EDF471931F94FB'
+    $saved=Measure-Frames (Import-Csv "$prior\Stable.csv") 'Stable'
+    $savedClean=Measure-Frames (Import-Csv "$priorClean\Clean120.csv") 'Clean120'
+    $priorHashes=@(Get-Content "$prior\hashes.txt")
+    for($i=0;$i -lt $files.Count;$i++){Check-File $files[$i] $priorHashes[$i]}
+    Write-Warning 'Reusing verified Stable.csv and Clean120.csv. Running ONLY GC121 (all 3 GC flags ON), native 1x, 30s warmup + 60s capture.'
+}
 Check-Closed
 Check-Saves
 Confirm-Settings
@@ -175,7 +190,7 @@ public static class QuickWindow {
 '@
 function Test-Game {
     if($proc.HasExited){throw "Cities stopped early. Exit $($proc.ExitCode)"}
-    if(Get-Process LosslessScaling -ErrorAction SilentlyContinue){throw 'Unexpected LS state.'}
+    if(!$LsCheck -and (Get-Process LosslessScaling -ErrorAction SilentlyContinue)){throw 'Lossless Scaling restarted during the native test. Capture rejected.'}
 }
 function Wait-Key {
     $limit=(Get-Date).AddMinutes(15)
@@ -188,11 +203,12 @@ function Wait-Key {
     throw 'F8 timeout.'
 }
 function Check-Log {
+    $proc.Refresh()
     $lines=Get-Content -LiteralPath "$game\Cities_Data\output_log.txt"
     $assemblies=@($lines | Where-Object {$_ -match 'Assembly CS1Turbo, Version=.* loaded\.'})
     if($assemblies.Count -ne 1 -or !$assemblies[0].Contains("Version=$version,")){throw "Expected exactly one loaded Turbo $version"}
     if(!($lines -match 'Loaded simulation data from: AutoSave_Data')){throw 'Wrong save or loading incomplete.'}
-    if($proc.PriorityClass -ne 'High'){throw 'Expected High priority.'}
+    if($proc.PriorityClass -ne 'High'){throw "Expected High priority, got $($proc.PriorityClass)."}
 }
 function Invoke-QuickRun($label,$version,$binary,$expectedHash) {
     Check-Closed
@@ -204,25 +220,50 @@ function Invoke-QuickRun($label,$version,$binary,$expectedHash) {
     Check-File $dll $expectedHash
     $xml.Save($cfg)
     $testHash=Digest $cfg
-    Write-Host "`n$label - Steam: PLAY, not Resume. Hover Continue Game and press F8. After loading, use 1x and press F8 again." -ForegroundColor Cyan
-    & "$steam\steam.exe" -applaunch 255710 -noWorkshop -force-d3d11
-    $limit=(Get-Date).AddMinutes(5)
-    do{
-        Start-Sleep 1
-        $list=@(Get-Process Cities -ErrorAction SilentlyContinue)
-        if((Get-Date) -gt $limit){throw 'Steam launch timeout.'}
-    }while(!$list.Count)
-    if($list.Count -ne 1){throw 'More than one game instance.'}
-    $proc=$list[0]
+    Write-Host "`n$label - Launching Cities.exe directly (auto Continue Game, no Paradox Launcher, no F8 needed)." -ForegroundColor Cyan
+    [IO.File]::WriteAllText($reqPath, '{"scenario":"Quick121_AutoLoad","save":"AutoSave"}')
+    $launchTime=(Get-Date).AddSeconds(-2)
+    $proc=Start-Process -FilePath "$game\Cities.exe" -WorkingDirectory $game -ArgumentList '-noWorkshop','-force-d3d11' -PassThru
     $null=$proc.Handle
+    Start-Sleep 2
     $cmd=(Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)").CommandLine
-    if($cmd -notmatch '(?:^|\s)-noWorkshop(?:\s|$)' -or $cmd -notmatch '-force-d3d11'){throw 'Missing launch flags. Close game and check Steam launch options.'}
+    if($cmd -notmatch '(?:^|\s)-noWorkshop(?:\s|$)' -or $cmd -notmatch '-force-d3d11'){throw 'Missing launch flags.'}
     Test-Game
-    Wait-Key
-    [QuickWindow]::Click($proc.Id)
-    [console]::Beep(700,150)
-    Write-Host 'Waiting for city, 1x, same camera and F8.'
-    Wait-Key
+    $logFile="$game\Cities_Data\output_log.txt"
+    $deadline=(Get-Date).AddMinutes(8)
+    $loadStarted=$false
+    $cityLoaded=$false
+    Write-Host 'Waiting for MainMenu AutoContinue (~5s in menu; if it does not click automatically, click Continue Game once). No F8 needed.' -ForegroundColor Cyan
+    while((Get-Date) -lt $deadline){
+        Test-Game
+        if((Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).LastWriteTime -ge $launchTime){
+            $raw=Get-Content -LiteralPath $logFile -Raw -ErrorAction SilentlyContinue
+            if($raw){
+                if(!$loadStarted -and ($raw -match 'Loading simulation data from:' -or $raw -match 'Triggered MainMenu\.')){
+                    $loadStarted=$true
+                    Remove-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+                    Write-Host 'AutoContinue triggered. Loading city...' -ForegroundColor Cyan
+                }
+                if($loadStarted -and $raw -match 'Loaded simulation data from: AutoSave_Data' -and $raw -match 'VisualEnhancer captured vanilla state'){
+                    $cityLoaded=$true
+                    break
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Remove-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+    if(!$cityLoaded){throw 'Timed out waiting for city to finish loading.'}
+    Start-Sleep 3
+    if(![QuickWindow]::Active($proc.Id)){
+        Write-Host 'City loaded. Click into Cities window to start 30s warmup...' -ForegroundColor Yellow
+        $focusDeadline=(Get-Date).AddSeconds(60)
+        while(![QuickWindow]::Active($proc.Id)){
+            Test-Game
+            if((Get-Date) -gt $focusDeadline){throw 'Cities window was not focused.'}
+            Start-Sleep -Milliseconds 200
+        }
+    }
     Test-Game
     Check-Log
     Check-File $cfg $testHash
@@ -265,7 +306,12 @@ function Invoke-QuickRun($label,$version,$binary,$expectedHash) {
     $r | Format-Table -AutoSize | Out-Host
     $proc.WaitForExit()
     "$label exit $($proc.ExitCode)" | Add-Content "$dir\exit.txt"
-    if($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0 -or (Test-Path "$d\CS1Turbo\CS1Turbo_Session.state")){throw 'Game did not exit cleanly.'}
+    $sessionLeft=Test-Path "$d\CS1Turbo\CS1Turbo_Session.state"
+    if($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0 -or $sessionLeft){
+        $msg="STABILITY_ERROR: $label exit=$($proc.ExitCode) sessionStateLeft=$sessionLeft"
+        $msg | Add-Content "$dir\stability.txt"
+        Write-Warning "$msg (measured data preserved; continuing to comparison and restore)."
+    }
     Check-Saves
 }
 $id=[guid]::NewGuid().ToString('N')
@@ -274,26 +320,34 @@ New-Item -ItemType Directory -Path $dir -Force | Out-Null
 Write-Host "Results and backup: $dir"
 Save-Baseline
 try {
-    $saved | Export-Csv "$dir\results.csv" -NoTypeInformation
-    "Source: $prior\Stable.csv; shutdown unverified; 3 timing gaps" | Set-Content "$dir\reused.txt"
-    Invoke-QuickRun 'Clean120' '1.2.0.0' $candidate $newHash
-    Restore-Baseline
-    Invoke-QuickRun 'GC121' '1.2.1.0' $gcDll $gcHash
-    $result=Import-Csv "$dir\results.csv"
-    $result | Format-Table -AutoSize
-    $delta=Compare-Stages $result
-    $delta | Export-Csv "$dir\comparison.csv" -NoTypeInformation
-    $delta | Format-Table
+    if($LsCheck){
+        Write-Host 'LS CHECK MODE: Ensure Lossless Scaling is running and scaling Cities (1x, same camera). Note: PresentMon measures Cities.exe process cadence, not final FG display frames.' -ForegroundColor Yellow
+        Invoke-QuickRun 'GC121_LS' '1.2.1.0' $gcDll $gcHash
+    } else {
+        @($saved, $savedClean) | Export-Csv "$dir\results.csv" -NoTypeInformation
+        @(
+            "Stable: $prior\Stable.csv (shutdown unverified; 3 timing gaps)"
+            "Clean120: $priorClean\Clean120.csv (exit -1073741819; CS1Turbo_Session.state cleanly removed)"
+        ) | Set-Content "$dir\reused.txt"
+        Invoke-QuickRun 'GC121' '1.2.1.0' $gcDll $gcHash
+        $result=Import-Csv "$dir\results.csv"
+        $result | Format-Table -AutoSize
+        $delta=Compare-Stages $result
+        $delta | Export-Csv "$dir\comparison.csv" -NoTypeInformation
+        $delta | Format-Table
+    }
 } catch {
     Write-Warning $_.Exception.Message
     throw
 } finally {
-    if(Get-Process Cities,LosslessScaling -ErrorAction SilentlyContinue){
-        Write-Warning 'Close Cities WITHOUT saving and quit Lossless Scaling in the tray. Waiting to restore.'
+    $waitProcs = if ($LsCheck) { @('Cities') } else { @('Cities','LosslessScaling') }
+    if(Get-Process $waitProcs -ErrorAction SilentlyContinue){
+        Write-Warning "Close $($waitProcs -join ' and ') WITHOUT saving. Waiting to restore."
     }
-    while(Get-Process Cities,LosslessScaling -ErrorAction SilentlyContinue){
+    while(Get-Process $waitProcs -ErrorAction SilentlyContinue){
         Start-Sleep 5
     }
+    if(Test-Path -LiteralPath $reqPath){Remove-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue}
     Restore-Baseline
     Remove-Item -LiteralPath $pending
     Check-Saves

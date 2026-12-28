@@ -3,6 +3,7 @@ param(
     [switch]$GcPercentiles,
     [switch]$GcShadows,
     [switch]$GcLighting,
+    [switch]$SpikeDiag,
     [switch]$Isolated
 )
 $ErrorActionPreference = 'Stop'
@@ -18,10 +19,11 @@ $defines = @()
 if ($GcPercentiles) { $defines += 'GC_PERCENTILES' }
 if ($GcShadows) { $defines += 'GC_SHADOWS' }
 if ($GcLighting) { $defines += 'GC_LIGHTING' }
+if ($SpikeDiag) { $defines += 'SPIKE_DIAG' }
 if ($Isolated -or $defines.Count) {
     $NoDeploy = $true
     $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
-    $outDir = Join-Path $outDir "clean-121\$variant"
+    $outDir = Join-Path $outDir "clean-122\$variant"
 }
 $outDll = "$outDir\CS1Turbo.dll"
 $deployDir = "$localMods\CS1Turbo"

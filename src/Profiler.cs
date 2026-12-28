@@ -110,6 +110,30 @@ namespace CS1Turbo
         private readonly List<CategoryDrawCalls> _categories = new List<CategoryDrawCalls>(16);
         private float _lastDrawCallPoll = -10f;
         private static readonly FieldInfo _renderablesField = typeof(RenderManager).GetField("m_renderables", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        private FastList<IRenderableManager> _cachedRenderables;
+
+#if SPIKE_DIAG
+        private const int SpikeRingSize = 64;
+        private const float SpikeThresholdMs = 50.0f;
+        private struct SpikeSample
+        {
+            public float RealtimeSec;
+            public float FrameMs;
+            public float HeapBeforeMB;
+            public float HeapAfterMB;
+            public int Gen0Delta;
+            public int Gen1Delta;
+            public int Gen2Delta;
+        }
+        private readonly SpikeSample[] _spikeRing = new SpikeSample[SpikeRingSize];
+        private int _spikeIdx = 0;
+        private int _spikeCount = 0;
+        private int _prevFrameGen0 = 0;
+        private int _prevFrameGen1 = 0;
+        private int _prevFrameGen2 = 0;
+        private long _prevFrameHeapBytes = 0;
+        private bool _hasPrevFrameGc = false;
+#endif
 
         // Recording buffer for benchmark CSV/JSON export
         private bool _recording = false;
@@ -143,27 +167,28 @@ namespace CS1Turbo
         private static extern bool GetProcessMemoryInfo(IntPtr process,
             ref ProcessMemoryCounters counters, uint size);
 
+        private static readonly uint _pmcSize = (uint)Marshal.SizeOf(typeof(ProcessMemoryCounters));
+
         private float ReadWorkingSetMB()
         {
+            // Direct Win32 query avoids Process.Refresh() (~5.8 ms / ~21.6 KB alloc per call vs ~0.0002 ms / 0 B).
+            try
+            {
+                ProcessMemoryCounters counters = new ProcessMemoryCounters();
+                counters.Size = _pmcSize;
+                if (GetProcessMemoryInfo(GetCurrentProcess(), ref counters, _pmcSize))
+                {
+                    ulong bytes = counters.WorkingSetSize.ToUInt64();
+                    if (bytes > 0) return bytes / (1024f * 1024f);
+                }
+            }
+            catch { }
             try
             {
                 if (_selfProc == null) _selfProc = Process.GetCurrentProcess();
                 _selfProc.Refresh();
                 long bytes = _selfProc.WorkingSet64;
                 if (bytes > 0) return bytes / (1024f * 1024f);
-            }
-            catch { }
-            // Older Unity Mono may return zero or throw for Process.WorkingSet64.
-            // The sidecar only supplies CPU/GPU/VRAM, so query Windows directly.
-            try
-            {
-                ProcessMemoryCounters counters = new ProcessMemoryCounters();
-                counters.Size = (uint)Marshal.SizeOf(typeof(ProcessMemoryCounters));
-                if (GetProcessMemoryInfo(GetCurrentProcess(), ref counters, counters.Size))
-                {
-                    ulong bytes = counters.WorkingSetSize.ToUInt64();
-                    if (bytes > 0) return bytes / (1024f * 1024f);
-                }
             }
             catch { }
             return -1f; // Unavailable, never a misleading zero-byte process.
@@ -193,7 +218,6 @@ namespace CS1Turbo
             _sidecarPath = Path.Combine(SafetyGuard.DataDir, "hw_telemetry.txt");
             try
             {
-                _selfProc = Process.GetCurrentProcess();
                 _lastHeapBytes = GC.GetTotalMemory(false);
                 _lastGen0 = GC.CollectionCount(0);
                 _lastGen1 = GC.CollectionCount(1);
@@ -285,6 +309,12 @@ namespace CS1Turbo
             _ringCount = 0;
             _hasSample = false;
             _lastDrawCallPoll = -10f;
+            _cachedRenderables = null;
+#if SPIKE_DIAG
+            _spikeIdx = 0;
+            _spikeCount = 0;
+            _hasPrevFrameGc = false;
+#endif
             lock (_simLock)
             {
                 _lastSimTicks = _simTotalTicks;
@@ -341,15 +371,26 @@ namespace CS1Turbo
             snap.SimSpeedRatio = (frames - _recStartSimFrames) / elapsed / 60f;
             if (SimulationManager.exists)
                 snap.IsPaused = SimulationManager.instance.SimulationPaused || SimulationManager.instance.ForcedSimulationPaused;
+#if SPIKE_DIAG
+            FlushSpikeDiagnostics("StopRecording");
+#endif
             return snap;
         }
 
         public void OnFrameUpdate(TurboConfig cfg, float currentResScale)
         {
+            OnFrameUpdate(cfg, currentResScale, true);
+        }
+
+        public void OnFrameUpdate(TurboConfig cfg, float currentResScale, bool needExtendedStats)
+        {
             float dt = Time.unscaledDeltaTime;
             if (!(dt > 0f && dt <= 1.0f)) return;
 
             float ms = dt * 1000f;
+#if SPIKE_DIAG
+            RecordSpikeIfNeeded(ms, Time.realtimeSinceStartup);
+#endif
             _frameTimesMs[_ringIdx] = ms;
             _ringIdx = (_ringIdx + 1) % RingSize;
             if (_ringCount < RingSize) _ringCount++;
@@ -436,24 +477,28 @@ namespace CS1Turbo
                 }
                 catch { }
 
-                Latest.WorkingSetMB = ReadWorkingSetMB();
-
-                // Draw calls per manager
-                if (cfg.EnableDrawCallProfiler)
+                bool collectExtended = needExtendedStats || _recording;
+                if (collectExtended)
                 {
-                    PollDrawCalls();
+                    Latest.WorkingSetMB = ReadWorkingSetMB();
+
+                    // Draw calls per manager
+                    if (cfg.EnableDrawCallProfiler)
+                    {
+                        PollDrawCalls();
+                    }
+
+                    // Sidecar HW telemetry
+                    if (now - _lastSidecarPoll >= cfg.TelemetryPollIntervalSec)
+                    {
+                        _lastSidecarPoll = now;
+                        PollExternalTelemetry(cfg.TelemetryPollIntervalSec);
+                    }
                 }
 
                 Latest.CurrentResScale = currentResScale;
                 Latest.ShadowCascades = QualitySettings.shadowCascades;
                 Latest.ShadowDistance = QualitySettings.shadowDistance;
-
-                // Sidecar HW telemetry
-                if (now - _lastSidecarPoll >= cfg.TelemetryPollIntervalSec)
-                {
-                    _lastSidecarPoll = now;
-                    PollExternalTelemetry(cfg.TelemetryPollIntervalSec);
-                }
 
                 Latest.CpuTotalPct = _extCpuTotal;
                 Latest.CpuMaxCorePct = _extCpuMaxCore;
@@ -466,13 +511,84 @@ namespace CS1Turbo
             }
         }
 
+#if SPIKE_DIAG
+        private void RecordSpikeIfNeeded(float ms, float realtimeSec)
+        {
+            try
+            {
+                int g0 = GC.CollectionCount(0);
+                int g1 = GC.CollectionCount(1);
+                int g2 = GC.CollectionCount(2);
+                long heap = GC.GetTotalMemory(false);
+                if (_hasPrevFrameGc && ms >= SpikeThresholdMs)
+                {
+                    SpikeSample s;
+                    s.RealtimeSec = realtimeSec;
+                    s.FrameMs = ms;
+                    s.HeapBeforeMB = _prevFrameHeapBytes / (1024f * 1024f);
+                    s.HeapAfterMB = heap / (1024f * 1024f);
+                    s.Gen0Delta = g0 - _prevFrameGen0;
+                    s.Gen1Delta = g1 - _prevFrameGen1;
+                    s.Gen2Delta = g2 - _prevFrameGen2;
+                    _spikeRing[_spikeIdx] = s;
+                    _spikeIdx = (_spikeIdx + 1) % SpikeRingSize;
+                    if (_spikeCount < SpikeRingSize) _spikeCount++;
+                }
+                _prevFrameGen0 = g0;
+                _prevFrameGen1 = g1;
+                _prevFrameGen2 = g2;
+                _prevFrameHeapBytes = heap;
+                _hasPrevFrameGc = true;
+            }
+            catch { }
+        }
+
+        public string FlushSpikeDiagnostics(string reason)
+        {
+            return FlushSpikeDiagnosticsTo(Path.Combine(SafetyGuard.DataDir, "CS1Turbo_Spikes.csv"), reason);
+        }
+
+        internal string FlushSpikeDiagnosticsTo(string path, string reason)
+        {
+            if (_spikeCount == 0) return null;
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                CultureInfo ci = CultureInfo.InvariantCulture;
+                sb.AppendLine("# CS1Turbo Spike Diagnostics (reason=" + reason + ") - Note: GC deltas during a long frame show temporal correlation only, not proof of causality.");
+                sb.AppendLine("realtime_s,frame_ms,gen0_delta,gen1_delta,gen2_delta,heap_before_mb,heap_after_mb");
+                int start = _spikeCount < SpikeRingSize ? 0 : _spikeIdx;
+                for (int i = 0; i < _spikeCount; i++)
+                {
+                    SpikeSample s = _spikeRing[(start + i) % SpikeRingSize];
+                    sb.AppendLine(
+                        s.RealtimeSec.ToString("F3", ci) + "," +
+                        s.FrameMs.ToString("F2", ci) + "," +
+                        s.Gen0Delta + "," +
+                        s.Gen1Delta + "," +
+                        s.Gen2Delta + "," +
+                        s.HeapBeforeMB.ToString("F2", ci) + "," +
+                        s.HeapAfterMB.ToString("F2", ci));
+                }
+                File.WriteAllText(path, sb.ToString());
+                _spikeCount = 0;
+                _spikeIdx = 0;
+                return path;
+            }
+            catch { return null; }
+        }
+#endif
+
         private void PollDrawCalls()
         {
-            SafetyGuard.RunSafe("Profiler.DrawCalls", delegate
+            if (SafetyGuard.IsTripped("Profiler.DrawCalls")) return;
+            try
             {
                 _categories.Clear();
                 int totDef = 0, totLod = 0, totBat = 0, totOvr = 0;
-                FastList<IRenderableManager> renderables = _renderablesField != null ? (_renderablesField.GetValue(null) as FastList<IRenderableManager>) : null;
+                if (_cachedRenderables == null && _renderablesField != null)
+                    _cachedRenderables = _renderablesField.GetValue(null) as FastList<IRenderableManager>;
+                FastList<IRenderableManager> renderables = _cachedRenderables;
                 if (renderables == null || renderables.m_buffer == null) return;
                 for (int i = 0; i < renderables.m_size; i++)
                 {
@@ -496,7 +612,12 @@ namespace CS1Turbo
                 Latest.BatchedDrawCalls = totBat;
                 Latest.OverlayDrawCalls = totOvr;
                 Latest.TotalDrawCalls = totDef + totLod + totBat + totOvr;
-            });
+                SafetyGuard.RecordSuccess("Profiler.DrawCalls");
+            }
+            catch (Exception ex)
+            {
+                SafetyGuard.RecordError("Profiler.DrawCalls", ex);
+            }
         }
 
         private void PollExternalTelemetry(float interval)

@@ -275,6 +275,9 @@ namespace CS1Turbo
 
         public static void OnGameLevelUnloading()
         {
+#if SPIKE_DIAG
+            if (Profiler != null) Profiler.FlushSpikeDiagnostics("LevelUnloading");
+#endif
             RestoreSession();
             SafetyGuard.EndSessionCleanly();
         }
@@ -359,10 +362,15 @@ namespace CS1Turbo
     {
         private readonly TurboOverlay _overlay = new TurboOverlay();
         private readonly TurboPanel _panel = new TurboPanel();
+        private CS1TurboGuiBehaviour _gui;
 
         private void Awake()
         {
             CS1TurboRuntime.EnsureController(false);
+            _gui = gameObject.GetComponent<CS1TurboGuiBehaviour>();
+            if (_gui == null) _gui = gameObject.AddComponent<CS1TurboGuiBehaviour>();
+            _gui.Init(_overlay, _panel);
+            _gui.enabled = false;
         }
 
         private void Update()
@@ -372,6 +380,7 @@ namespace CS1Turbo
 
             if (!inGame)
             {
+                if (_gui != null && _gui.enabled) _gui.enabled = false;
                 if (CS1TurboRuntime.Benchmark != null)
                     CS1TurboRuntime.Benchmark.TryAutoLoadFromMenu(dt);
                 return;
@@ -391,8 +400,13 @@ namespace CS1Turbo
                 _panel.Visible = !_panel.Visible;
             }
 
+            bool showGui = CS1TurboRuntime.Config != null && (CS1TurboRuntime.Config.ShowOverlay || _panel.Visible);
+            if (_gui != null && _gui.enabled != showGui) _gui.enabled = showGui;
+            bool benchRunning = CS1TurboRuntime.Benchmark != null && CS1TurboRuntime.Benchmark.IsRunning;
+            bool needExtended = showGui || benchRunning;
+
             float resScale = CS1TurboRuntime.DynRes != null ? CS1TurboRuntime.DynRes.ActiveScale : 1.0f;
-            CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale);
+            CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale, needExtended);
             if (!CS1TurboRuntime.SafeModeActive) CS1TurboRuntime.GpuOpt.UpdatePerFrame(CS1TurboRuntime.Config);
             if (CS1TurboRuntime.Visual != null) CS1TurboRuntime.Visual.UpdatePeriodic(dt, CS1TurboRuntime.Config);
             CS1TurboRuntime.Adaptive.Update(dt, CS1TurboRuntime.Profiler.SmoothedFps, CS1TurboRuntime.Config, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.DynRes);
@@ -403,18 +417,34 @@ namespace CS1Turbo
         {
             SafetyGuard.EndSessionCleanly();
         }
+    }
+
+    public class CS1TurboGuiBehaviour : MonoBehaviour
+    {
+        private TurboOverlay _overlay;
+        private TurboPanel _panel;
+        private readonly System.Action _onPanelChanged = OnPanelChanged;
+
+        public void Init(TurboOverlay overlay, TurboPanel panel)
+        {
+            _overlay = overlay;
+            _panel = panel;
+        }
+
+        private static void OnPanelChanged()
+        {
+            if (CS1TurboRuntime.Config != null) CS1TurboRuntime.Config.Save();
+            CS1TurboRuntime.ApplyAll();
+        }
 
         private void OnGUI()
         {
+            if (_overlay == null || _panel == null || CS1TurboRuntime.Config == null || CS1TurboRuntime.Profiler == null) return;
             bool inGame = SimulationManager.exists && LoadingManager.exists && LoadingManager.instance.m_loadingComplete;
-            if (!inGame || CS1TurboRuntime.Config == null || CS1TurboRuntime.Profiler == null) return;
+            if (!inGame) return;
 
             _overlay.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.Adaptive, CS1TurboRuntime.Benchmark);
-            _panel.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.Adaptive, CS1TurboRuntime.DynRes, CS1TurboRuntime.Benchmark, delegate
-            {
-                CS1TurboRuntime.Config.Save();
-                CS1TurboRuntime.ApplyAll();
-            });
+            _panel.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.Adaptive, CS1TurboRuntime.DynRes, CS1TurboRuntime.Benchmark, _onPanelChanged);
         }
     }
 }
