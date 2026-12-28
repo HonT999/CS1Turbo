@@ -30,7 +30,8 @@ namespace CS1Turbo
 
         public void OnDisabled()
         {
-            CS1TurboRuntime.RemoveHarmony();
+            try { CS1TurboRuntime.RemoveHarmony(); }
+            finally { SafetyGuard.EndSessionCleanly(); }
             SafetyGuard.Log("Mod disabled.");
         }
 
@@ -45,6 +46,22 @@ namespace CS1Turbo
                 cfg.Enabled = val;
                 cfg.Save();
                 CS1TurboRuntime.ApplyAll();
+            });
+            grp.AddCheckbox("Safe Mode (disables experimental patches, restart)", cfg.SafeMode, delegate(bool val)
+            {
+                cfg.SafeMode = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
+            grp.AddButton("Full Rollback to Vanilla", delegate
+            {
+                CS1TurboRuntime.FullRollbackToVanilla();
+            });
+            grp.AddCheckbox("Fast Frustum Intersect [Experimental, MIT MOREFPS] (restart)", cfg.EnableFastFrustumCull, delegate(bool val)
+            {
+                cfg.EnableFastFrustumCull = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
             });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
@@ -117,6 +134,41 @@ namespace CS1Turbo
         public static DynamicResolution DynRes;
         private static GameObject _hostObj;
         private static bool _harmonyPatched = false;
+        private static bool _safeModeActive;
+        private static int _activeRiskyOptimizations;
+
+        public static bool SafeModeActive
+        {
+            get { return _safeModeActive || (Config != null && Config.SafeMode); }
+        }
+
+        public static void EnforceSafetyPolicy(TurboConfig cfg)
+        {
+            if (cfg == null) return;
+            if (cfg.SafeMode) _safeModeActive = true;
+            if (_safeModeActive || SafetyGuard.PreviousSessionUnclean)
+                DisableExperimentalOptimizations(cfg);
+            if (_safeModeActive) cfg.EnableAdaptiveQuality = false;
+        }
+
+        private static bool DisableExperimentalOptimizations(TurboConfig cfg)
+        {
+            bool changed = cfg.EnableUiGcReduction || cfg.EnableFastFrustumCull ||
+                cfg.EnableTreeAtlasThrottle || cfg.EnableDynamicResolution;
+            cfg.EnableUiGcReduction = false;
+            cfg.EnableFastFrustumCull = false;
+            cfg.EnableTreeAtlasThrottle = false;
+            cfg.EnableDynamicResolution = false;
+            return changed;
+        }
+
+        private static void RecordActivation(int bit, bool active, string action)
+        {
+            if (active && (_activeRiskyOptimizations & bit) == 0)
+                SafetyGuard.RecordLastOptimization(action);
+            if (active) _activeRiskyOptimizations |= bit;
+            else _activeRiskyOptimizations &= ~bit;
+        }
 
         public static void InstallHarmony()
         {
@@ -124,16 +176,31 @@ namespace CS1Turbo
             SafetyGuard.RunSafe("Harmony.Init", delegate
             {
                 Config = Config ?? TurboConfig.Load();
+                SafetyGuard.CheckPreviousUncleanShutdown();
+                if (SafetyGuard.PreviousSessionUnclean)
+                {
+                    SafetyGuard.Log("WARNING: Previous session ended uncleanly (last: " + SafetyGuard.PreviousLastAction +
+                        "). Experimental patches auto-disabled. Review system stability before testing again.");
+                    if (DisableExperimentalOptimizations(Config)) Config.Save();
+                }
                 BenchRequest.ApplyStartupOverrides(Config);
+                EnforceSafetyPolicy(Config);
                 HarmonyInstance = new Harmony(HarmonyId);
                 Profiler = Profiler ?? new Profiler();
                 CpuOpt = CpuOpt ?? new CpuOptimizer();
                 Profiler.PatchSimTiming(HarmonyInstance);
                 CpuOpt.InstallPatches(HarmonyInstance, Config);
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
-                UiGcOptimizer.InstallPatches(HarmonyInstance, Config);
-                FastFrustumCull.InstallPatches(HarmonyInstance, Config);
-                TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
+                if (!SafeModeActive)
+                {
+                    RecordActivation(1, Config.Enabled && Config.EnableUiGcReduction, "Activating experimental UI GC Reduction patches");
+                    UiGcOptimizer.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(2, Config.Enabled && Config.EnableFastFrustumCull, "Activating experimental Fast Frustum Intersect patches");
+                    FastFrustumCull.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(4, Config.Enabled && Config.EnableTreeAtlasThrottle, "Activating experimental Tree Atlas Throttle patches");
+                    TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
+                }
+                else SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
                 _harmonyPatched = true;
                 EnsureMenuWatcher();
                 SafetyGuard.Log("Harmony patches installed successfully.");
@@ -184,10 +251,12 @@ namespace CS1Turbo
 
         public static void OnGameLevelLoaded()
         {
+            SafetyGuard.BeginSession("LevelLoaded");
+            EnforceSafetyPolicy(Config);
             GpuOpt.ResetSessionCaptures();
             GpuOpt.CaptureVanilla();
             GpuOpt.DetectCompatMods();
-            if (!GpuOpt.IsUlodCompatActive(Config))
+            if (!SafeModeActive && !GpuOpt.IsUlodCompatActive(Config))
                 GpuOpt.CapturePrefabs();
             Visual.ResetSessionCapture();
             Profiler.AttachCameraCallbacks();
@@ -207,11 +276,47 @@ namespace CS1Turbo
             if (GpuOpt != null) GpuOpt.RestoreVanilla();
             if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
             CameraControllerRef.Clear();
+            SafetyGuard.EndSessionCleanly();
+        }
+
+        public static void FullRollbackToVanilla()
+        {
+            Config = Config ?? TurboConfig.Load();
+            Config.ApplyProfile(TurboProfile.Vanilla);
+            Config.ApplyVisualPreset(VisualPreset.Vanilla);
+            DisableExperimentalOptimizations(Config);
+            // Try every restoration even if another subsystem fails or has tripped.
+            SafetyGuard.RunSafe("Rollback.Adaptive", delegate
+            {
+                if (Adaptive != null) Adaptive.Reset(GpuOpt, Config, DynRes);
+                if (GpuOpt != null) GpuOpt.ResetAdaptiveOverrides();
+            });
+            SafetyGuard.RunSafe("Rollback.DynamicResolution", delegate { if (DynRes != null) DynRes.ReleaseTarget(); });
+            SafetyGuard.RunSafe("Rollback.Visual", delegate { if (Visual != null) Visual.RestoreVanilla(); });
+            SafetyGuard.RunSafe("Rollback.GPU", delegate { if (GpuOpt != null) GpuOpt.RestoreVanilla(); });
+            SafetyGuard.RunSafe("Rollback.CPU", delegate { if (CpuOpt != null) CpuOpt.RestoreProcessPriority(); });
+            if (CpuOpt != null) CpuOpt.UpdateConfig(Config);
+            StartupCleanups.UpdateConfig(Config);
+            UiGcOptimizer.UpdateConfig(Config);
+            FastFrustumCull.UpdateConfig(Config);
+            TreeAtlasThrottle.UpdateConfig(Config);
+            _activeRiskyOptimizations = 0;
+            Config.Save();
+            SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
         }
 
         public static void ApplyAll()
         {
             if (Config == null) return;
+            EnforceSafetyPolicy(Config);
+            RecordActivation(1, Config.Enabled && Config.EnableUiGcReduction, "Activating experimental UI GC Reduction");
+            RecordActivation(2, Config.Enabled && Config.EnableFastFrustumCull, "Activating experimental Fast Frustum Intersect");
+            RecordActivation(4, Config.Enabled && Config.EnableTreeAtlasThrottle, "Activating experimental Tree Atlas Throttle");
+            RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
+            RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
+            RecordActivation(32, Config.Enabled && Config.EnableDynamicResolution, "Activating Dynamic Resolution");
+            if ((!Config.Enabled || !Config.EnableAdaptiveQuality) && Adaptive != null)
+                Adaptive.Reset(GpuOpt, Config, DynRes);
             if (CpuOpt != null)
             {
                 CpuOpt.UpdateConfig(Config);
@@ -221,7 +326,11 @@ namespace CS1Turbo
             UiGcOptimizer.UpdateConfig(Config);
             FastFrustumCull.UpdateConfig(Config);
             TreeAtlasThrottle.UpdateConfig(Config);
-            if (GpuOpt != null) GpuOpt.ApplyStaticSettings(Config);
+            if (GpuOpt != null)
+            {
+                if (SafeModeActive) GpuOpt.RestoreVanilla();
+                else GpuOpt.ApplyStaticSettings(Config);
+            }
             if (Visual != null) Visual.Apply(Config);
             if (DynRes != null)
             {
@@ -271,10 +380,15 @@ namespace CS1Turbo
 
             float resScale = CS1TurboRuntime.DynRes != null ? CS1TurboRuntime.DynRes.ActiveScale : 1.0f;
             CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale);
-            CS1TurboRuntime.GpuOpt.UpdatePerFrame(CS1TurboRuntime.Config);
+            if (!CS1TurboRuntime.SafeModeActive) CS1TurboRuntime.GpuOpt.UpdatePerFrame(CS1TurboRuntime.Config);
             if (CS1TurboRuntime.Visual != null) CS1TurboRuntime.Visual.UpdatePeriodic(dt, CS1TurboRuntime.Config);
             CS1TurboRuntime.Adaptive.Update(dt, CS1TurboRuntime.Profiler.SmoothedFps, CS1TurboRuntime.Config, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.DynRes);
             CS1TurboRuntime.Benchmark.Update(dt, CS1TurboRuntime.Profiler, CS1TurboRuntime.Config);
+        }
+
+        private void OnApplicationQuit()
+        {
+            SafetyGuard.EndSessionCleanly();
         }
 
         private void OnGUI()

@@ -1,4 +1,4 @@
-# CS1 Turbo — Phase A Roadmap (`v1.1.0`)
+# CS1 Turbo — Safety Redesign & Phase A Roadmap (`v1.1.1`)
 
 **Baseline Checkpoint:** `v1.0.2-checkpoint` (`15226b5`)  
 **Policy:** Every new optimization is **disabled by default**, independently configurable, requires conflict checks + safe fallback, and must pass 3 repeated live in-game benchmark runs before being marked stable.
@@ -28,7 +28,7 @@
   - [x] Bump assembly version to `1.1.0.0`.
   - [x] Extend `BenchRequest` (`uiGc`, `fastFrustum`, `treeAtlas`) + `scripts/run_phaseA_benchmarks.ps1` (6 scenarios × 3 iterations × Paused/Active1x or Active3x; 30s per measured phase; fresh process per scenario, settings backup/restore and AutoSave SHA256 checks).
   - [ ] Run independent code review.
-  - [ ] Complete live verification: Run 1 measured below; Run 2 and checkpoint comparison pending.
+  - [ ] Complete live verification: Run 1 measured below; Run 2 interrupted by the incident below; checkpoint comparison pending.
 
 ## Acceptance Criteria
 
@@ -52,24 +52,32 @@
 
 PASS applies to Run 1 only; feature stability still requires the repeated live verification above.
 
-## Run 2 - Pending Live Measurements
+## Run 2 — Partial Results (interrupted, 2026-12-28)
 
-30s per measured phase, 3 iterations, 4s minimum warmup per phase. Includes fixed warmup readiness, `sim_ticks_s` counting completed simulation steps, `workingset_mb` Windows fallback, and optimized FastFrustumCull without hot-loop `IsCurrent()`. A thread-local prepared camera preserves vanilla fallback on worker threads. The 3x TreeAtlas scenario has a matching 3x all-new-off control.
+Results supplied from Run 2; no measurements were rerun for v1.1.1. These partial aggregates do not establish feature stability or satisfy the three-run acceptance criteria. Unreported metrics remain unknown.
 
-| Scenario / comparison | Iterations | Phases | Avg FPS | 1% / 0.1% lows | FT / Rnd / Sim (ms) | GC (KB/s) | sim_ticks_s / workingset_mb | Status |
-|---|---|---|---|---|---|---|---|---|
-| `1_v110_AllNewOff` | 3 | Paused / Active1x | Pending | Pending | Pending | Pending | Pending | Pending live run |
-| `2_v110_FastFrustumOnly` | 3 | Paused / Active1x | Pending | Pending | Pending | Pending | Pending | Pending live run |
-| `3_v110_UiGc_TreeAtlas` | 3 | Paused / Active1x | Pending | Pending | Pending | Pending | Pending | Pending live run |
-| `4_v110_AllPhaseA` | 3 | Paused / Active1x | Pending | Pending | Pending | Pending | Pending | Pending live run |
-| `5_v110_TreeAtlas_3x` | 3 | Paused / Active3x | Pending | Pending | Pending | Pending | Pending | Pending live run |
-| `6_v110_Baseline_3x` | 3 | Paused / Active3x | Pending | Pending | Pending | Pending | Pending | Pending live run |
-| `v1.0.2-checkpoint` (`15226b5`) vs `1_v110_AllNewOff` | 3 each | Paused / Active1x | Pending | Pending | Pending | Pending | Pending | Separate baseline comparison pending |
+| Scenario | Avg FPS | 1% Low FPS | Rnd (ms) | Sim (ms) | Tick (steps/s) | WS (MB) | Status |
+|---|---|---|---|---|---|---|---|
+| `1_v110_AllNewOff` | 50.67 | 31.71 | 4.22 | 1.93 | 60 | 8283 | Partial Run 2 result |
+| `2_v110_FastFrustumOnly` | 50.26 | 28.03 | 4.56 | Not supplied | Not supplied | 9492 | Partial; lower FPS/1% low and higher render time than control |
+| `3_v110_UiGc_TreeAtlas` | 49.67 | 28.56 | 4.36 | Not supplied | Not supplied | 9569 | Partial; lower FPS/1% low than control |
+| `4_v110_AllPhaseA` | 53.04 | Not supplied | Not supplied | Not supplied | Not supplied | Not supplied | Average of 5 pre-BSOD samples only; incomplete |
+| `5_v110_TreeAtlas_3x` / `6_v110_Baseline_3x` | Not supplied | Not supplied | Not supplied | Not supplied | Not supplied | Not supplied | No results supplied after interruption |
 
-The suite runs the six v1.1.0 scenarios. The checkpoint comparison requires a separate matched baseline run and is not performed by this command. No Run 2 results are claimed yet.
+The matched `v1.0.2-checkpoint` (`15226b5`) comparison remains pending. Live verification is incomplete; no automatic benchmark or game launch is part of the safety redesign.
 
-With Steam running and Cities.exe closed:
+## BSOD Incident — 2026-12-28
 
-```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo\scripts\run_phaseA_benchmarks.ps1" -WarmupSec 4 -MeasureSec 30 -Iterations 3 -TimeoutSec 600
-```
+Reported incident details: bugchecks `0x154` and `0x0A`, with `fse.sys` (Microsoft Flow Steering Engine, version `10.0.22621.5415`); two subsequent boot BSODs occurred without CS1 running. An `MsMpEng` crash and both `AMDRyzenMasterDriverV26` and `AMDRyzenMasterDriverV31` were also reported.
+
+The initial interruption occurred during Run 2, but the available observations do not establish that CS1Turbo caused the BSODs. Boot failures without CS1 running and the driver/service observations must be considered separately. Phase A remains experimental; the pre-BSOD FPS samples are not a successful stability run.
+
+## v1.1.1 Safety Redesign
+
+- Safe Mode defaults to off and survives profile changes except Vanilla. Both F10 and Options expose `Safe Mode (disables experimental patches, restart)` and `Full Rollback to Vanilla`.
+- Safe Mode skips UI GC, Fast Frustum and Tree Atlas Harmony installation, disables those runtime paths plus Adaptive Quality and Dynamic Resolution, and keeps GPU settings at captured vanilla values. Once enabled, Safe Mode remains active until restart. Benchmark overrides obey the same safety policy.
+- `CS1Turbo_Session.state` in the mod DataDir records the UTC timestamp and `LevelLoaded` label. Level unload, mod disable and application quit remove the sentinel. A leftover sentinel detects an unclean game/mod session; it does not identify a crash cause.
+- `CS1Turbo_LastAction.log` holds one overwritten, single-line optimization activation marker without normal log spam. On an unclean restart, the log and F10 warning show the previous action. UI GC, Fast Frustum, Tree Atlas and Dynamic Resolution are disabled in memory for that process; recovery saves config only when one of those persisted flags was enabled.
+- Full rollback restores GPU settings, visuals, dynamic-resolution targets, CPU priority and adaptive overrides, selects Vanilla, disables the engine and experimental flags, and saves config. Each subsystem restoration is attempted independently.
+- Conservative new-install defaults: High Process Priority off (also MaximumQuality/Balanced; MaximumPerformance or explicit opt-in only), Balanced/default async upload buffer 16 MB, Phase A/Adaptive/Dynamic Resolution off, and Vanilla visual preset. Fast Frustum is explicitly labeled `[Experimental, MIT MOREFPS]`.
+- Assembly and file versions are `1.1.1.0`, built with the C# 3.0 / .NET 3.5 compiler. Source/build verification must leave the existing `CS1Turbo_Config.xml` and saves untouched. No game launch, push or publish is part of this change.

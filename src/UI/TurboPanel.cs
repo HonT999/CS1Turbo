@@ -27,6 +27,17 @@ namespace CS1Turbo.UI
         {
             _scroll = GUILayout.BeginScrollView(_scroll, GUILayout.Height(510));
 
+            if (SafetyGuard.PreviousSessionUnclean)
+                GUILayout.Label("WARNING: Previous session ended uncleanly (last: " + SafetyGuard.PreviousLastAction + "). Experimental patches auto-disabled.");
+            bool newSafeMode = GUILayout.Toggle(cfg.SafeMode, "Safe Mode (disables experimental patches, restart)");
+            if (newSafeMode != cfg.SafeMode)
+            {
+                cfg.SafeMode = newSafeMode;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            }
+            if (GUILayout.Button("Full Rollback to Vanilla")) CS1TurboRuntime.FullRollbackToVanilla();
+
             // Master & Overlay
             bool newEnabled = GUILayout.Toggle(cfg.Enabled, " Enable CS1 Turbo Engine");
             if (newEnabled != cfg.Enabled)
@@ -162,7 +173,7 @@ namespace CS1Turbo.UI
             bool phaseAChanged = false;
             b = GUILayout.Toggle(cfg.EnableUiGcReduction, "UI Zero-Alloc GC Reduction (restart)");
             if (b != cfg.EnableUiGcReduction) { cfg.EnableUiGcReduction = b; phaseAChanged = true; }
-            b = GUILayout.Toggle(cfg.EnableFastFrustumCull, "Fast Frustum Intersect [MIT MOREFPS] (restart)");
+            b = GUILayout.Toggle(cfg.EnableFastFrustumCull, "Fast Frustum Intersect [Experimental, MIT MOREFPS] (restart)");
             if (b != cfg.EnableFastFrustumCull) { cfg.EnableFastFrustumCull = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableTreeAtlasThrottle, "Tree Atlas Redraw Deadzone (1 deg cam / 2 deg sun, restart)");
             if (b != cfg.EnableTreeAtlasThrottle) { cfg.EnableTreeAtlasThrottle = b; phaseAChanged = true; }

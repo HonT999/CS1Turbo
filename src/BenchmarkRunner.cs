@@ -216,6 +216,7 @@ namespace CS1Turbo
             cfg.EnableDynamicResolution = req.DynamicResEnabled;
             cfg.TargetFps = req.TargetFps;
             req.ApplyPhaseAOverrides(cfg);
+            CS1TurboRuntime.EnforceSafetyPolicy(cfg);
             UiGcOptimizer.UpdateConfig(cfg);
             FastFrustumCull.UpdateConfig(cfg);
             TreeAtlasThrottle.UpdateConfig(cfg);
@@ -228,10 +229,13 @@ namespace CS1Turbo
             else
             {
                 adaptive.Reset(gpu, cfg, dynRes);
-                gpu.ApplyStaticSettings(cfg);
+                if (CS1TurboRuntime.SafeModeActive) gpu.RestoreVanilla();
+                else gpu.ApplyStaticSettings(cfg);
                 if (CS1TurboRuntime.Visual != null) CS1TurboRuntime.Visual.Apply(cfg);
             }
 
+            // Apply the same safety gates and activation diagnostics as interactive changes.
+            CS1TurboRuntime.ApplyAll();
             StartBenchmark(req);
         }
 

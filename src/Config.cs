@@ -18,6 +18,7 @@ namespace CS1Turbo
     public class TurboConfig
     {
         public bool Enabled = true;
+        public bool SafeMode = false;
         public TurboProfile Profile = TurboProfile.Balanced;
         public bool ShowOverlay = true;
         public bool ShowCompactOverlay = false;
@@ -42,7 +43,7 @@ namespace CS1Turbo
         public float NameUpdateIntervalSec = 0.25f;
         public bool EnableChirpThrottle = true;
         public bool EnableSceneTransitionGc = true;
-        public bool EnableHighProcessPriority = true;
+        public bool EnableHighProcessPriority = false;
 
         // GPU Optimizations (RX 6500 XT 4 GB VRAM + PCIe 3.0 x4)
         public bool EnableSmartShadows = true;
@@ -62,7 +63,7 @@ namespace CS1Turbo
         public bool CompatMoreFps = false;
         public bool CompatMcsb = false;
 
-        // Phase A opt-ins: preserved across profiles; runtime optimizations are planned.
+        // Phase A opt-ins and Safe Mode are preserved across profiles except Vanilla.
         public bool EnableUiGcReduction = false;
         public bool EnableFastFrustumCull = false;
         public bool EnableTreeAtlasThrottle = false;
@@ -76,7 +77,7 @@ namespace CS1Turbo
         public bool DisableFilmGrain = true;
         public bool DisableSoftParticles = true;
         public bool EnablePcieUploadTuning = true;
-        public int AsyncUploadBufferSizeMB = 32;
+        public int AsyncUploadBufferSizeMB = 16;
         public int AsyncUploadTimeSliceMs = 2;
         public int MaxQueuedFrames = 2;
 
@@ -277,6 +278,10 @@ namespace CS1Turbo
             if (profile == TurboProfile.Vanilla)
             {
                 Enabled = false;
+                SafeMode = false;
+                EnableUiGcReduction = false;
+                EnableFastFrustumCull = false;
+                EnableTreeAtlasThrottle = false;
                 EnableAdaptiveQuality = false;
                 EnableCpuNameThrottle = false;
                 EnableChirpThrottle = false;
@@ -304,7 +309,7 @@ namespace CS1Turbo
                 NameUpdateIntervalSec = 0.2f;
                 EnableChirpThrottle = true;
                 EnableSceneTransitionGc = true;
-                EnableHighProcessPriority = true;
+                EnableHighProcessPriority = false;
                 EnableSmartShadows = true;
                 ShadowBaseDistance = 850f;
                 ShadowMaxZoomDistance = 1500f;
@@ -344,7 +349,7 @@ namespace CS1Turbo
                 NameUpdateIntervalSec = 0.25f;
                 EnableChirpThrottle = true;
                 EnableSceneTransitionGc = true;
-                EnableHighProcessPriority = true;
+                EnableHighProcessPriority = false;
                 EnableSmartShadows = true;
                 ShadowBaseDistance = 550f;
                 ShadowMaxZoomDistance = 1000f;
@@ -378,7 +383,7 @@ namespace CS1Turbo
                 DisableFilmGrain = true;
                 DisableSoftParticles = true;
                 EnablePcieUploadTuning = true;
-                AsyncUploadBufferSizeMB = 32;
+                AsyncUploadBufferSizeMB = 16;
                 AsyncUploadTimeSliceMs = 2;
                 MaxQueuedFrames = 2;
                 EnableDynamicResolution = false;

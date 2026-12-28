@@ -26,6 +26,74 @@ namespace CS1Turbo
             }
         }
 
+        public static bool PreviousSessionUnclean { get; private set; }
+        public static string PreviousLastAction { get; private set; }
+        private static bool _previousSessionChecked;
+
+        public static void CheckPreviousUncleanShutdown()
+        {
+            lock (_sync)
+            {
+                // Do not mistake our current session for a previous one on re-enable.
+                if (_previousSessionChecked) return;
+                _previousSessionChecked = true;
+                PreviousLastAction = "Unknown";
+                try
+                {
+                    PreviousSessionUnclean = File.Exists(Path.Combine(DataDir, "CS1Turbo_Session.state"));
+                    if (!PreviousSessionUnclean) return;
+                    string actionPath = Path.Combine(DataDir, "CS1Turbo_LastAction.log");
+                    if (File.Exists(actionPath))
+                    {
+                        string action = File.ReadAllText(actionPath).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                        if (action.Length > 0) PreviousLastAction = action;
+                    }
+                }
+                catch (Exception ex) { LogError("SafetyGuard.CheckPreviousSession", ex); }
+                if (PreviousSessionUnclean)
+                    Log("WARNING: Previous session ended uncleanly (last: " + PreviousLastAction + ").");
+            }
+        }
+
+        public static void BeginSession(string label)
+        {
+            try
+            {
+                lock (_sync)
+                {
+                    File.WriteAllText(Path.Combine(DataDir, "CS1Turbo_Session.state"),
+                        DateTime.UtcNow.ToString("o") + " " + (label ?? "Unknown").Replace('\r', ' ').Replace('\n', ' '));
+                }
+            }
+            catch (Exception ex) { LogError("SafetyGuard.BeginSession", ex); }
+        }
+
+        public static void EndSessionCleanly()
+        {
+            try
+            {
+                lock (_sync)
+                {
+                    string path = Path.Combine(DataDir, "CS1Turbo_Session.state");
+                    if (File.Exists(path)) File.Delete(path);
+                }
+            }
+            catch (Exception ex) { LogError("SafetyGuard.EndSession", ex); }
+        }
+
+        public static void RecordLastOptimization(string action)
+        {
+            try
+            {
+                lock (_sync)
+                {
+                    File.WriteAllText(Path.Combine(DataDir, "CS1Turbo_LastAction.log"),
+                        (action ?? "Unknown").Replace('\r', ' ').Replace('\n', ' '));
+                }
+            }
+            catch { } // Best-effort overwrite only; never produce repeated log messages.
+        }
+
         public static string ExportDir
         {
             get
