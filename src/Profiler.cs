@@ -448,7 +448,7 @@ namespace CS1Turbo
                 if (now - _lastSidecarPoll >= cfg.TelemetryPollIntervalSec)
                 {
                     _lastSidecarPoll = now;
-                    PollExternalTelemetry();
+                    PollExternalTelemetry(cfg.TelemetryPollIntervalSec);
                 }
 
                 Latest.CpuTotalPct = _extCpuTotal;
@@ -495,26 +495,31 @@ namespace CS1Turbo
             });
         }
 
-        private void PollExternalTelemetry()
+        private void PollExternalTelemetry(float interval)
         {
             try
             {
-                if (!File.Exists(_sidecarPath)) return;
-                // Format written by telemetry_collector.ps1: cpuTotal,cpuMaxCore,gpu3d,vramDedMB,vramSharedMB
-                string text = File.ReadAllText(_sidecarPath).Trim();
-                if (text.Length == 0) return;
-                string[] parts = text.Split(',');
-                if (parts.Length >= 5)
+                // Legacy five-column format has no timestamp. Use mtime instead of File.Exists.
+                double age = (DateTime.UtcNow - File.GetLastWriteTimeUtc(_sidecarPath)).TotalSeconds;
+                if (age >= -1 && age <= Math.Max(5.0, 3.0 * interval))
                 {
-                    CultureInfo ci = CultureInfo.InvariantCulture;
-                    float.TryParse(parts[0], NumberStyles.Float, ci, out _extCpuTotal);
-                    float.TryParse(parts[1], NumberStyles.Float, ci, out _extCpuMaxCore);
-                    float.TryParse(parts[2], NumberStyles.Float, ci, out _extGpu3D);
-                    float.TryParse(parts[3], NumberStyles.Float, ci, out _extVramDed);
-                    float.TryParse(parts[4], NumberStyles.Float, ci, out _extVramShared);
+                    string[] parts = File.ReadAllText(_sidecarPath).Trim().Split(',');
+                    if (parts.Length == 5 &&
+                        ReadCounter(parts[0], 100f, out _extCpuTotal) &&
+                        ReadCounter(parts[1], 100f, out _extCpuMaxCore) &&
+                        ReadCounter(parts[2], 100f, out _extGpu3D) &&
+                        ReadCounter(parts[3], float.MaxValue, out _extVramDed) &&
+                        ReadCounter(parts[4], float.MaxValue, out _extVramShared)) return;
                 }
             }
             catch { }
+            _extCpuTotal = _extCpuMaxCore = _extGpu3D = _extVramDed = _extVramShared = -1f;
+        }
+
+        private static bool ReadCounter(string text, float max, out float value)
+        {
+            return float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                && value >= 0f && value <= max;
         }
 
         public static void ComputePercentiles(float[] source, int count, out float avgFps, out float minFps, out float onePctLow, out float zeroOnePctLow, out float avgFrameMs)

@@ -25,6 +25,7 @@ namespace CS1Turbo
             SafetyGuard.ResetAll();
             SafetyGuard.Log("Mod enabled. Loading config from " + TurboConfig.ConfigPath);
             CS1TurboRuntime.Config = TurboConfig.Load();
+            CS1TurboRuntime.RuntimeEnabled = true;
             HarmonyHelper.DoOnHarmonyReady(CS1TurboRuntime.InstallHarmony);
         }
 
@@ -103,6 +104,7 @@ namespace CS1Turbo
         public override void OnLevelLoaded(LoadMode mode)
         {
             base.OnLevelLoaded(mode);
+            if (!CS1TurboRuntime.RuntimeEnabled) return;
             if (mode != LoadMode.LoadGame && mode != LoadMode.NewGame && mode != LoadMode.NewGameFromScenario)
                 return;
 
@@ -115,7 +117,7 @@ namespace CS1Turbo
         public override void OnLevelUnloading()
         {
             base.OnLevelUnloading();
-            CS1TurboRuntime.OnGameLevelUnloading();
+            if (CS1TurboRuntime.RuntimeEnabled) CS1TurboRuntime.OnGameLevelUnloading();
         }
     }
 
@@ -132,6 +134,7 @@ namespace CS1Turbo
         public static AdaptiveQualityEngine Adaptive;
         public static BenchmarkRunner Benchmark;
         public static DynamicResolution DynRes;
+        internal static bool RuntimeEnabled;
         private static GameObject _hostObj;
         private static bool _harmonyPatched = false;
         private static bool _safeModeActive;
@@ -172,7 +175,7 @@ namespace CS1Turbo
 
         public static void InstallHarmony()
         {
-            if (_harmonyPatched) return;
+            if (!RuntimeEnabled || _harmonyPatched) return;
             SafetyGuard.RunSafe("Harmony.Init", delegate
             {
                 Config = Config ?? TurboConfig.Load();
@@ -209,19 +212,23 @@ namespace CS1Turbo
 
         public static void RemoveHarmony()
         {
-            FastFrustumCull.ResetSessionCache();
-            if (!_harmonyPatched || HarmonyInstance == null) return;
-            SafetyGuard.RunSafe("Harmony.Unpatch", delegate
+            RuntimeEnabled = false;
+            SafetyGuard.RunSafe("Restore.Host", delegate
             {
-                if (GpuOpt != null) GpuOpt.RestoreVanilla();
-                if (Visual != null) Visual.RestoreVanilla();
-                if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
-                if (DynRes != null) DynRes.ReleaseTarget();
-                if (Profiler != null) Profiler.DetachCameraCallbacks();
-                HarmonyInstance.UnpatchAll(HarmonyId);
-                TreeAtlasThrottle.ResetPatchState();
-                _harmonyPatched = false;
+                if (_hostObj == null) return;
+                // Destroy is deferred, stop callbacks immediately.
+                _hostObj.SetActive(false);
+                UnityEngine.Object.Destroy(_hostObj);
+                _hostObj = null;
             });
+            RestoreSession();
+            Benchmark = null;
+            // Partial installation can leave patches even when _harmonyPatched is false.
+            if (HarmonyInstance != null &&
+                !SafetyGuard.RunSafe("Harmony.Unpatch", delegate { HarmonyInstance.UnpatchAll(HarmonyId); })) return;
+            HarmonyInstance = null;
+            TreeAtlasThrottle.ResetPatchState();
+            _harmonyPatched = false;
         }
 
         private static void EnsureMenuWatcher()
@@ -268,15 +275,21 @@ namespace CS1Turbo
 
         public static void OnGameLevelUnloading()
         {
+            RestoreSession();
+            SafetyGuard.EndSessionCleanly();
+        }
+
+        private static void RestoreSession()
+        {
             UiGcOptimizer.ResetSessionCache();
             FastFrustumCull.ResetSessionCache();
-            if (Profiler != null) Profiler.DetachCameraCallbacks();
-            if (DynRes != null) { DynRes.ReleaseTarget(); DynRes = null; }
-            if (Visual != null) Visual.RestoreVanilla();
-            if (GpuOpt != null) GpuOpt.RestoreVanilla();
-            if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
+            SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
+            SafetyGuard.RunSafe("Restore.Target", delegate { if (DynRes != null) DynRes.ReleaseTarget(); });
+            DynRes = null;
+            SafetyGuard.RunSafe("Restore.Visual", delegate { if (Visual != null) Visual.RestoreVanilla(); });
+            SafetyGuard.RunSafe("Restore.GPU", delegate { if (GpuOpt != null) GpuOpt.RestoreVanilla(); });
+            SafetyGuard.RunSafe("Restore.CPU", delegate { if (CpuOpt != null) CpuOpt.RestoreProcessPriority(); });
             CameraControllerRef.Clear();
-            SafetyGuard.EndSessionCleanly();
         }
 
         public static void FullRollbackToVanilla()
