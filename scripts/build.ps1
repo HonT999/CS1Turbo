@@ -1,5 +1,9 @@
 param(
-    [switch]$NoDeploy
+    [switch]$NoDeploy,
+    [switch]$GcPercentiles,
+    [switch]$GcShadows,
+    [switch]$GcLighting,
+    [switch]$Isolated
 )
 $ErrorActionPreference = 'Stop'
 
@@ -10,6 +14,15 @@ $localMods = "$env:LOCALAPPDATA\Colossal Order\Cities_Skylines\Addons\Mods"
 $harmonyApi = "$localMods\CSM.ModSyncFix\CitiesHarmony.API.dll"
 $harmonyDll = "$localMods\Harmony\CitiesHarmony.Harmony.dll"
 $outDir = "$proj\build"
+$defines = @()
+if ($GcPercentiles) { $defines += 'GC_PERCENTILES' }
+if ($GcShadows) { $defines += 'GC_SHADOWS' }
+if ($GcLighting) { $defines += 'GC_LIGHTING' }
+if ($Isolated -or $defines.Count) {
+    $NoDeploy = $true
+    $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
+    $outDir = Join-Path $outDir "clean-121\$variant"
+}
 $outDll = "$outDir\CS1Turbo.dll"
 $deployDir = "$localMods\CS1Turbo"
 
@@ -39,6 +52,7 @@ $args = @(
     '/nostdlib+',
     '/warn:3'
 )
+if ($defines.Count) { $args += '/define:' + ($defines -join ';') }
 foreach ($r in $refs) { $args += "/reference:$r" }
 foreach ($s in $sources) { $args += $s }
 

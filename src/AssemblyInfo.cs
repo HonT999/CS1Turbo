@@ -6,5 +6,5 @@ using System.Reflection;
 [assembly: AssemblyCompany("CS1 Turbo Contributors")]
 [assembly: AssemblyProduct("CS1 Turbo")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 CS1 Turbo Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
