@@ -46,11 +46,15 @@ namespace CS1Turbo.Optimizations
         private bool _ulodDetected = false;
         private bool _themeMixerDetected = false;
         private bool _dynamicResModDetected = false;
+        private bool _moreFpsDetected = false;
+        private bool _mcsbDetected = false;
         private bool _compatDetectionLogged = false;
 
         public bool UlodDetected { get { return _ulodDetected; } }
         public bool ThemeMixerDetected { get { return _themeMixerDetected; } }
         public bool DynamicResModDetected { get { return _dynamicResModDetected; } }
+        public bool MoreFpsDetected { get { return _moreFpsDetected; } }
+        public bool McsbDetected { get { return _mcsbDetected; } }
 
         public bool IsUlodCompatActive(TurboConfig cfg)
         {
@@ -67,11 +71,23 @@ namespace CS1Turbo.Optimizations
             return cfg != null && (cfg.CompatDynamicResolution || (cfg.AutoDetectCompatMods && DynamicResModDetected));
         }
 
+        public bool IsMoreFpsCompatActive(TurboConfig cfg)
+        {
+            return cfg != null && (cfg.CompatMoreFps || (cfg.AutoDetectCompatMods && MoreFpsDetected));
+        }
+
+        public bool IsMcsbCompatActive(TurboConfig cfg)
+        {
+            return cfg != null && (cfg.CompatMcsb || (cfg.AutoDetectCompatMods && McsbDetected));
+        }
+
         public void DetectCompatMods()
         {
             _ulodDetected = false;
             _themeMixerDetected = false;
             _dynamicResModDetected = false;
+            _moreFpsDetected = false;
+            _mcsbDetected = false;
             try
             {
                 foreach (PluginManager.PluginInfo plugin in PluginManager.instance.GetPluginsInfo())
@@ -97,11 +113,12 @@ namespace CS1Turbo.Optimizations
                 }
             }
             catch (Exception ex) { SafetyGuard.LogError("GpuOptimizer.DetectCompatMods", ex); }
-            if (!_compatDetectionLogged && (_ulodDetected || _themeMixerDetected || _dynamicResModDetected))
+            if (!_compatDetectionLogged && (_ulodDetected || _themeMixerDetected || _dynamicResModDetected || _moreFpsDetected || _mcsbDetected))
             {
                 _compatDetectionLogged = true;
                 SafetyGuard.Log("Compatibility mods detected: ULOD=" + _ulodDetected +
-                    ", Theme Mixer / visual mods=" + _themeMixerDetected + ", Dynamic Resolution=" + _dynamicResModDetected);
+                    ", Theme Mixer / visual mods=" + _themeMixerDetected + ", Dynamic Resolution=" + _dynamicResModDetected +
+                    ", MOREFPS=" + _moreFpsDetected + ", MultiCoreSimBoost=" + _mcsbDetected);
             }
         }
 
@@ -115,6 +132,13 @@ namespace CS1Turbo.Optimizations
             if (!ContainsCompatName(identity, "CS1Turbo") &&
                 (ContainsCompatName(identity, "DynamicResolution") || ContainsCompatName(identity, "Dynamic Resolution") ||
                  ContainsCompatName(identity, "812713438"))) _dynamicResModDetected = true;
+            if (!ContainsCompatName(identity, "CS1Turbo"))
+            {
+                if (ContainsCompatName(identity, "MoreFPS") || ContainsCompatName(identity, "CullingIntelligente"))
+                    _moreFpsDetected = true;
+                if (ContainsCompatName(identity, "MultiCoreSimulationBoost") || ContainsCompatName(identity, "Watki") ||
+                    ContainsCompatName(identity, "3850568136")) _mcsbDetected = true;
+            }
         }
 
         private static bool ContainsCompatName(string value, string name)
@@ -149,6 +173,8 @@ namespace CS1Turbo.Optimizations
             _ulodDetected = false;
             _themeMixerDetected = false;
             _dynamicResModDetected = false;
+            _moreFpsDetected = false;
+            _mcsbDetected = false;
             _compatDetectionLogged = false;
             _origPostFxState.Clear();
             _origBuildingLod.Clear();

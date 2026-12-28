@@ -147,7 +147,26 @@ namespace CS1Turbo.UI
             if (b != cfg.CompatThemeMixer) { cfg.CompatThemeMixer = b; compatChanged = true; }
             b = GUILayout.Toggle(cfg.CompatDynamicResolution, " Dynamic Resolution Mod Compat" + ((gpu != null && gpu.DynamicResModDetected) ? " [detected]" : "") + " (no Turbo DynRes, panel = Ctrl+Shift+Y)");
             if (b != cfg.CompatDynamicResolution) { cfg.CompatDynamicResolution = b; compatChanged = true; }
+            b = GUILayout.Toggle(cfg.CompatMoreFps, " MOREFPS Compat" + ((gpu != null && gpu.MoreFpsDetected) ? " [detected]" : ""));
+            if (b != cfg.CompatMoreFps) { cfg.CompatMoreFps = b; compatChanged = true; }
+            b = GUILayout.Toggle(cfg.CompatMcsb, " MultiCoreSimBoost Compat" + ((gpu != null && gpu.McsbDetected) ? " [detected]" : ""));
+            if (b != cfg.CompatMcsb) { cfg.CompatMcsb = b; compatChanged = true; }
             if (compatChanged)
+            {
+                cfg.Save();
+                applyChanges();
+            }
+
+            GUILayout.Space(4);
+            GUILayout.Label("--- Phase A Optimizations (opt-in, off by default) ---");
+            bool phaseAChanged = false;
+            b = GUILayout.Toggle(cfg.EnableUiGcReduction, "UI Zero-Alloc GC Reduction (restart)");
+            if (b != cfg.EnableUiGcReduction) { cfg.EnableUiGcReduction = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableFastFrustumCull, "Fast Frustum Intersect [MIT MOREFPS] (restart)");
+            if (b != cfg.EnableFastFrustumCull) { cfg.EnableFastFrustumCull = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableTreeAtlasThrottle, "Tree Atlas Redraw Deadzone (1 deg cam / 2 deg sun, restart)");
+            if (b != cfg.EnableTreeAtlasThrottle) { cfg.EnableTreeAtlasThrottle = b; phaseAChanged = true; }
+            if (phaseAChanged)
             {
                 cfg.Save();
                 applyChanges();

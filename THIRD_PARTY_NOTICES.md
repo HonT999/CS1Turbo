@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This mod bundles or interacts with the following third-party open-source software:
+This mod bundles, adapts, or interacts with the following third-party open-source software:
 
 ## CitiesHarmony.API (`CitiesHarmony.API.dll`)
 - **Author:** boformer and CitiesHarmony contributors
@@ -12,6 +12,36 @@ This mod bundles or interacts with the following third-party open-source softwar
 - **License:** MIT License
 - **Repository:** https://github.com/pardeike/Harmony
 - **Distribution:** Not bundled directly in CS1 Turbo; required as a Steam Workshop dependency (ID `2040656402`).
+
+## MOREFPS (`Source/Inquadratura.cs` — Fast Frustum Intersect adaptation)
+- **Author:** Andrea Ghirardi
+- **License:** MIT License (`Copyright (c) 2026 Andrea Ghirardi`)
+- **Repository:** https://github.com/AndreaGhirardi83/MOREFPS
+- **Usage:** CS1 Turbo's optional `FastFrustumCull.cs` adapts the prepared camera-plane intersection algorithm from `Source/Inquadratura.cs`.
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+## MultiCoreSimulationBoost (Clean-Room Compatibility Notice)
+- **Author:** NerdTV4K
+- **License:** Source-Available, All Rights Reserved (no source code copied or redistributed).
+- **Repository:** https://github.com/NerdTv4K/MultiCoreSimulationBoost (Workshop ID `3850568136`).
+- **Usage:** No source code from MultiCoreSimulationBoost is included in CS1 Turbo. Features addressing similar vanilla CS1/Unity bottlenecks (UI GC reduction, tree atlas redraw deadzone) are independently implemented from vanilla game assembly behavior and include automatic compatibility detection.
 
 ## Trademark Notice
 *Cities: Skylines* is a registered trademark of Paradox Interactive AB / Colossal Order Ltd.

@@ -59,6 +59,13 @@ namespace CS1Turbo
         public bool CompatUlod = false;
         public bool CompatThemeMixer = false;
         public bool CompatDynamicResolution = false;
+        public bool CompatMoreFps = false;
+        public bool CompatMcsb = false;
+
+        // Phase A opt-ins: preserved across profiles; runtime optimizations are planned.
+        public bool EnableUiGcReduction = false;
+        public bool EnableFastFrustumCull = false;
+        public bool EnableTreeAtlasThrottle = false;
         public float BuildingLodMultiplier = 0.85f;
         public float TreeLodMultiplier = 0.78f;
         public float PropLodMultiplier = 0.65f;
