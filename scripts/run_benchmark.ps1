@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$ScenarioName,
     [string]$Profile = "Balanced",
     [bool]$TurboEnabled = $true,
@@ -13,6 +13,9 @@
     [int]$ShadowDistance = 1000,
     [int]$TimeoutSec = 300,
     [string]$SaveTitle = "AutoSave",
+    [ValidateSet(-1, 0, 1)][int]$UiGc = -1,
+    [ValidateSet(-1, 0, 1)][int]$FastFrustum = -1,
+    [ValidateSet(-1, 0, 1)][int]$TreeAtlas = -1,
     [switch]$UseSteamLaunch
 )
 $ErrorActionPreference = 'Stop'
@@ -48,7 +51,11 @@ $req = @{
     shadowQuality = $ShadowQuality
     shadowDistance = $ShadowDistance
     vsync = 0
-} | ConvertTo-Json
+}
+if ($UiGc -ne -1) { $req['uiGc'] = ($UiGc -eq 1) }
+if ($FastFrustum -ne -1) { $req['fastFrustum'] = ($FastFrustum -eq 1) }
+if ($TreeAtlas -ne -1) { $req['treeAtlas'] = ($TreeAtlas -eq 1) }
+$req = $req | ConvertTo-Json
 [System.IO.File]::WriteAllText($reqPath, $req)
 Write-Output "=== Starting scenario: $ScenarioName ==="
 Write-Output $req

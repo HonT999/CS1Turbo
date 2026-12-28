@@ -124,6 +124,7 @@ namespace CS1Turbo
             SafetyGuard.RunSafe("Harmony.Init", delegate
             {
                 Config = Config ?? TurboConfig.Load();
+                BenchRequest.ApplyStartupOverrides(Config);
                 HarmonyInstance = new Harmony(HarmonyId);
                 Profiler = Profiler ?? new Profiler();
                 CpuOpt = CpuOpt ?? new CpuOptimizer();
@@ -132,6 +133,7 @@ namespace CS1Turbo
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
                 UiGcOptimizer.InstallPatches(HarmonyInstance, Config);
                 FastFrustumCull.InstallPatches(HarmonyInstance, Config);
+                TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
                 _harmonyPatched = true;
                 EnsureMenuWatcher();
                 SafetyGuard.Log("Harmony patches installed successfully.");
@@ -150,6 +152,7 @@ namespace CS1Turbo
                 if (DynRes != null) DynRes.ReleaseTarget();
                 if (Profiler != null) Profiler.DetachCameraCallbacks();
                 HarmonyInstance.UnpatchAll(HarmonyId);
+                TreeAtlasThrottle.ResetPatchState();
                 _harmonyPatched = false;
             });
         }
@@ -217,6 +220,7 @@ namespace CS1Turbo
             StartupCleanups.UpdateConfig(Config);
             UiGcOptimizer.UpdateConfig(Config);
             FastFrustumCull.UpdateConfig(Config);
+            TreeAtlasThrottle.UpdateConfig(Config);
             if (GpuOpt != null) GpuOpt.ApplyStaticSettings(Config);
             if (Visual != null) Visual.Apply(Config);
             if (DynRes != null)

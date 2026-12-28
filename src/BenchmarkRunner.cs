@@ -27,6 +27,27 @@ namespace CS1Turbo
         public int ShadowQuality = -1; // 0=Off,1=Hard,2=Soft
         public int ShadowDistance = -1;
         public int VSync = 0;
+        public int UiGc = -1; // -1 = keep config, 0 = off, 1 = on
+        public int FastFrustum = -1;
+        public int TreeAtlas = -1;
+
+        public void ApplyPhaseAOverrides(TurboConfig cfg)
+        {
+            if (cfg == null) return;
+            if (UiGc == 0 || UiGc == 1) cfg.EnableUiGcReduction = UiGc == 1;
+            if (FastFrustum == 0 || FastFrustum == 1) cfg.EnableFastFrustumCull = FastFrustum == 1;
+            if (TreeAtlas == 0 || TreeAtlas == 1) cfg.EnableTreeAtlasThrottle = TreeAtlas == 1;
+        }
+
+        public static void ApplyStartupOverrides(TurboConfig cfg)
+        {
+            BenchRequest req = TryLoad();
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1)) return;
+            // Restart-required patches must see the scenario before installation.
+            // Keep these overrides in memory; never save the benchmark config.
+            cfg.Enabled = req.TurboEnabled;
+            req.ApplyPhaseAOverrides(cfg);
+        }
 
         public static string RequestPath
         {
@@ -56,6 +77,9 @@ namespace CS1Turbo
                 req.ShadowQuality = GetInt(raw, "shadowQuality", req.ShadowQuality);
                 req.ShadowDistance = GetInt(raw, "shadowDistance", req.ShadowDistance);
                 req.VSync = GetInt(raw, "vsync", req.VSync);
+                req.UiGc = GetOptionalToggle(raw, "uiGc");
+                req.FastFrustum = GetOptionalToggle(raw, "fastFrustum");
+                req.TreeAtlas = GetOptionalToggle(raw, "treeAtlas");
                 return req;
             }
             catch (Exception ex)
@@ -63,6 +87,16 @@ namespace CS1Turbo
                 SafetyGuard.LogError("BenchRequest.TryLoad", ex);
                 return null;
             }
+        }
+
+        private static int GetOptionalToggle(string json, string key)
+        {
+            string value = GetRawValue(json, key);
+            bool enabled;
+            if (bool.TryParse(value, out enabled)) return enabled ? 1 : 0;
+            int flag;
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out flag) &&
+                (flag == 0 || flag == 1) ? flag : -1;
         }
 
         private static string GetRawValue(string json, string key)
@@ -178,6 +212,10 @@ namespace CS1Turbo
             cfg.EnableAdaptiveQuality = req.AdaptiveEnabled;
             cfg.EnableDynamicResolution = req.DynamicResEnabled;
             cfg.TargetFps = req.TargetFps;
+            req.ApplyPhaseAOverrides(cfg);
+            UiGcOptimizer.UpdateConfig(cfg);
+            FastFrustumCull.UpdateConfig(cfg);
+            TreeAtlasThrottle.UpdateConfig(cfg);
             if (!req.TurboEnabled)
             {
                 gpu.RestoreVanilla();

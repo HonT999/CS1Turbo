@@ -20,15 +20,15 @@
   - Main-thread + `this == PreparedCamera` guard (ignores shadow/reflection/secondary cameras).
   - Conservative margin + fallback to vanilla method on doubt / NaN / radius > 4000m.
   - Auto-disabled when `MOREFPS` compat is active.
-- [ ] **Step 4 — Tree Atlas Redraw Deadzone (`v1.1.0-step4`, clean-room)**
+- [x] **Step 4 — Tree Atlas Redraw Deadzone (`v1.1.0-step4`, clean-room)**
   - `Prefix` + `Finalizer` on `TreeManager.BeginRenderingImpl(CameraInfo)` using `out SavedRotations __state` (exception-safe restoration).
   - Deadzone: `2.0°` sun shadow rotation, `1.0°` camera rotation (when > `0.1°` and < threshold).
   - Auto-disabled when `MultiCoreSimulationBoost` compat is active.
 - [ ] **Step 5 — Version `1.1.0.0`, Benchmark Harness & Live Verification**
-  - Bump assembly version to `1.1.0.0`.
-  - Extend `BenchRequest` (`uiGc`, `fastFrustum`, `treeAtlas`) + `scripts/run_phaseA_benchmarks.ps1` (5 scenarios × 3 iterations).
-  - Run independent code review.
-  - Run live 3-iteration A/B benchmarks in-game.
+  - [x] Bump assembly version to `1.1.0.0`.
+  - [x] Extend `BenchRequest` (`uiGc`, `fastFrustum`, `treeAtlas`) + `scripts/run_phaseA_benchmarks.ps1` (5 scenarios × 3 iterations × Paused/Active1x; fresh process per scenario, settings backup/restore and AutoSave SHA256 checks).
+  - [ ] Run independent code review.
+  - [ ] Run live 3-iteration A/B benchmarks in-game — Pending live run.
 
 ## Acceptance Criteria
 
@@ -42,8 +42,8 @@
 
 | Scenario | Iter Count | Avg FPS | 1% Low FPS | 0.1% Low FPS | Frame Time (ms) | Render Submit (ms) | GC (KB/s) | Status |
 |---|---|---|---|---|---|---|---|---|
-| `1_v110_AllNewOff` | 3 | Pending live run | Pending | Pending | Pending | Pending | Pending | Not yet measured |
-| `2_v110_UiGcOnly` | 3 | Pending live run | Pending | Pending | Pending | Pending | Pending | Not yet measured |
-| `3_v110_FastFrustumOnly` | 3 | Pending live run | Pending | Pending | Pending | Pending | Pending | Not yet measured |
-| `4_v110_TreeAtlasOnly` | 3 | Pending live run | Pending | Pending | Pending | Pending | Pending | Not yet measured |
-| `5_v110_AllPhaseA` | 3 | Pending live run | Pending | Pending | Pending | Pending | Pending | Not yet measured |
+| `1_v110_AllNewOff` | 3 | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Not yet measured |
+| `2_v110_UiGcOnly` | 3 | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Not yet measured |
+| `3_v110_FastFrustumOnly` | 3 | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Not yet measured |
+| `4_v110_TreeAtlasOnly` | 3 | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Not yet measured |
+| `5_v110_AllPhaseA` | 3 | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Pending live run | Not yet measured |
