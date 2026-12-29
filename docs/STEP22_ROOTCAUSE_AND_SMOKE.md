@@ -243,3 +243,44 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTre
 ```
 
 LOD/billboard instancing (Step 6) stays gated until Step 5 confirms visual parity and non-zero `near_staged_before_tree_mgr` in Dense Center.
+
+## 10. Live Dense Center `-NearOnly -AllSources` Smoke `d662d814fb3d` — Visual & Functional PASS
+
+First live Dense Center capture with the widened `BeginRenderingImpl -> EndRenderingImpl` window (`benchmarks/backup/TreeInstancerSmoke/d662d814fb3d`, locked `CS1Turbo_DiagCamera.json`, `AllSources=True`, `NearOnly`):
+- **Validation:** `VALID` (`all_sources=True sources(pre_tm=98,in_tm=0) prefabs(reg=9,near_elig=9,lod_elig=0,rej=0) fallbacks_in_window=2703 reasons(outside_window=0,camera_mismatch=0,lod_disabled=2703,prefab_rejected=0,not_eligible=0,capacity=0,info_mode=0,null_arg=0,exception=0,flush_replay=0)`).
+- **Visual Parity (`VisualDiff(day=2.77, night=1.13)`):** Inspected all 4 high-res screenshots (`SMOKE_OFF_day.png`, `SMOKE_ON_day.png`, `SMOKE_OFF_night.png`, `SMOKE_ON_night.png`) — indistinguishable from vanilla day & night, crisp cutouts, accurate shadows, zero missing/duplicate trees.
+- **GPU Instancing & Submission Drop:**
+  - `backend=Indirect`, `patched=true`, `enabled=true`, `bundle_ok=true`, `flush_errors=0`, `tripped=false`.
+  - **`98` near trees from `NetLane`/`BuildingAI` collapsed into `6` Indirect draws** (`TreeManager.default`: `95 -> 6`, `TreeManager.real_submissions`: `269 -> 179`, `total_real_submissions`: `1683 -> 1595`).
+  - `9/9` non-readable prefabs registered (`0` rejected, incl. `Tree2variant`, `Bush01`, `Alder01`, `Tree3variant`, `Beech01low`, `Bush02`, `CherryTree01`, `Flower Tree 04`).
+  - `exit.txt`: `SMOKE_OFF exit -1073741819`, `SMOKE_ON exit -1073741819` (same unload crash in both arms).
+- **Honest PresentMon & Zone Analysis (`15s` short smoke, `480` vs `435` frames):**
+  - `SMOKE_OFF`: `32.06 FPS`, `FT 31.19 ms`, `GpuActive 21.03 ms`, `Low1 20.91`, `P99 47.11 ms`, `MainCpu 15.02 ms`, `MainWait 16.55 ms`.
+  - `SMOKE_ON`: `29.12 FPS`, `FT 34.34 ms`, `GpuActive 22.33 ms`, `Low1 17.54`, `P99 54.79 ms`, `MainCpu 15.56 ms`, `MainWait 18.86 ms`.
+  - **Root causes of overhead found during audit (all 3 fixed in Step 6):**
+    1. `WeatherManager.GetWindSpeed(position)` was called **2,703×/frame** even for skipped LODs in `-NearOnly` mode.
+    2. `GammaToLinear` ran **`Math.Pow` × 3 per tree** (would reach `8,400+` calls/frame once LOD is active).
+    3. Unity 5.6's 1-arg `ComputeBuffer.SetData(fullArray)` uploaded full pre-allocated `2048`-slot Near (`98 KB`/prefab) and `4096`-slot LOD (`196 KB`/prefab) arrays every frame over PCIe 3.0 ×4 even when holding only 10–30 trees.
+
+## 11. Step 6 — `TreeLodInstancedIndirect` Upgrade, 3 Hot-Path Fixes & Dense Center Near+LOD Smoke
+
+### Hot-Path & Bounds Fixes (`src/Optimizations/TreeInstancer.cs`)
+1. **Tiered initial capacities + deferred buffer retirement:** Start at `InitialNearPerPrefab = 64` and `InitialLodPerPrefab = 128` (double on demand up to `2048`/`4096` in cold helpers `TryGrowNearCold`/`TryGrowLodCold`). Old `ComputeBuffer`s retire via bounded 256-slot queue after `RetireDelayFrames = 8` (`DrainRetiredBuffers`, 0 hot allocs; immediate drain on `ReleaseAllBuffers`).
+2. **Early LOD-disabled skip:** Return to vanilla *before* calling `WeatherManager.GetWindSpeed` when `!isNear && (!_lodEnabled || _backend != BackendKind.Indirect)`.
+3. **Cubic `GammaToLinear`:** Replaced `Math.Pow` with branchless cubic polynomial (within `< 0.002` of exact sRGB).
+4. **Tight per-frame `LodMin/Max` bounds (`±100f`):** Matches vanilla `TreeInstance.RenderLod` and eliminates `20 km` world-wide shadow-frustum inflation.
+5. **Clean `SyncLodMaterialProperties` + `#if RENDER_DIAG` atlas probe:** Binds `_MainTex`, `_XYCAMap` (`_HasXycaMap`), `_ShadowAMap` (`_HasShadowAMap`) with `TreeManager.instance` fallbacks (no unused `_TileRect`/`_ShadowMatrix`), plus one-shot `LogLodAtlasDiagnosticsOnce` (strictly excluded from release DLL) to log exact live channel stats for all 3 atlas textures.
+
+### `CS1Turbo_TreeLodIndirect.shader` Fixes & RX 6500 XT Lab Proof
+- Rebuilt `cs1turbo-trees-win.bundle` (**`22,550 B`**, SHA256 `C019BF1979B96B018174C9EECBF80C1DC689522CCB74AFEC37154DE53ABF88AF`, **0 errors / 0 warnings**).
+- Fixed all 5 IL-verified bugs: exact `centerOffsetY = v.vertex.y - v.uv1.y` pivot + top-edge wind sway, camera-facing normal `+UNITY_MATRIX_V[2].xyz`, straight-alpha cutout (`_XYCAMap.a` camera passes / `_ShadowAMap.a` `ShadowCaster`), luminance-preserving bark tint, and full 5-pass coverage (`PREPASSBASE`, `PREPASSFINAL`, `DEFERRED`, `FORWARDBASE`, `SHADOWCASTER`).
+- **Lab verification (`InstancingLab.exe` on RX 6500 XT, `15/15` checks supported):** `DeferredLighting` `visible=38.20%`, `shadow=11.11%`, `lum=86.7`; `DeferredLightingHDR_Day` `lum=86.9` (exact match to SDR); `DeferredLightingHDR_Night` `lum=0.0` (zero blow-out). Note: flat billboard quads show expected diagonal self-shadowing when `receiveShadows=true` — inspect visually in live Dense Center.
+
+### Next Live Test — Dense Center Near+LOD (`-AllSources`, Locked `CS1Turbo_DiagCamera.json`)
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -AllSources -CaptureScreenshots
+```
+
+Only after this short smoke test confirms visual parity (day & night) and real `TreeManager` LOD collapse (`~173 -> ~9`) should we run a full 45s `BenchTreeInstancer130.ps1` A/B benchmark.

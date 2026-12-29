@@ -124,12 +124,20 @@ public class InstancingLabRunner : MonoBehaviour
     // Live AssetBundle tree-shader verification (exact TreeInstancer LoadFromMemory + LoadAllAssets path)
     private Shader _tbNearIndirectShader;
     private Shader _tbNearDmiShader;
+    private Shader _tbLodIndirectShader;
     private Material _tbNearIndirectMat;
     private Material _tbNearDmiMat;
+    private Material _tbLodIndirectMat;
     private Texture2D _tbMainTexAlphaZero;
     private Texture2D _tbXycaTex;
+    private Texture2D _tbLodDiffuseTex;
+    private Texture2D _tbLodXycaTex;
+    private Texture2D _tbLodShadowTex;
+    private Mesh _tbLodMesh;
     private ComputeBuffer _tbIndirectBuffer;
     private ComputeBuffer _tbArgsBuffer;
+    private ComputeBuffer _tbLodIndirectBuffer;
+    private ComputeBuffer _tbLodArgsBuffer;
     private Matrix4x4[] _tbDmiMatrices;
     private Vector4[] _tbDmiColors;
     private Vector4[] _tbDmiObjIdx;
@@ -312,6 +320,7 @@ public class InstancingLabRunner : MonoBehaviour
                         }
                         if (e == 0) _tbNearIndirectShader = found;
                         if (e == 1) _tbNearDmiShader = found;
+                        if (e == 2) _tbLodIndirectShader = found;
                         bool ok = found != null && found.isSupported;
                         if (ok) supported++;
                         UnityEngine.Debug.Log("CS1TurboLab LoadAllAssets<Shader>: " + expected[e] + " found=" + (found != null) + " isSupported=" + (found != null && found.isSupported));
@@ -480,6 +489,120 @@ public class InstancingLabRunner : MonoBehaviour
             _tbNearDmiMat.SetFloat("_Cutoff", 0.5f);
             _tbNearDmiMat.SetFloat("_Shininess", 0.20f);
         }
+
+        // CS1-exact m_lodMesh1 billboard impostor proxy (4 verts, 6 indices, m_center.y = 3.0f)
+        if (_tbLodIndirectShader != null && _tbLodIndirectShader.isSupported &&
+            SystemInfo.supportsInstancing && SystemInfo.graphicsShaderLevel >= 45)
+        {
+            const float centerY = 3.0f;
+            const float halfW = 1.8f;
+            const float halfH = 3.0f;
+            _tbLodMesh = new Mesh();
+            _tbLodMesh.name = "CS1TurboLab_LodQuad";
+            _tbLodMesh.vertices = new Vector3[]
+            {
+                new Vector3(-halfW, centerY - halfH, 0f),
+                new Vector3( halfW, centerY - halfH, 0f),
+                new Vector3(-halfW, centerY + halfH, 0f),
+                new Vector3( halfW, centerY + halfH, 0f)
+            };
+            _tbLodMesh.normals = new Vector3[] { Vector3.zero, Vector3.zero, Vector3.zero, Vector3.zero };
+            _tbLodMesh.uv = new Vector2[]
+            {
+                new Vector2(0.125f, 0.125f),
+                new Vector2(0.875f, 0.125f),
+                new Vector2(0.125f, 0.875f),
+                new Vector2(0.875f, 0.875f)
+            };
+            _tbLodMesh.uv2 = new Vector2[]
+            {
+                new Vector2(-halfW, -halfH),
+                new Vector2( halfW, -halfH),
+                new Vector2(-halfW,  halfH),
+                new Vector2( halfW,  halfH)
+            };
+            _tbLodMesh.triangles = new int[] { 0, 2, 1, 1, 2, 3 };
+            _tbLodMesh.RecalculateBounds();
+
+            // Straight-alpha billboard atlas textures matching CS1's TreeManager render textures:
+            // Diffuse: RGB tree crown (green) & trunk (brown), A = 255
+            // XYCA: RG = neutral normal (128,128), B = 0 foliage / 255 trunk (inv colorMask), A = straight alpha
+            // ShadowA: A = straight alpha silhouette
+            _tbLodDiffuseTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+            _tbLodXycaTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+            _tbLodShadowTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+            Color32[] ldPx = new Color32[64 * 64];
+            Color32[] lxPx = new Color32[64 * 64];
+            Color32[] lsPx = new Color32[64 * 64];
+            for (int y = 0; y < 64; y++)
+            {
+                for (int x = 0; x < 64; x++)
+                {
+                    float nx = (x + 0.5f) / 64f;
+                    float ny = (y + 0.5f) / 64f;
+                    float dx = (nx - 0.5f) / 0.30f;
+                    float dy = (ny - 0.58f) / 0.28f;
+                    bool inCrown = (dx * dx + dy * dy) <= 1.0f;
+                    bool cutHole = inCrown && (((x - 28) * (x - 28) + (y - 38) * (y - 38)) <= 9);
+                    bool inTrunk = (Mathf.Abs(nx - 0.5f) <= 0.055f) && (ny >= 0.125f && ny <= 0.42f);
+                    bool opaque = (inCrown && !cutHole) || inTrunk;
+
+                    if (inCrown && !cutHole)
+                    {
+                        bool light = ((x / 4) + (y / 4)) % 2 == 0;
+                        ldPx[y * 64 + x] = light ? new Color32(76, 146, 54, 255) : new Color32(50, 108, 40, 255);
+                        lxPx[y * 64 + x] = new Color32(128, 128, 0, 255);
+                        lsPx[y * 64 + x] = new Color32(255, 255, 255, 255);
+                    }
+                    else if (inTrunk)
+                    {
+                        ldPx[y * 64 + x] = new Color32(98, 70, 48, 255);
+                        lxPx[y * 64 + x] = new Color32(128, 128, 255, 255);
+                        lsPx[y * 64 + x] = new Color32(255, 255, 255, 255);
+                    }
+                    else
+                    {
+                        ldPx[y * 64 + x] = new Color32(0, 0, 0, 0);
+                        lxPx[y * 64 + x] = new Color32(128, 128, 255, opaque ? (byte)255 : (byte)0);
+                        lsPx[y * 64 + x] = new Color32(0, 0, 0, 0);
+                    }
+                }
+            }
+            _tbLodDiffuseTex.SetPixels32(ldPx);
+            _tbLodDiffuseTex.Apply();
+            _tbLodXycaTex.SetPixels32(lxPx);
+            _tbLodXycaTex.Apply();
+            _tbLodShadowTex.SetPixels32(lsPx);
+            _tbLodShadowTex.Apply();
+
+            CS1TreeInstanceData[] lData = new CS1TreeInstanceData[TreeTestCount];
+            for (int i = 0; i < TreeTestCount; i++)
+            {
+                int cx = i % cols;
+                int cz = i / cols;
+                float px = (cx - 3.5f) * 6.5f;
+                float pz = (cz - 2.0f) * 6.5f;
+                float sc = 1.15f + (i % 3) * 0.2f;
+                // Match CS1 TreeInstance.RenderInstance LOD Y-offset: pos.y + m_center.y * (scale - 1)
+                lData[i].posScale = new Vector4(px, centerY * (sc - 1f), pz, sc);
+                lData[i].colorWind = new Vector4(0.95f, 1.0f, 0.90f, 0.15f);
+                lData[i].indexRuined = new Vector4(0f, 0f, 0f, 0f);
+            }
+
+            _tbLodIndirectMat = new Material(_tbLodIndirectShader);
+            _tbLodIndirectMat.SetTexture("_MainTex", _tbLodDiffuseTex);
+            _tbLodIndirectMat.SetTexture("_XYCAMap", _tbLodXycaTex);
+            _tbLodIndirectMat.SetFloat("_HasXycaMap", 1f);
+            _tbLodIndirectMat.SetTexture("_ShadowAMap", _tbLodShadowTex);
+            _tbLodIndirectMat.SetFloat("_HasShadowAMap", 1f);
+            _tbLodIndirectMat.SetFloat("_Cutoff", 0.5f);
+            _tbLodIndirectMat.SetFloat("_Shininess", 0.15f);
+            _tbLodIndirectBuffer = new ComputeBuffer(TreeTestCount, 48);
+            _tbLodIndirectBuffer.SetData(lData);
+            _tbLodIndirectMat.SetBuffer("_CS1TreeInstances", _tbLodIndirectBuffer);
+            _tbLodArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+            _tbLodArgsBuffer.SetData(new uint[] { (uint)_tbLodMesh.GetIndexCount(0), (uint)TreeTestCount, (uint)_tbLodMesh.GetIndexStart(0), 0u, 0u });
+        }
     }
 
     private System.Collections.IEnumerator RunSuite()
@@ -605,12 +728,14 @@ public class InstancingLabRunner : MonoBehaviour
             RenderTexture.active = null;
             Color32[] groundPx = _readTex.GetPixels32();
 
-            for (int mode = 0; mode < 2; mode++)
+            for (int mode = 0; mode < 3; mode++)
             {
-                string modeName = (mode == 0) ? "TreeNearIndirect" : "TreeNearDMI";
+                string modeName = (mode == 0) ? "TreeNearIndirect" : ((mode == 1) ? "TreeNearDMI" : "TreeLodIndirect");
                 bool sup = (mode == 0)
                     ? (_tbNearIndirectMat != null && _tbIndirectBuffer != null && _tbArgsBuffer != null)
-                    : (_tbNearDmiMat != null && _tbDmiMatrices != null);
+                    : ((mode == 1)
+                        ? (_tbNearDmiMat != null && _tbDmiMatrices != null)
+                        : (_tbLodIndirectMat != null && _tbLodMesh != null && _tbLodIndirectBuffer != null && _tbLodArgsBuffer != null));
                 string pngFile = "TreeBundle_" + pathName + "_" + modeName + ".png";
                 TreeRenderCheck chk = new TreeRenderCheck();
                 chk.pathName = pathName;
@@ -628,9 +753,14 @@ public class InstancingLabRunner : MonoBehaviour
                             _tbNearIndirectMat.SetBuffer("_CS1TreeInstances", _tbIndirectBuffer);
                             Graphics.DrawMeshInstancedIndirect(_singleMesh, 0, _tbNearIndirectMat, _bigBounds, _tbArgsBuffer, 0, null, ShadowCastingMode.On, true, 0, _cam);
                         }
-                        else
+                        else if (mode == 1)
                         {
                             Graphics.DrawMeshInstanced(_singleMesh, 0, _tbNearDmiMat, _tbDmiMatrices, TreeTestCount, _tbDmiBlock, ShadowCastingMode.On, true, 0, _cam);
+                        }
+                        else
+                        {
+                            _tbLodIndirectMat.SetBuffer("_CS1TreeInstances", _tbLodIndirectBuffer);
+                            Graphics.DrawMeshInstancedIndirect(_tbLodMesh, 0, _tbLodIndirectMat, _bigBounds, _tbLodArgsBuffer, 0, null, ShadowCastingMode.On, true, 0, _cam);
                         }
                         _cam.Render();
                     }
@@ -851,6 +981,12 @@ public class InstancingLabRunner : MonoBehaviour
             DestroyImmediate(_tbNearIndirectMat);
             _tbNearIndirectMat = null;
         }
+        if (_tbLodIndirectMat != null)
+        {
+            _tbLodIndirectMat.SetBuffer("_CS1TreeInstances", (ComputeBuffer)null);
+            DestroyImmediate(_tbLodIndirectMat);
+            _tbLodIndirectMat = null;
+        }
         if (_tbNearDmiMat != null) { DestroyImmediate(_tbNearDmiMat); _tbNearDmiMat = null; }
         if (_matClassic != null) { DestroyImmediate(_matClassic); _matClassic = null; }
         if (_matBatch16 != null) { DestroyImmediate(_matBatch16); _matBatch16 = null; }
@@ -863,6 +999,8 @@ public class InstancingLabRunner : MonoBehaviour
         if (_argsBuffer != null) { _argsBuffer.Release(); _argsBuffer = null; }
         if (_tbIndirectBuffer != null) { _tbIndirectBuffer.Release(); _tbIndirectBuffer = null; }
         if (_tbArgsBuffer != null) { _tbArgsBuffer.Release(); _tbArgsBuffer = null; }
+        if (_tbLodIndirectBuffer != null) { _tbLodIndirectBuffer.Release(); _tbLodIndirectBuffer = null; }
+        if (_tbLodArgsBuffer != null) { _tbLodArgsBuffer.Release(); _tbLodArgsBuffer = null; }
 
         // 4. Release RenderTexture, textures, and procedural meshes
         if (_rt != null) { _rt.Release(); DestroyImmediate(_rt); _rt = null; }
@@ -870,6 +1008,10 @@ public class InstancingLabRunner : MonoBehaviour
         if (_albedoTex != null) { DestroyImmediate(_albedoTex); _albedoTex = null; }
         if (_tbMainTexAlphaZero != null) { DestroyImmediate(_tbMainTexAlphaZero); _tbMainTexAlphaZero = null; }
         if (_tbXycaTex != null) { DestroyImmediate(_tbXycaTex); _tbXycaTex = null; }
+        if (_tbLodDiffuseTex != null) { DestroyImmediate(_tbLodDiffuseTex); _tbLodDiffuseTex = null; }
+        if (_tbLodXycaTex != null) { DestroyImmediate(_tbLodXycaTex); _tbLodXycaTex = null; }
+        if (_tbLodShadowTex != null) { DestroyImmediate(_tbLodShadowTex); _tbLodShadowTex = null; }
+        if (_tbLodMesh != null) { DestroyImmediate(_tbLodMesh); _tbLodMesh = null; }
         if (_singleMesh != null) { DestroyImmediate(_singleMesh); _singleMesh = null; }
         if (_batch16Mesh != null) { DestroyImmediate(_batch16Mesh); _batch16Mesh = null; }
         if (_groundMesh != null) { DestroyImmediate(_groundMesh); _groundMesh = null; }

@@ -24,6 +24,10 @@ namespace CS1Turbo.Optimizations
         public const int MaxLodInstances = 32768;
         public const int MaxNearPerPrefab = 2048;
         public const int MaxLodPerPrefab = 4096;
+        private const int InitialNearPerPrefab = 64;
+        private const int InitialLodPerPrefab = 128;
+        private const int MaxRetiredBuffers = 256;
+        private const int RetireDelayFrames = 8;
         private const int MaxDmiBatch = 500; // Unity 5.6 UNITY_MAX_INSTANCE_COUNT = 500
         private const int InstanceDataStride = 48; // 3 * Vector4 (posScale, colorWind, indexRuined)
         private const string SafetyModule = "TreeInstancer";
@@ -81,6 +85,12 @@ namespace CS1Turbo.Optimizations
             public float NearMaxX;
             public float NearMaxY;
             public float NearMaxZ;
+            public float LodMinX;
+            public float LodMinY;
+            public float LodMinZ;
+            public float LodMaxX;
+            public float LodMaxY;
+            public float LodMaxZ;
             public int NearLayer;
             public int LodLayer;
             public float LodCenterOffsetY;
@@ -94,6 +104,9 @@ namespace CS1Turbo.Optimizations
 
         private static readonly PrefabSlot[] _prefabs = new PrefabSlot[MaxTrackedPrefabs];
         private static int _prefabCount = 0;
+        private static readonly ComputeBuffer[] _retiredBuffers = new ComputeBuffer[MaxRetiredBuffers];
+        private static readonly int[] _retiredFrames = new int[MaxRetiredBuffers];
+        private static int _retiredCount = 0;
 
         // Pre-allocated scratch buffers for DrawMeshInstanced fallback (0 hot allocs)
         private static readonly Matrix4x4[] _dmiMatrices = new Matrix4x4[MaxDmiBatch];
@@ -120,6 +133,7 @@ namespace CS1Turbo.Optimizations
         private static int _idXycaMap;
         private static int _idHasXycaMap;
         private static int _idShadowAMap;
+        private static int _idHasShadowAMap;
         private static int _idShadowMatrix;
         private static int _idTileRect;
         private static int _idCutoff;
@@ -154,6 +168,9 @@ namespace CS1Turbo.Optimizations
         private static int _nearEligiblePrefabCount = 0;
         private static int _lodEligiblePrefabCount = 0;
         private static int _coldLogCount = 0;
+#if RENDER_DIAG
+        private static bool _lodAtlasLogged = false;
+#endif
 
         // Stats (read by diagnostics / tests)
         private static int _nearBatchesLastFrame = 0;
@@ -235,6 +252,7 @@ namespace CS1Turbo.Optimizations
             _idXycaMap = Shader.PropertyToID("_XYCAMap");
             _idHasXycaMap = Shader.PropertyToID("_HasXycaMap");
             _idShadowAMap = Shader.PropertyToID("_ShadowAMap");
+            _idHasShadowAMap = Shader.PropertyToID("_HasShadowAMap");
             _idShadowMatrix = Shader.PropertyToID("_ShadowMatrix");
             _idTileRect = Shader.PropertyToID("_TileRect");
             _idCutoff = Shader.PropertyToID("_Cutoff");
@@ -536,7 +554,7 @@ namespace CS1Turbo.Optimizations
             _inAllSourcesWindow = false;
             _replaying = false;
             _activeCameraInfo = null;
-            bool hadGpu = false;
+            bool hadGpu = (_retiredCount > 0);
             for (int i = 0; i < MaxTrackedPrefabs; i++)
             {
                 if (_prefabs[i].HasGpuResources || _prefabs[i].NearMat != null || _prefabs[i].LodMat != null ||
@@ -554,11 +572,17 @@ namespace CS1Turbo.Optimizations
 
             Array.Clear(_prefabs, 0, MaxTrackedPrefabs);
             _prefabCount = 0;
+            Array.Clear(_retiredBuffers, 0, MaxRetiredBuffers);
+            Array.Clear(_retiredFrames, 0, MaxRetiredBuffers);
+            _retiredCount = 0;
             Array.Clear(_rejectedPrefabs, 0, MaxTrackedPrefabs);
             _rejectedPrefabCount = 0;
             _nearEligiblePrefabCount = 0;
             _lodEligiblePrefabCount = 0;
             _coldLogCount = 0;
+#if RENDER_DIAG
+            _lodAtlasLogged = false;
+#endif
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _nearBatchesLastFrame = 0;
@@ -631,6 +655,51 @@ namespace CS1Turbo.Optimizations
                 ReleaseBufferSafe(ref _prefabs[i].LodBuffer);
                 ReleaseBufferSafe(ref _prefabs[i].LodArgsBuffer);
             }
+
+            for (int i = 0; i < _retiredCount; i++)
+            {
+                ReleaseBufferSafe(ref _retiredBuffers[i]);
+                _retiredFrames[i] = 0;
+            }
+            _retiredCount = 0;
+        }
+
+        private static void RetireBufferCold(ComputeBuffer buf)
+        {
+            if (buf == null) return;
+            if (_retiredCount < MaxRetiredBuffers)
+            {
+                _retiredBuffers[_retiredCount] = buf;
+                _retiredFrames[_retiredCount] = RetireDelayFrames;
+                _retiredCount++;
+                return;
+            }
+            try { GL.Flush(); } catch { }
+            ReleaseBufferSafe(ref buf);
+        }
+
+        private static void DrainRetiredBuffers()
+        {
+            int i = 0;
+            while (i < _retiredCount)
+            {
+                int rem = _retiredFrames[i] - 1;
+                if (rem <= 0)
+                {
+                    ReleaseBufferSafe(ref _retiredBuffers[i]);
+                    int last = _retiredCount - 1;
+                    _retiredBuffers[i] = _retiredBuffers[last];
+                    _retiredFrames[i] = _retiredFrames[last];
+                    _retiredBuffers[last] = null;
+                    _retiredFrames[last] = 0;
+                    _retiredCount = last;
+                }
+                else
+                {
+                    _retiredFrames[i] = rem;
+                    i++;
+                }
+            }
         }
 
         private static void ReleaseBufferSafe(ref ComputeBuffer buf)
@@ -675,6 +744,12 @@ namespace CS1Turbo.Optimizations
                 _prefabs[i].NearMaxX = -1e6f;
                 _prefabs[i].NearMaxY = -1e6f;
                 _prefabs[i].NearMaxZ = -1e6f;
+                _prefabs[i].LodMinX = 1e6f;
+                _prefabs[i].LodMinY = 1e6f;
+                _prefabs[i].LodMinZ = 1e6f;
+                _prefabs[i].LodMaxX = -1e6f;
+                _prefabs[i].LodMaxY = -1e6f;
+                _prefabs[i].LodMaxZ = -1e6f;
             }
         }
 
@@ -752,6 +827,11 @@ namespace CS1Turbo.Optimizations
                     if (lodInsts > lodBatches)
                         TreeManager.instance.m_drawCallData.m_batchedCalls += (lodInsts - lodBatches);
                 }
+            }
+
+            if (_retiredCount > 0)
+            {
+                DrainRetiredBuffers();
             }
 
             _nearBatchesLastFrame = nearBatches;
@@ -908,6 +988,12 @@ namespace CS1Turbo.Optimizations
                 }
 
                 bool isNear = !_prefabs[slotIdx].HasLodMesh || cameraInfo.CheckRenderDistance(position, info.m_lodRenderDistance);
+                if (!isNear && (!_lodEnabled || _backend != BackendKind.Indirect))
+                {
+                    _vanillaFallbacksCurFrame++;
+                    _fbLodDisabledCur++;
+                    return true;
+                }
                 float wind = 0f;
                 if (WeatherManager.exists)
                     wind = WeatherManager.instance.GetWindSpeed(position);
@@ -939,11 +1025,10 @@ namespace CS1Turbo.Optimizations
             }
         }
 
-        private static float GammaToLinear(float c)
+        internal static float GammaToLinear(float c)
         {
             if (c <= 0f) return 0f;
-            if (c <= 0.04045f) return c / 12.92f;
-            return (float)Math.Pow((c + 0.055) / 1.055, 2.4);
+            return c * (c * (c * 0.305306011f + 0.682171111f) + 0.012522878f);
         }
 
         private static bool IsInfoModeNone()
@@ -984,7 +1069,16 @@ namespace CS1Turbo.Optimizations
                     return false;
                 }
                 int c = _prefabs[slotIdx].NearCount;
-                if (c >= _prefabs[slotIdx].NearCapacity || _nearTotalThisFrame >= MaxNearInstances)
+                if (c >= _prefabs[slotIdx].NearCapacity)
+                {
+                    if (_prefabs[slotIdx].TestOnly || _prefabs[slotIdx].NearCapacity >= MaxNearPerPrefab ||
+                        _nearTotalThisFrame >= MaxNearInstances || !TryGrowNearCold(slotIdx))
+                    {
+                        _fbCapacityCur++;
+                        return false;
+                    }
+                }
+                else if (_nearTotalThisFrame >= MaxNearInstances)
                 {
                     _fbCapacityCur++;
                     return false;
@@ -1044,7 +1138,16 @@ namespace CS1Turbo.Optimizations
                     return false;
                 }
                 int c = _prefabs[slotIdx].LodCount;
-                if (c >= _prefabs[slotIdx].LodCapacity || _lodTotalThisFrame >= MaxLodInstances)
+                if (c >= _prefabs[slotIdx].LodCapacity)
+                {
+                    if (_prefabs[slotIdx].TestOnly || _prefabs[slotIdx].LodCapacity >= MaxLodPerPrefab ||
+                        _lodTotalThisFrame >= MaxLodInstances || !TryGrowLodCold(slotIdx))
+                    {
+                        _fbCapacityCur++;
+                        return false;
+                    }
+                }
+                else if (_lodTotalThisFrame >= MaxLodInstances)
                 {
                     _fbCapacityCur++;
                     return false;
@@ -1075,6 +1178,12 @@ namespace CS1Turbo.Optimizations
                     _prefabs[slotIdx].LodRawBrightness[c] = brightness;
 
                 _prefabs[slotIdx].LodCount = c + 1;
+                if (position.x < _prefabs[slotIdx].LodMinX) _prefabs[slotIdx].LodMinX = position.x;
+                if (y < _prefabs[slotIdx].LodMinY) _prefabs[slotIdx].LodMinY = y;
+                if (position.z < _prefabs[slotIdx].LodMinZ) _prefabs[slotIdx].LodMinZ = position.z;
+                if (position.x > _prefabs[slotIdx].LodMaxX) _prefabs[slotIdx].LodMaxX = position.x;
+                if (y > _prefabs[slotIdx].LodMaxY) _prefabs[slotIdx].LodMaxY = y;
+                if (position.z > _prefabs[slotIdx].LodMaxZ) _prefabs[slotIdx].LodMaxZ = position.z;
                 _lodTotalThisFrame++;
                 return true;
             }
@@ -1185,6 +1294,20 @@ namespace CS1Turbo.Optimizations
                 _prefabs[i].LodArgs[1] = (uint)n;
                 argsBuf.SetData(_prefabs[i].LodArgs);
                 mat.SetBuffer(_idInstances, buf);
+                Vector3 bMin;
+                bMin.x = _prefabs[i].LodMinX - 100f;
+                bMin.y = _prefabs[i].LodMinY - 100f;
+                bMin.z = _prefabs[i].LodMinZ - 100f;
+                Vector3 bMax;
+                bMax.x = _prefabs[i].LodMaxX + 100f;
+                bMax.y = _prefabs[i].LodMaxY + 100f;
+                bMax.z = _prefabs[i].LodMaxZ + 100f;
+                if (bMax.x < bMin.x || bMax.y < bMin.y || bMax.z < bMin.z)
+                {
+                    bMin.x = -10000f; bMin.y = -2000f; bMin.z = -10000f;
+                    bMax.x = 10000f; bMax.y = 2000f; bMax.z = 10000f;
+                }
+                _prefabs[i].LodBounds.SetMinMax(bMin, bMax);
                 Graphics.DrawMeshInstancedIndirect(mesh, 0, mat, _prefabs[i].LodBounds, argsBuf, 0, null,
                     UnityEngine.Rendering.ShadowCastingMode.On, true, _prefabs[i].LodLayer);
                 batches++;
@@ -1195,20 +1318,161 @@ namespace CS1Turbo.Optimizations
 
         private static void SyncLodMaterialProperties(Material dst, Material src)
         {
-            if (src == null) return;
-            Texture xyca = src.HasProperty(_idXycaMap) ? src.GetTexture(_idXycaMap) : null;
-            Texture shMap = src.HasProperty(_idShadowAMap) ? src.GetTexture(_idShadowAMap) : null;
+            Texture mainTex = (src != null && src.HasProperty(_idMainTex)) ? src.GetTexture(_idMainTex) : null;
+            Texture xyca = (src != null && src.HasProperty(_idXycaMap)) ? src.GetTexture(_idXycaMap) : null;
+            Texture shMap = (src != null && src.HasProperty(_idShadowAMap)) ? src.GetTexture(_idShadowAMap) : null;
             if (TreeManager.exists)
             {
+                if (mainTex == null) mainTex = TreeManager.instance.m_renderDiffuseTexture;
                 if (xyca == null) xyca = TreeManager.instance.m_renderXycaTexture;
                 if (shMap == null) shMap = TreeManager.instance.m_renderShadowTexture;
             }
-            if (xyca != null) dst.SetTexture(_idXycaMap, xyca);
-            if (shMap != null) dst.SetTexture(_idShadowAMap, shMap);
-            if (src.HasProperty(_idShadowMatrix)) dst.SetMatrix(_idShadowMatrix, src.GetMatrix(_idShadowMatrix));
-            if (src.HasProperty(_idTileRect)) dst.SetVector(_idTileRect, src.GetVector(_idTileRect));
-            if (src.HasProperty(_idMainTex)) dst.SetTexture(_idMainTex, src.GetTexture(_idMainTex));
+            if (mainTex != null) dst.SetTexture(_idMainTex, mainTex);
+            if (xyca != null)
+            {
+                dst.SetTexture(_idXycaMap, xyca);
+                dst.SetFloat(_idHasXycaMap, 1f);
+            }
+            else
+            {
+                dst.SetFloat(_idHasXycaMap, 0f);
+            }
+            if (shMap != null)
+            {
+                dst.SetTexture(_idShadowAMap, shMap);
+                dst.SetFloat(_idHasShadowAMap, 1f);
+            }
+            else
+            {
+                dst.SetFloat(_idHasShadowAMap, 0f);
+            }
         }
+
+        private static bool TryGrowNearCold(int slotIdx)
+        {
+            int oldCap = _prefabs[slotIdx].NearCapacity;
+            if (oldCap >= MaxNearPerPrefab) return false;
+            int newCap = oldCap * 2;
+            if (newCap < InitialNearPerPrefab) newCap = InitialNearPerPrefab;
+            if (newCap > MaxNearPerPrefab) newCap = MaxNearPerPrefab;
+            int n = _prefabs[slotIdx].NearCount;
+            TreeInstanceData[] newStaging = new TreeInstanceData[newCap];
+            float[] newBright = new float[newCap];
+            if (_prefabs[slotIdx].NearStaging != null && n > 0)
+                Array.Copy(_prefabs[slotIdx].NearStaging, newStaging, n);
+            if (_prefabs[slotIdx].NearRawBrightness != null && n > 0)
+                Array.Copy(_prefabs[slotIdx].NearRawBrightness, newBright, n);
+            _prefabs[slotIdx].NearStaging = newStaging;
+            _prefabs[slotIdx].NearRawBrightness = newBright;
+            if (_backend == BackendKind.Indirect)
+            {
+                ComputeBuffer oldBuf = _prefabs[slotIdx].NearBuffer;
+                ComputeBuffer newBuf = new ComputeBuffer(newCap, InstanceDataStride);
+                _prefabs[slotIdx].NearBuffer = newBuf;
+                if (_prefabs[slotIdx].NearMat != null)
+                    _prefabs[slotIdx].NearMat.SetBuffer(_idInstances, newBuf);
+                RetireBufferCold(oldBuf);
+            }
+            _prefabs[slotIdx].NearCapacity = newCap;
+            return true;
+        }
+
+        private static bool TryGrowLodCold(int slotIdx)
+        {
+            int oldCap = _prefabs[slotIdx].LodCapacity;
+            if (oldCap >= MaxLodPerPrefab) return false;
+            int newCap = oldCap * 2;
+            if (newCap < InitialLodPerPrefab) newCap = InitialLodPerPrefab;
+            if (newCap > MaxLodPerPrefab) newCap = MaxLodPerPrefab;
+            int n = _prefabs[slotIdx].LodCount;
+            TreeInstanceData[] newStaging = new TreeInstanceData[newCap];
+            float[] newBright = new float[newCap];
+            if (_prefabs[slotIdx].LodStaging != null && n > 0)
+                Array.Copy(_prefabs[slotIdx].LodStaging, newStaging, n);
+            if (_prefabs[slotIdx].LodRawBrightness != null && n > 0)
+                Array.Copy(_prefabs[slotIdx].LodRawBrightness, newBright, n);
+            _prefabs[slotIdx].LodStaging = newStaging;
+            _prefabs[slotIdx].LodRawBrightness = newBright;
+            if (_backend == BackendKind.Indirect)
+            {
+                ComputeBuffer oldBuf = _prefabs[slotIdx].LodBuffer;
+                ComputeBuffer newBuf = new ComputeBuffer(newCap, InstanceDataStride);
+                _prefabs[slotIdx].LodBuffer = newBuf;
+                if (_prefabs[slotIdx].LodMat != null)
+                    _prefabs[slotIdx].LodMat.SetBuffer(_idInstances, newBuf);
+                RetireBufferCold(oldBuf);
+            }
+            _prefabs[slotIdx].LodCapacity = newCap;
+            return true;
+        }
+
+#if RENDER_DIAG
+        private static void LogLodAtlasDiagnosticsOnce(TreeInfo info)
+        {
+            if (_lodAtlasLogged || info == null) return;
+            _lodAtlasLogged = true;
+            try
+            {
+                string lodShader = (info.m_lodMaterial != null && info.m_lodMaterial.shader != null) ? (info.m_lodMaterial.shader.name ?? "<null>") : "<null>";
+                int verts = (info.m_lodMesh1 != null) ? info.m_lodMesh1.vertexCount : -1;
+                uint idxs = (info.m_lodMesh1 != null) ? info.m_lodMesh1.GetIndexCount(0) : 0u;
+                string diffStats = SampleAtlasStats(TreeManager.exists ? TreeManager.instance.m_renderDiffuseTexture : null);
+                string xycaStats = SampleAtlasStats(TreeManager.exists ? TreeManager.instance.m_renderXycaTexture : null);
+                string shadStats = SampleAtlasStats(TreeManager.exists ? TreeManager.instance.m_renderShadowTexture : null);
+                SafetyGuard.Log("TreeInstancer LOD ATLAS DIAG: prefab=" + (info.name ?? "<null>") +
+                    ", lodMatShader=" + lodShader +
+                    ", lodMeshVerts=" + verts +
+                    ", lodMeshIdxs=" + idxs +
+                    ", diffuse=[" + diffStats + "]" +
+                    ", xyca=[" + xycaStats + "]" +
+                    ", shadow=[" + shadStats + "]");
+            }
+            catch (Exception ex)
+            {
+                SafetyGuard.LogError("TreeInstancer.LogLodAtlasDiagnosticsOnce", ex);
+            }
+        }
+
+        private static string SampleAtlasStats(Texture tex)
+        {
+            if (tex == null) return "null";
+            RenderTexture prev = RenderTexture.active;
+            RenderTexture tmp = null;
+            Texture2D read = null;
+            try
+            {
+                tmp = RenderTexture.GetTemporary(32, 32, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                Graphics.Blit(tex, tmp);
+                RenderTexture.active = tmp;
+                read = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+                read.ReadPixels(new Rect(0, 0, 32, 32), 0, 0);
+                read.Apply();
+                Color32[] px = read.GetPixels32();
+                int n = px.Length;
+                int nonZeroA = 0;
+                double sr = 0, sg = 0, sb = 0, sa = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    sr += px[i].r; sg += px[i].g; sb += px[i].b; sa += px[i].a;
+                    if (px[i].a > 127) nonZeroA++;
+                }
+                double inv = (n > 0) ? (1.0 / (n * 255.0)) : 0.0;
+                return tex.width + "x" + tex.height +
+                    " meanRGBA=(" + (sr * inv).ToString("F2") + "," + (sg * inv).ToString("F2") + "," + (sb * inv).ToString("F2") + "," + (sa * inv).ToString("F2") + ")" +
+                    " alphaGt0.5=" + ((n > 0) ? (100.0 * nonZeroA / n).ToString("F1") : "0") + "%";
+            }
+            catch (Exception ex)
+            {
+                return "err:" + ex.GetType().Name;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                if (tmp != null) { try { RenderTexture.ReleaseTemporary(tmp); } catch { } }
+                if (read != null) { try { UnityEngine.Object.Destroy(read); } catch { } }
+            }
+        }
+#endif
 
         // Cold lookup / registration (only allocates once per unique TreeInfo prefab, max 64 slots).
         private static int FindOrRegisterPrefab(TreeInfo info)
@@ -1319,12 +1583,12 @@ namespace CS1Turbo.Optimizations
                     nearMat.enableInstancing = true;
 
                 slot.NearMat = nearMat;
-                slot.NearCapacity = MaxNearPerPrefab;
-                slot.NearStaging = new TreeInstanceData[MaxNearPerPrefab];
-                slot.NearRawBrightness = new float[MaxNearPerPrefab];
+                slot.NearCapacity = InitialNearPerPrefab;
+                slot.NearStaging = new TreeInstanceData[InitialNearPerPrefab];
+                slot.NearRawBrightness = new float[InitialNearPerPrefab];
                 if (_backend == BackendKind.Indirect)
                 {
-                    slot.NearBuffer = new ComputeBuffer(MaxNearPerPrefab, InstanceDataStride);
+                    slot.NearBuffer = new ComputeBuffer(InitialNearPerPrefab, InstanceDataStride);
                     slot.NearArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                     slot.NearArgs = new uint[]
                     {
@@ -1352,10 +1616,10 @@ namespace CS1Turbo.Optimizations
                 SyncLodMaterialProperties(lodMat, info.m_lodMaterial);
 
                 slot.LodMat = lodMat;
-                slot.LodCapacity = MaxLodPerPrefab;
-                slot.LodStaging = new TreeInstanceData[MaxLodPerPrefab];
-                slot.LodRawBrightness = new float[MaxLodPerPrefab];
-                slot.LodBuffer = new ComputeBuffer(MaxLodPerPrefab, InstanceDataStride);
+                slot.LodCapacity = InitialLodPerPrefab;
+                slot.LodStaging = new TreeInstanceData[InitialLodPerPrefab];
+                slot.LodRawBrightness = new float[InitialLodPerPrefab];
+                slot.LodBuffer = new ComputeBuffer(InitialLodPerPrefab, InstanceDataStride);
                 slot.LodArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                 slot.LodArgs = new uint[]
                 {
@@ -1377,7 +1641,13 @@ namespace CS1Turbo.Optimizations
             }
 
             if (slot.NearEligible) _nearEligiblePrefabCount++;
-            if (slot.LodEligible) _lodEligiblePrefabCount++;
+            if (slot.LodEligible)
+            {
+                _lodEligiblePrefabCount++;
+#if RENDER_DIAG
+                LogLodAtlasDiagnosticsOnce(info);
+#endif
+            }
             if (_coldLogCount < 8)
             {
                 _coldLogCount++;
@@ -1784,6 +2054,11 @@ namespace CS1Turbo.Optimizations
                     _prefabs[i].LodCount = 0;
                 }
             }
+            if (_retiredCount > 0)
+            {
+                DrainRetiredBuffers();
+            }
+
             _nearBatchesLastFrame = nearBatches;
             _lodBatchesLastFrame = lodBatches;
             _nearInstancesLastFrame = nearInsts;

@@ -244,7 +244,8 @@ $hotNames = @(
     'BeginFrameStaging', 'BeginRenderingPostfix', 'IsAssetEditorActive',
     'EndRenderingPrefix', 'EndRenderingFinalizer', 'RenderInstancePrefix',
     'IsInfoModeNone', 'TryStageInstance', 'FlushNear', 'FlushLod',
-    'SyncLodMaterialProperties', 'ReplayUnflushedToVanilla', 'GammaToLinear'
+    'SyncLodMaterialProperties', 'ReplayUnflushedToVanilla', 'GammaToLinear',
+    'DrainRetiredBuffers'
 )
 $allocs = @()
 foreach ($n in $hotNames) {
@@ -521,8 +522,29 @@ foreach ($forbidden in 'BuildingAI', 'BuildingManager', 'NetLane', 'NetManager')
     }
 }
 
+if ($null -ne $tiType.GetMethod('LogLodAtlasDiagnosticsOnce', $hotFlags)) {
+    throw 'LogLodAtlasDiagnosticsOnce leaked into standard release DLL!'
+}
+$g2lFn = $tiType.GetMethod('GammaToLinear', $hotFlags)
+foreach ($gc in @(@{ X = [single]0.0; E = 0.0 }, @{ X = [single]0.5; E = 0.21404 }, @{ X = [single]0.73; E = 0.49102 }, @{ X = [single]1.0; E = 1.0 })) {
+    $gv = [double]$g2lFn.Invoke($null, [object[]]@($gc.X))
+    if ([Math]::Abs($gv - $gc.E) -gt 0.002) {
+        throw "GammaToLinear($($gc.X))=$gv deviated from expected $($gc.E) by > 0.002"
+    }
+}
+$lodShPath = Join-Path $root 'unity-lab\Assets\Shaders\CS1Turbo_TreeLodIndirect.shader'
+$lodShTxt = [IO.File]::ReadAllText($lodShPath)
+foreach ($tok in 'PREPASSBASE', 'PREPASSFINAL', 'DEFERRED', 'FORWARDBASE', 'SHADOWCASTER', 'multi_compile_prepassfinal', 'UNITY_HDR_ON', '_HasXycaMap', '_HasShadowAMap', 'centerOffsetY') {
+    if ($lodShTxt -notmatch [regex]::Escape($tok)) {
+        throw "CS1Turbo_TreeLodIndirect.shader missing required token: $tok"
+    }
+}
+$lodShCode = (($lodShTxt -split "`r?`n") | Where-Object { $_ -notmatch '^\s*//' }) -join "`n"
+if ($lodShCode -match '_ShadowMatrix') {
+    throw 'CS1Turbo_TreeLodIndirect.shader must NOT reference _ShadowMatrix (not bound on CS1 m_lodMaterial)!'
+}
 $resetFn.Invoke($null, @()) | Out-Null
-Write-Output 'TreeInstancer unit & invariant tests: PASS (4 state invariants, bypass/overflow/zero-loss, Near-only, DMI 500-chunk, AllSources pre/in-TM + camera isolation + AssetEditor + aborted-frame reset, BPC/NetAnarchy IL compat, ext stats, idempotent release, 3-error trip)'
+Write-Output 'TreeInstancer unit & invariant tests: PASS (4 state invariants, bypass/overflow/zero-loss, Near-only, DMI 500-chunk, AllSources pre/in-TM + camera isolation + AssetEditor + aborted-frame reset, BPC/NetAnarchy IL compat, GammaToLinear cubic parity, LOD shader contract, ext stats, idempotent release, 3-error trip)'
 
 # 5. -RenderDiag build + Toolhelp32 + triggers + tree_instancer export
 Write-Host '=== 5. -RenderDiag build, Toolhelp32, triggers & export check ==='
@@ -539,6 +561,10 @@ if (-not $osOk -or $osArgs[0] -le 0 -or $osMethod -notlike 'Toolhelp32+GetThread
 }
 if ($null -eq $rdType.GetMethod('WriteTreeInstancerJson', $hotFlags)) { throw 'Missing WriteTreeInstancerJson' }
 $diagBytes = [IO.File]::ReadAllBytes($diagPath)
+$diagTiType = $diagAsm.GetType('CS1Turbo.Optimizations.TreeInstancer', $true)
+if ($null -eq $diagTiType.GetMethod('LogLodAtlasDiagnosticsOnce', $hotFlags)) {
+    throw 'Missing LogLodAtlasDiagnosticsOnce in -RenderDiag DLL'
+}
 foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG', 'fallbacks_by_reason', 'camera_mismatch', 'near_staged_before_tree_mgr') {
     if (-not (Test-Utf16String $diagBytes $trig)) { throw "Missing RenderDiag trigger/telemetry $trig in -RenderDiag DLL" }
 }
