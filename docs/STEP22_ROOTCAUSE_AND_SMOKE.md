@@ -1,0 +1,111 @@
+# Step 2.2 — `TreeInstancer` Root Cause (`0502ec105cbb`), Toolhelp32 Per-OS-Thread Findings & Smoke Runbook
+
+**Source invalid capture (raw backup, untouched):** `benchmarks/backup/TreeInstancerAB/0502ec105cbb`  
+**Config:** Locked Dense Center camera, `MaximumQuality + CrispNordic`, Lossless Scaling **OFF**, `TI_OFF_Active1x` (`1,395` frames, `45,694.44 ms`) vs `TI_ON_Active1x` (`1,386` frames, `45,555.71 ms`).
+
+> **INVALID RUN:** `0502ec105cbb` MUST NOT be used to evaluate `TreeInstancer` performance because `TreeInstancer` stayed vanilla (`backend: "None"`, `near_batches: 0`, `lod_batches: 0`, `near_instances: 0`, `lod_instances: 0`).
+
+## 1. Root Cause Analysis of `0502ec105cbb`
+
+1. **Bundle shader lookup bug (`TreeInstancer.cs`):**
+   - `CS1Turbo.log` recorded:
+     `2026-12-29 03:41:59.602 [CS1Turbo] TreeInstancer: No supported instanced shader backend; staying vanilla.`
+   - Root cause: `TreeInstancer.cs` called `bundle.LoadAsset<Shader>("CS1Turbo/TreeNearInstancedIndirect")` using the shader *declaration name* instead of its asset path (`assets/shaders/cs1turbo_treenearindirect.shader`), which returns `null` in Unity `5.6.7f1`.
+   - **Fixed (Wave 4):** Switched to `bundle.LoadAllAssets<Shader>()` matching `sh.name` (with `GetAllAssetNames()` path fallback) + full diagnostic logging (`source`, byte size, asset names, `isSupported`, `SystemInfo` caps, chosen backend / exact failure reason).
+2. **Contradictory `_isPatched` / `_runtimeEnabled` state invariant:**
+   - `SafetyGuard.RunSafe` returned `true` after exiting early on `_backend == BackendKind.None`, setting `_isPatched = true` with zero Harmony hooks installed and emitting contradictory `"enabled": true, "backend": "None"` in `renderdiag_TI_ON_Active1x.json`.
+   - **Fixed (Wave 4):** `_isPatched` is now `true` only when Harmony hooks installed AND `_backend != BackendKind.None`; `UpdateConfig` requires both `_isPatched && _backend != BackendKind.None`.
+3. **Missing hard fail-fast gate in benchmark script:**
+   - `BenchTreeInstancer130.ps1` previously exported `0502ec105cbb` with exit code `0` despite `backend: "None"`, `0` batches, and `TreeManager` real submissions rising `254 -> 270`.
+   - **Fixed (Wave 4):** Both `SmokeTreeInstancer130.ps1` and `BenchTreeInstancer130.ps1` now run strict `Get-TreeInstancerValidationErrors` fail-fast validation, printing `INVALID: ...` and exiting non-zero on `backend == "None"`, `patched != true`, `enabled != true`, `tripped`, `flush_errors > 0`, `0` instances/batches, or non-reduced `TreeManager` submissions.
+4. **Unsampled tree shader maps & hardcoded ambient:**
+   - Wave 4 upgraded all 3 clean-room shaders (`cs1turbo-trees-win.bundle`, **`18,854` bytes**) with `_XYSMap` / `_XYCAMap` / `_ShadowAMap` / `_TileRect` / `_ShadowMatrix` / `disableRuined` sampling and `ShadeSH9` day/night ambient.
+
+### Honest `m_lodMesh1` Billboard Caveat
+
+Mono.Cecil inspection confirmed CS1's `m_lodMesh1` is a **4-vert, 2-tri camera-facing impostor quad** (`NORMAL` holds relative `objectIndex`, `TEXCOORD0` holds atlas tile UVs, `TEXCOORD1` holds corner offsets). **Validate `-NearOnly` FIRST** in live CS1 before promoting LOD billboards.
+
+## 2. Verified Win32 `Toolhelp32+GetThreadTimes` Per-OS-Thread Results (`0502ec105cbb`)
+
+This was the **first live capture using the Win32 Toolhelp32 fix** — and it succeeded cleanly with **`0` TID reuses** and **`~0.0 ms` unaccounted CPU**!
+
+| Summary Field | `TI_OFF_Active1x` (`1,395` fr) | `TI_ON_Active1x` (`1,386` fr, vanilla) |
+|---|---:|---:|
+| `os_threads_summary.method` | `Toolhelp32+GetThreadTimes` | `Toolhelp32+GetThreadTimes` |
+| `thread_count_start -> end` | `111 -> 110` | `111 -> 110` |
+| `tid_reused_count` | `0` | `0` |
+| `avg_frame_wall_ms` | `32.756` | `32.868` |
+| `main_thread_cpu_total_ms_frame` | `13.329` | `15.873` |
+| **`main_thread_blocked_or_wait_ms_frame`** | **`19.427`** | **`16.995`** |
+| `main_thread_cpu_util_pct` | `40.69%` | `48.29%` |
+| `process_all_threads_cpu_ms_frame` | `34.005` | `49.355` |
+| `sum_tracked_cpu_ms_frame` | `34.017` | `49.423` |
+| `unaccounted_short_lived_cpu_ms_frame` | `-0.011` | `-0.068` |
+| `non_main_cpu_ms_frame` | `20.688` | `33.539` |
+| `GpuActiveMs` (PresentMon `comparison_Active1x.csv`) | `18.64` | `18.90` |
+| `FPS` / `FrameTimeMs` | `30.63` / `32.65 ms` | `30.56` / `32.73 ms` |
+
+### Top OS Threads (`os_threads_top`, exact values)
+
+**`TI_OFF_Active1x`:**
+
+| TID | Role | `user_ms` | `kernel_ms` | `total_ms` | `cpu_ms_frame` | `pct_of_wall` |
+|---:|---|---:|---:|---:|---:|---:|
+| `42648` | Main | `17718.750` | `875.000` | `18593.750` | `13.329` | `40.69%` |
+| `43032` | Non-main #1 (kernel-heavy) | `2156.250` | `8218.750` | `10375.000` | `7.437` | `22.71%` |
+| `38352` | Non-main #2 (user-heavy) | `8953.125` | `218.750` | `9171.875` | `6.575` | `20.07%` |
+| `34912` | Non-main #3 | `2781.250` | `46.875` | `2828.125` | `2.027` | `6.19%` |
+| `43416` | Non-main #4 | `1218.750` | `46.875` | `1265.625` | `0.907` | `2.77%` |
+| `41600` | Non-main #5 | `1140.625` | `78.125` | `1218.750` | `0.874` | `2.67%` |
+
+**`TI_ON_Active1x` (actually vanilla — `backend: "None"`):**
+
+| TID | Role | `user_ms` | `kernel_ms` | `total_ms` | `cpu_ms_frame` | `pct_of_wall` |
+|---:|---|---:|---:|---:|---:|---:|
+| `21876` | Non-main #1 (kernel-heavy) | `4968.750` | `17953.125` | `22921.875` | `16.538` | `50.32%` |
+| `41380` | Main | `21312.500` | `703.125` | `22015.625` | `15.884` | `48.33%` |
+| `38860` | Non-main #2 (user-heavy) | `12750.000` | `250.000` | `13000.000` | `9.380` | `28.54%` |
+| `23832` | Non-main #3 | `3187.500` | `78.125` | `3265.625` | `2.356` | `7.17%` |
+| `38352` | Non-main #4 | `1546.875` | `140.625` | `1687.500` | `1.218` | `3.70%` |
+| `26464` | Non-main #5 | `1062.500` | `78.125` | `1140.625` | `0.823` | `2.50%` |
+
+**Key takeaway:** **NO single OS thread is saturated at ~32.7 ms.** Main (`13.33–15.88 ms/frame`), the top kernel-heavy non-main thread (`7.44–16.54 ms/frame`, consistent with DX11/driver/present work), and the user-heavy worker (`6.58–9.38 ms/frame`) all run well under frame time while **`MainWait` sits at `16.995–19.427 ms/frame`** and **`GpuActiveMs` sits at `18.64–18.90 ms`**. This strongly indicates **CPU↔GPU/driver pipeline ping-pong & sync waits** rather than one maxed-out 30 ms CPU thread.
+
+## 3. Shutdown Log Note (`output_log.txt` lines 2487–2498)
+
+`exit.txt` recorded `TI_OFF exit -1073741819` (`0xC0000005`) and `TI_ON exit 1`. In `Cities_Data/output_log.txt` (right after `RENDER_DIAG exported: renderdiag_TI_ON_Active1x.json` and `SET_PAUSED 0`):
+- Line 2487: `[CSM.MoveItSync] Unregistering Harmony patches...`
+- Line 2488: `[FPS_Booster LifecycleManager] OnLevelUnloading`
+- Line 2489: `PopsApi: Shutdown complete`
+- Line 2490: `Simulation error: Object reference not set to an instance of an object` at `TrafficManager.Lifecycle.ThreadingExtension.OnBeforeSimulationFrame ()` -> `ThreadingWrapper.OnBeforeSimulationFrame ()` -> `SimulationManager.SimulationStep_Patch2` -> `SimulationManager.SimulationThread ()`.
+
+This teardown NRE is from `TrafficManager` running during level unload (alongside `CSM.MoveItSync` unregistering), **not** from `TreeInstancer` (which wasn't even active in `0502ec105cbb`).
+
+## 4. Smoke & A/B Runbook (Validate `-NearOnly` First!)
+
+```powershell
+# 1. Read-only preflight (no game launch)
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -NearOnly
+
+# 2. Short automated Near-only smoke test (~10s warmup + ~15s capture + automated DAY/NIGHT PNGs)
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -CaptureScreenshots
+
+# 3. Full Near+LOD smoke test (only after -NearOnly passes visual day/night check)
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -CaptureScreenshots
+
+# 4. Full 45s A/B benchmark (only after smoke VALID)
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchTreeInstancer130.ps1 -Run -NearOnly -CaptureScreenshots
+
+# Recovery if Cities.exe closes unexpectedly
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Recover
+```
+
+### Hard Fail-Fast Criteria (Non-Zero Exit + `INVALID`)
+
+Both scripts automatically reject a run if ANY holds:
+- `tree_instancer.backend` is empty or `"None"`
+- `tree_instancer.patched != true` or `enabled != true` or `tripped == true`
+- `tree_instancer.flush_errors > 0`
+- `near_instances <= 0` or `near_batches <= 0`
+- (Full Near+LOD) `lod_instances <= 0` or `lod_batches <= 0`
+- `TreeManager.real_submissions` (or `default` in `-NearOnly`) did not decrease vs baseline `OFF`

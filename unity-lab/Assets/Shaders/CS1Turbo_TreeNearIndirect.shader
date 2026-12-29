@@ -1,4 +1,5 @@
 // Clean-room Unity 5.6.7f1 DX11 instanced tree shader (Near mesh, DrawMeshInstancedIndirect).
+// Upgraded Wave 4: _XYSMap normal/spec sampling, disableRuined hook, ShadeSH9 day/night ambient.
 // No vanilla or third-party shader source copied.
 Shader "CS1Turbo/TreeNearInstancedIndirect"
 {
@@ -36,6 +37,7 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             StructuredBuffer<CS1TreeInstanceData> _CS1TreeInstances;
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            sampler2D _XYSMap;
             float _Cutoff;
             float _Shininess;
 
@@ -62,6 +64,19 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
                 return float3(localPos.x + sway, localPos.y, localPos.z + sway * 0.45);
             }
 
+            float3 ApplyXysNormal(float3 geoN, float3 xys)
+            {
+                float2 nxy = xys.xy * 2.0 - 1.0;
+                float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+                float3 up = abs(geoN.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                float3 tangent = normalize(cross(up, geoN));
+                float3 bitangent = cross(geoN, tangent);
+                // Safe blend: neutral (0.5, 0.5) maps close to geoN; unbound white yields subtle perturbation
+                float3 perturbed = tangent * nxy.x + bitangent * nxy.y + geoN * nz;
+                float isWhite = step(1.92, xys.r + xys.g);
+                return normalize(lerp(perturbed, geoN, isWhite));
+            }
+
             v2f vert(appdata v)
             {
                 v2f o;
@@ -78,8 +93,10 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             {
                 fixed alpha = tex2D(_MainTex, i.uv).a;
                 clip(alpha - _Cutoff);
-                float3 n = normalize(i.worldNormal) * 0.5 + 0.5;
-                return fixed4(n, _Shininess);
+                fixed3 xys = tex2D(_XYSMap, i.uv).rgb;
+                float3 wn = ApplyXysNormal(normalize(i.worldNormal), xys);
+                float specPower = saturate(lerp(_Shininess, xys.b, 0.5));
+                return fixed4(wn * 0.5 + 0.5, specPower);
             }
             ENDCG
         }
@@ -113,6 +130,7 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             struct appdata
             {
                 float4 vertex : POSITION;
+                float3 normal : NORMAL;
                 float2 uv : TEXCOORD0;
                 uint instanceID : SV_InstanceID;
             };
@@ -121,10 +139,11 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             {
                 float4 pos : SV_POSITION;
                 float2 uv : TEXCOORD0;
-                float4 lightUV : TEXCOORD1;
-                UNITY_FOG_COORDS(2)
+                float3 worldNormal : TEXCOORD1;
+                float4 lightUV : TEXCOORD2;
+                UNITY_FOG_COORDS(3)
                 fixed3 instCol : COLOR;
-                float disableRuined : TEXCOORD3;
+                float2 ruinedHeight : TEXCOORD4;
             };
 
             float3 ApplyTreeWind(float3 localPos, float windSpeed, float3 worldOrigin)
@@ -143,9 +162,10 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
                 float3 wPos = inst.posScale.xyz + swayed * inst.posScale.w;
                 o.pos = mul(UNITY_MATRIX_VP, float4(wPos, 1.0));
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.worldNormal = normalize(v.normal);
                 o.lightUV = ComputeScreenPos(o.pos);
                 o.instCol = inst.colorWind.rgb;
-                o.disableRuined = inst.indexRuined.w;
+                o.ruinedHeight = float2(inst.indexRuined.w, max(0.0, v.vertex.y));
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
@@ -154,12 +174,21 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             {
                 fixed4 tex = tex2D(_MainTex, i.uv);
                 clip(tex.a - _Cutoff);
-                fixed3 albedo = tex.rgb * i.instCol;
+                fixed3 xys = tex2D(_XYSMap, i.uv).rgb;
+
+                // Subtle ground-contact shading when disableRuined == 0
+                float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.ruinedHeight.y)), 1.0, saturate(i.ruinedHeight.x));
+                fixed3 albedo = tex.rgb * i.instCol * rootAO;
+
                 half4 light = tex2Dproj(_LightBuffer, UNITY_PROJ_COORD(i.lightUV));
                 #if !defined(UNITY_HDR_ON)
                     light = -log2(max(light, 1e-5));
                 #endif
-                fixed3 col = albedo * (light.rgb + unity_AmbientSky.rgb * 0.35) + light.a * 0.06;
+
+                float3 wn = normalize(i.worldNormal);
+                half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
+                half specScale = lerp(0.04, 0.14, xys.b);
+                fixed3 col = albedo * (light.rgb + ambient) + light.a * specScale;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return fixed4(saturate(col), 1.0);
             }
@@ -191,6 +220,7 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             StructuredBuffer<CS1TreeInstanceData> _CS1TreeInstances;
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            sampler2D _XYSMap;
             float _Cutoff;
 
             struct appdata
@@ -209,6 +239,7 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
                 fixed3 instCol : COLOR;
                 SHADOW_COORDS(2)
                 UNITY_FOG_COORDS(3)
+                float2 ruinedHeight : TEXCOORD4;
             };
 
             float3 ApplyTreeWind(float3 localPos, float windSpeed, float3 worldOrigin)
@@ -229,6 +260,7 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldNormal = normalize(v.normal);
                 o.instCol = inst.colorWind.rgb;
+                o.ruinedHeight = float2(inst.indexRuined.w, max(0.0, v.vertex.y));
                 #if defined(SHADOWS_SCREEN)
                     #if defined(UNITY_NO_SCREENSPACE_SHADOWS)
                         o._ShadowCoord = mul(unity_WorldToShadow[0], float4(wPos, 1.0));
@@ -244,10 +276,13 @@ Shader "CS1Turbo/TreeNearInstancedIndirect"
             {
                 fixed4 tex = tex2D(_MainTex, i.uv);
                 clip(tex.a - _Cutoff);
-                fixed3 albedo = tex.rgb * i.instCol;
-                float ndl = max(0.0, dot(normalize(i.worldNormal), normalize(_WorldSpaceLightPos0.xyz)));
+                float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.ruinedHeight.y)), 1.0, saturate(i.ruinedHeight.x));
+                fixed3 albedo = tex.rgb * i.instCol * rootAO;
+                float3 wn = normalize(i.worldNormal);
+                float ndl = max(0.0, dot(wn, normalize(_WorldSpaceLightPos0.xyz)));
                 fixed shadow = SHADOW_ATTENUATION(i);
-                fixed3 col = albedo * (unity_AmbientSky.rgb * 0.45 + _LightColor0.rgb * ndl * shadow);
+                half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
+                fixed3 col = albedo * (ambient + _LightColor0.rgb * ndl * shadow);
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return fixed4(saturate(col), 1.0);
             }

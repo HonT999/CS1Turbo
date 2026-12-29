@@ -229,6 +229,64 @@ function Read-HwTailSummary([string]$path) {
     }
     return [pscustomobject]@{ VramDedMB = -1; VramSharedMB = -1; Gpu3dPct = -1; CpuPct = -1 }
 }
+function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyMode) {
+    $errs = New-Object 'System.Collections.Generic.List[string]'
+    if ($null -eq $onJson -or -not $onJson.PSObject.Properties['tree_instancer'] -or $null -eq $onJson.tree_instancer) {
+        $errs.Add('missing tree_instancer object in TI_ON JSON')
+        return @($errs)
+    }
+    $ti = $onJson.tree_instancer
+    $backend = if ($ti.PSObject.Properties['backend']) { "$($ti.backend)".Trim() } else { '' }
+    if (-not $backend -or $backend -eq 'None') { $errs.Add("backend is '$backend' (expected Indirect or DrawMeshInstanced)") }
+    if ($ti.PSObject.Properties['patched'] -and (-not [bool]$ti.patched)) { $errs.Add('patched != true') }
+    if (-not [bool]$ti.enabled) { $errs.Add('enabled != true') }
+    if ([bool]$ti.tripped) { $errs.Add('tripped == true') }
+    if ($ti.PSObject.Properties['flush_errors'] -and [long]$ti.flush_errors -gt 0) { $errs.Add("flush_errors=$($ti.flush_errors) > 0") }
+    if ([int]$ti.near_instances -le 0) { $errs.Add("near_instances=$($ti.near_instances) <= 0") }
+    if ([int]$ti.near_batches -le 0) { $errs.Add("near_batches=$($ti.near_batches) <= 0") }
+    if (-not $NearOnlyMode) {
+        if ([int]$ti.lod_instances -le 0) { $errs.Add("lod_instances=$($ti.lod_instances) <= 0") }
+        if ([int]$ti.lod_batches -le 0) { $errs.Add("lod_batches=$($ti.lod_batches) <= 0") }
+    }
+    if ($null -ne $offJson) {
+        $offReal = Get-ManagerMetric $offJson 'TreeManager' 'real_submissions'
+        $onReal = Get-ManagerMetric $onJson 'TreeManager' 'real_submissions'
+        $offDef = Get-ManagerMetric $offJson 'TreeManager' 'default'
+        $onDef = Get-ManagerMetric $onJson 'TreeManager' 'default'
+        if ($NearOnlyMode) {
+            if ($onDef -ge $offDef -and $onReal -ge $offReal) {
+                $errs.Add("TreeManager submissions did not drop in NearOnly mode (default $offDef->$onDef, real $offReal->$onReal)")
+            }
+        } else {
+            if ($onReal -ge $offReal) {
+                $errs.Add("TreeManager real_submissions did not drop vs baseline ($offReal->$onReal)")
+            }
+        }
+    }
+    return @($errs)
+}
+function Capture-DayNightScreenshots([string]$outDir, [string]$armKey) {
+    $dayPng = Join-Path $outDir "${armKey}_day.png"
+    $nightPng = Join-Path $outDir "${armKey}_night.png"
+    foreach ($shot in @(@{ Hour = '13.5'; Path = $dayPng; Label = 'DAY' }, @{ Hour = '23.0'; Path = $nightPng; Label = 'NIGHT' })) {
+        if (Test-Path -LiteralPath $shot.Path) { Remove-Item -LiteralPath $shot.Path -Force -ErrorAction SilentlyContinue }
+        $null = Send-Trigger ("SET_DAYTIME " + $shot.Hour) -WaitDone
+        $null = Send-Trigger 'SNAP_CAMERA' -WaitDone
+        Start-Sleep -Seconds 2
+        $null = Send-Trigger ("CAPTURE_PNG " + $shot.Path) -WaitDone
+        $dl = (Get-Date).AddSeconds(12)
+        while ((Get-Date) -lt $dl) {
+            if ((Test-Path -LiteralPath $shot.Path) -and (Get-Item -LiteralPath $shot.Path).Length -gt 0) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        if (-not (Test-Path -LiteralPath $shot.Path) -or (Get-Item -LiteralPath $shot.Path).Length -le 0) {
+            Write-Warning "Screenshot $($shot.Label) was not written within timeout: $($shot.Path)"
+        } else {
+            Write-Host "Captured $($shot.Label) screenshot: $($shot.Path)" -ForegroundColor Green
+        }
+    }
+    $null = Send-Trigger 'RESTORE_DAYTIME' -WaitDone
+}
 function Format-AbSummary($fm, $diagJson) {
     $osSum = if ($diagJson.PSObject.Properties['os_threads_summary']) { $diagJson.os_threads_summary } else { $null }
     $ti = if ($diagJson.PSObject.Properties['tree_instancer']) { $diagJson.tree_instancer } else { $null }
@@ -257,12 +315,15 @@ function Format-AbSummary($fm, $diagJson) {
         RealSubmissions        = [int]$diagJson.draw_call_data_snapshot.total_real_submissions
         BatchedSavedInstances  = [int]$diagJson.draw_call_data_snapshot.total_batched_saved_instances
         TiEnabled              = if ($ti) { [bool]$ti.enabled } else { $false }
+        TiPatched              = if ($ti -and $ti.PSObject.Properties['patched']) { [bool]$ti.patched } else { $false }
+        TiBundleOk             = if ($ti -and $ti.PSObject.Properties['bundle_ok']) { [bool]$ti.bundle_ok } else { $false }
         TiBackend              = if ($ti) { "$($ti.backend)" } else { 'N/A' }
         TiNearBatches          = if ($ti) { [int]$ti.near_batches } else { 0 }
         TiLodBatches           = if ($ti) { [int]$ti.lod_batches } else { 0 }
         TiNearInstances        = if ($ti) { [int]$ti.near_instances } else { 0 }
         TiLodInstances         = if ($ti) { [int]$ti.lod_instances } else { 0 }
         TiVanillaFallbacks     = if ($ti) { [long]$ti.vanilla_fallbacks } else { 0 }
+        TiFlushErrors          = if ($ti -and $ti.PSObject.Properties['flush_errors']) { [long]$ti.flush_errors } else { 0 }
         TiTripped              = if ($ti) { [bool]$ti.tripped } else { $false }
         OsThreadMethod         = if ($osSum) { "$($osSum.method)" } else { 'N/A' }
         OsNonMainCpuMs         = if ($osSum) { [math]::Round((Parse-Num $osSum.non_main_cpu_ms_frame), 2) } else { 0.0 }
@@ -412,6 +473,12 @@ if ($SelfTest) {
     $sLeg = Format-AbSummary $fmOff $djLegacy
     if ($sLeg.OsThreadMethod -ne 'N/A' -or $sLeg.TiBackend -ne 'N/A') { throw 'Legacy JSON fallback self-test failed' }
     if ((Format-Trigger '  SAVE_CAMERA  ') -ne 'SAVE_CAMERA') { throw 'Trigger format self-test failed' }
+    # 5. Hard fail-fast negative test (TI_ON with backend=None must be rejected)
+    $djBadOn = [pscustomobject]@{
+        draw_call_data_snapshot = [pscustomobject]@{ managers = @([pscustomobject]@{ name = 'TreeManager'; default = 98; lod = 172; real_submissions = 270 }) }
+        tree_instancer = [pscustomobject]@{ enabled = $true; patched = $false; backend = 'None'; near_batches = 0; lod_batches = 0; near_instances = 0; lod_instances = 0; flush_errors = 0; tripped = $false }
+    }
+    if ((Get-TreeInstancerValidationErrors $djBadOn $djOff).Count -eq 0) { throw 'Fail-fast self-test failed: backend=None must be rejected' }
     Write-Host 'BenchTreeInstancer130 synthetic self-test: PASS'
     return
 }
@@ -420,6 +487,7 @@ if ($ReprocessDir) {
     $rpDir = (Resolve-Path -LiteralPath $ReprocessDir).Path
     $rpResults = New-Object 'System.Collections.Generic.List[object]'
     $rpLookup = @{}
+    $rpJson = @{}
     foreach ($phaseSpec in @(
         @{ Name = 'TI_OFF_Active1x'; Sec = $ActiveSec; Required = $true },
         @{ Name = 'TI_ON_Active1x';  Sec = $ActiveSec; Required = $true },
@@ -439,17 +507,24 @@ if ($ReprocessDir) {
         $summary = Format-AbSummary $fm $dj
         $rpResults.Add($summary)
         $rpLookup[$pName] = $summary
+        $rpJson[$pName] = $dj
     }
+    $vErrs = @(Get-TreeInstancerValidationErrors $rpJson['TI_ON_Active1x'] $rpJson['TI_OFF_Active1x'] -NearOnlyMode:$NearOnly)
+    $status = if ($vErrs.Count -gt 0) { 'INVALID' } else { 'VALID' }
     $cmpActive = @(Compare-Arms $rpLookup['TI_OFF_Active1x'] $rpLookup['TI_ON_Active1x'])
-    Write-Host "=== REPROCESSED (READ-ONLY): $rpDir ===" -ForegroundColor Cyan
+    Write-Host "=== REPROCESSED (READ-ONLY) [$status]: $rpDir ===" -ForegroundColor $(if ($status -eq 'VALID') { 'Cyan' } else { 'Red' })
     $rpResults | Format-Table Arm, FPS, FrameTimeMs, GpuActiveMs, MainCpuExecMs, TreeMgrEndMs, TreeRealSubmissions, TiBackend, TiNearBatches, TiLodBatches, OsThreadMethod, OsNonMainCpuMs -AutoSize | Out-Host
-    Write-Host "`n=== COMPARISON: ACTIVE 1X ===" -ForegroundColor Cyan
+    Write-Host "`n=== COMPARISON: ACTIVE 1X ($status) ===" -ForegroundColor Cyan
     $cmpActive | Format-Table -AutoSize | Out-Host
     if ($OutDir) {
         New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
         $rpResults | Export-Csv (Join-Path $OutDir 'results_reprocessed.csv') -NoTypeInformation
         $cmpActive | Export-Csv (Join-Path $OutDir 'comparison_Active1x_reprocessed.csv') -NoTypeInformation
         Write-Host "Exported reprocessed CSVs to $OutDir" -ForegroundColor Green
+    }
+    if ($vErrs.Count -gt 0) {
+        Write-Host ("INVALID: " + ($vErrs -join '; ')) -ForegroundColor Red
+        exit 2
     }
     return
 }
@@ -533,6 +608,7 @@ try {
 
     $armResults = New-Object 'System.Collections.Generic.List[object]'
     $armLookup = @{}
+    $armJson = @{}
     $includeLod = (-not $NearOnly)
     $onMode = if ($NearOnly) { 1 } else { 2 }
     foreach ($arm in @(
@@ -585,18 +661,7 @@ try {
         }
 
         if ($CaptureScreenshots) {
-            Write-Host "Capturing DAY screenshot for $($arm.Key)..." -ForegroundColor Cyan
-            Capture-WindowScreenshot (Join-Path $dir "$($arm.Key)_day.png")
-            Write-Host "Switch in-game time to NIGHT (keep camera locked), then press F8 to capture NIGHT screenshot..." -ForegroundColor Yellow
-            [console]::Beep(800, 120)
-            Wait-F8 $proc
-            $null = Send-Trigger 'SNAP_CAMERA' -WaitDone
-            Start-Sleep -Seconds 2
-            Capture-WindowScreenshot (Join-Path $dir "$($arm.Key)_night.png")
-            Write-Host "Return time to DAY for benchmark capture, then press F8..." -ForegroundColor Yellow
-            [console]::Beep(800, 120)
-            Wait-F8 $proc
-            $null = Send-Trigger 'SNAP_CAMERA' -WaitDone
+            Capture-DayNightScreenshots $dir $arm.Key
         }
 
         $phases = @(@{ Name = "$($arm.Key)_Active1x"; Pause = 0; Warmup = $WarmupSec; Sec = $ActiveSec })
@@ -640,6 +705,7 @@ try {
             $summary | Add-Member -NotePropertyName HwGpu3dPct -NotePropertyValue $hw.Gpu3dPct -Force
             $armResults.Add($summary)
             $armLookup[$pName] = $summary
+            $armJson[$pName] = $dj
             Write-Host "--- $pName Complete ($doneResp) ---" -ForegroundColor Green
             $summary | Format-Table Arm, FPS, FrameTimeMs, GpuActiveMs, TreeMgrEndMs, TreeRealSubmissions, TiBackend, TiNearBatches, TiLodBatches, OsThreadMethod, OsNonMainCpuMs, HwVramDedMB -AutoSize | Out-Host
             if ($dj.PSObject.Properties['os_threads_top'] -and $dj.os_threads_top) {
@@ -654,10 +720,15 @@ try {
         $proc = $null
     }
 
+    $vErrs = @(Get-TreeInstancerValidationErrors $armJson['TI_ON_Active1x'] $armJson['TI_OFF_Active1x'] -NearOnlyMode:$NearOnly)
+    $valStatus = if ($vErrs.Count -gt 0) { 'INVALID' } else { 'VALID' }
+    foreach ($row in $armResults) {
+        $row | Add-Member -NotePropertyName ValidationStatus -NotePropertyValue $valStatus -Force
+    }
     $armResults | Export-Csv (Join-Path $dir 'results.csv') -NoTypeInformation
     $cmpActive = @(Compare-Arms $armLookup['TI_OFF_Active1x'] $armLookup['TI_ON_Active1x'])
     $cmpActive | Export-Csv (Join-Path $dir 'comparison_Active1x.csv') -NoTypeInformation
-    Write-Host "`n=== TREE INSTANCER A/B ($modeNote) — ACTIVE 1X (DENSE CENTER) ===" -ForegroundColor Cyan
+    Write-Host "`n=== TREE INSTANCER A/B ($modeNote) [$valStatus] — ACTIVE 1X (DENSE CENTER) ===" -ForegroundColor $(if ($valStatus -eq 'VALID') { 'Cyan' } else { 'Red' })
     $cmpActive | Format-Table -AutoSize | Out-Host
     if ($IncludePaused -and $armLookup.ContainsKey('TI_OFF_Paused') -and $armLookup.ContainsKey('TI_ON_Paused')) {
         $cmpPaused = @(Compare-Arms $armLookup['TI_OFF_Paused'] $armLookup['TI_ON_Paused'])
@@ -665,6 +736,12 @@ try {
         Write-Host "`n=== TREE INSTANCER A/B ($modeNote) — PAUSED (DENSE CENTER) ===" -ForegroundColor Cyan
         $cmpPaused | Format-Table -AutoSize | Out-Host
     }
+    if ($vErrs.Count -gt 0) {
+        $msg = "INVALID: " + ($vErrs -join '; ')
+        $msg | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
+        throw "TreeInstancer benchmark FAIL-FAST failed! $msg"
+    }
+    'VALID' | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
 }
 finally {
     if ($telProc -and !$telProc.HasExited) {

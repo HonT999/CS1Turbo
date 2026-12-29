@@ -33,6 +33,9 @@ namespace CS1Turbo.Optimizations
         private const string ShaderNameNearIndirect = "CS1Turbo/TreeNearInstancedIndirect";
         private const string ShaderNameNearDmi = "CS1Turbo/TreeNearInstancedDMI";
         private const string ShaderNameLodIndirect = "CS1Turbo/TreeLodInstancedIndirect";
+        private const string AssetPathNearIndirect = "assets/shaders/cs1turbo_treenearindirect.shader";
+        private const string AssetPathNearDmi = "assets/shaders/cs1turbo_treeneardmi.shader";
+        private const string AssetPathLodIndirect = "assets/shaders/cs1turbo_treelodindirect.shader";
 
         public enum BackendKind
         {
@@ -64,6 +67,8 @@ namespace CS1Turbo.Optimizations
             public uint[] LodArgs;
             public TreeInstanceData[] NearStaging;
             public TreeInstanceData[] LodStaging;
+            public float[] NearRawBrightness;
+            public float[] LodRawBrightness;
             public int NearCount;
             public int NearCapacity;
             public int LodCount;
@@ -96,6 +101,10 @@ namespace CS1Turbo.Optimizations
         private static Shader _shaderLodIndirect;
         private static bool _bundleAttempted = false;
         private static bool _bundleOk = false;
+        private static int _bundleBytes = 0;
+        private static int _bundleAssetsCount = 0;
+        private static string _loadSource = "none";
+        private static string _loadError = "";
 
         // Cached shader property IDs
         private static int _idInstances;
@@ -124,6 +133,7 @@ namespace CS1Turbo.Optimizations
         private static int _mainThreadId = -1;
         private static int _nearTotalThisFrame = 0;
         private static int _lodTotalThisFrame = 0;
+        private static RenderManager.CameraInfo _lastCameraInfo;
 
         // Stats (read by diagnostics / tests)
         private static int _nearBatchesLastFrame = 0;
@@ -135,11 +145,18 @@ namespace CS1Turbo.Optimizations
         private static long _nearInstancesTotal = 0;
         private static long _lodInstancesTotal = 0;
         private static long _vanillaFallbacksTotal = 0;
+        private static long _flushErrors = 0;
 
         public static bool IsPatched { get { return _isPatched; } }
         public static bool IsRuntimeEnabled { get { return _runtimeEnabled; } }
         public static bool IsLodEnabled { get { return _lodEnabled; } }
         public static bool IsTripped { get { return _tripped; } }
+        public static bool BundleOk { get { return _bundleOk; } }
+        public static int BundleBytes { get { return _bundleBytes; } }
+        public static int BundleAssetsCount { get { return _bundleAssetsCount; } }
+        public static string LoadSource { get { return _loadSource; } }
+        public static string LoadError { get { return _loadError; } }
+        public static long FlushErrors { get { return _flushErrors; } }
         public static BackendKind ActiveBackend { get { return _backend; } }
         public static string ActiveBackendName { get { return _backend.ToString(); } }
         public static int NearCapacity { get { return MaxNearInstances; } }
@@ -174,7 +191,8 @@ namespace CS1Turbo.Optimizations
 
         public static void UpdateConfig(TurboConfig cfg)
         {
-            bool enable = cfg != null && cfg.Enabled && cfg.EnableTreeInstancer && !_tripped && !CS1TurboRuntime.SafeModeActive;
+            bool enable = cfg != null && cfg.Enabled && cfg.EnableTreeInstancer &&
+                _isPatched && _backend != BackendKind.None && !_tripped && !CS1TurboRuntime.SafeModeActive;
             _lodEnabled = cfg != null && cfg.EnableTreeInstancerLod;
             if (!enable && _runtimeEnabled)
             {
@@ -193,14 +211,18 @@ namespace CS1Turbo.Optimizations
             _tripped = false;
             _inTreeEndRendering = false;
             _useTestOverride = false;
-            _isPatched = SafetyGuard.RunSafe("TreeInstancer.Install", delegate
+            _lastCameraInfo = null;
+            bool patchesInstalled = false;
+            bool runOk = SafetyGuard.RunSafe("TreeInstancer.Install", delegate
             {
                 EnsureShaderIds();
                 if (_dmiBlock == null) _dmiBlock = new MaterialPropertyBlock();
                 LoadBundleAndSelectBackend();
                 if (_backend == BackendKind.None)
                 {
-                    SafetyGuard.Log("TreeInstancer: No supported instanced shader backend; staying vanilla.");
+                    SafetyGuard.Log("TreeInstancer: No supported instanced shader backend (source=" + _loadSource +
+                        ", bytes=" + _bundleBytes + ", assets=" + _bundleAssetsCount +
+                        ", error=" + _loadError + "); staying vanilla.");
                     return;
                 }
 
@@ -236,13 +258,16 @@ namespace CS1Turbo.Optimizations
                 instPre.priority = Priority.Low;
                 harmony.Patch(renderInst, instPre, null, null, null);
 
+                patchesInstalled = true;
                 SafetyGuard.Log("TreeInstancer installed (backend=" + _backend + ", lod=" + cfg.EnableTreeInstancerLod +
                     ", indirect=" + (_shaderNearIndirect != null && _shaderNearIndirect.isSupported) +
                     ", dmi=" + (_shaderNearDmi != null && _shaderNearDmi.isSupported) +
                     ", lodIndirect=" + (_shaderLodIndirect != null && _shaderLodIndirect.isSupported) + ").");
             });
 
-            if (_isPatched && _backend != BackendKind.None) UpdateConfig(cfg);
+            // Only mark patched when Harmony patches actually installed AND a backend is active.
+            _isPatched = runOk && patchesInstalled && _backend != BackendKind.None;
+            if (_isPatched) UpdateConfig(cfg);
             else _runtimeEnabled = false;
         }
 
@@ -253,13 +278,44 @@ namespace CS1Turbo.Optimizations
             _tripped = false;
             _inTreeEndRendering = false;
             _useTestOverride = false;
+            _lastCameraInfo = null;
             ReleaseAllBuffers();
             _shaderNearIndirect = null;
             _shaderNearDmi = null;
             _shaderLodIndirect = null;
             _bundleAttempted = false;
             _bundleOk = false;
+            _bundleBytes = 0;
+            _bundleAssetsCount = 0;
+            _loadSource = "none";
+            _loadError = "";
+            _flushErrors = 0;
             _backend = BackendKind.None;
+        }
+
+        private static Shader FindShader(Shader[] allShaders, string[] assetPaths, AssetBundle bundle, string shaderName, string fallbackAssetPath)
+        {
+            if (allShaders != null)
+            {
+                for (int i = 0; i < allShaders.Length; i++)
+                {
+                    Shader s = allShaders[i];
+                    if (s != null && string.Equals(s.name, shaderName, StringComparison.Ordinal))
+                        return s;
+                }
+            }
+            if (bundle != null && assetPaths != null)
+            {
+                for (int i = 0; i < assetPaths.Length; i++)
+                {
+                    if (string.Equals(assetPaths[i], fallbackAssetPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Shader s = bundle.LoadAsset<Shader>(assetPaths[i]);
+                        if (s != null) return s;
+                    }
+                }
+            }
+            return null;
         }
 
         private static void LoadBundleAndSelectBackend()
@@ -267,6 +323,10 @@ namespace CS1Turbo.Optimizations
             if (!_bundleAttempted)
             {
                 _bundleAttempted = true;
+                _loadSource = "missing";
+                _loadError = "";
+                _bundleBytes = 0;
+                _bundleAssetsCount = 0;
                 AssetBundle bundle = null;
                 try
                 {
@@ -283,6 +343,8 @@ namespace CS1Turbo.Optimizations
                                 if (read <= 0) break;
                                 offset += read;
                             }
+                            _bundleBytes = offset;
+                            _loadSource = "embedded";
                             bundle = AssetBundle.LoadFromMemory(bytes);
                         }
                     }
@@ -293,19 +355,50 @@ namespace CS1Turbo.Optimizations
                         {
                             string sidecar = Path.Combine(dllDir, SidecarBundleFile);
                             if (File.Exists(sidecar))
+                            {
+                                FileInfo fi = new FileInfo(sidecar);
+                                _bundleBytes = (int)fi.Length;
+                                _loadSource = "sidecar";
                                 bundle = AssetBundle.LoadFromFile(sidecar);
+                            }
                         }
                     }
-                    if (bundle != null)
+                    if (bundle == null)
                     {
-                        _shaderNearIndirect = bundle.LoadAsset<Shader>(ShaderNameNearIndirect);
-                        _shaderNearDmi = bundle.LoadAsset<Shader>(ShaderNameNearDmi);
-                        _shaderLodIndirect = bundle.LoadAsset<Shader>(ShaderNameLodIndirect);
+                        _loadError = "AssetBundle.Load returned null (source=" + _loadSource + ", bytes=" + _bundleBytes + ")";
+                    }
+                    else
+                    {
+                        string[] assetNames = bundle.GetAllAssetNames();
+                        _bundleAssetsCount = assetNames != null ? assetNames.Length : 0;
+                        // Unity 5.6 LoadAsset<Shader>("Name") looks up asset paths, NOT shader declaration names.
+                        Shader[] allShaders = bundle.LoadAllAssets<Shader>();
+                        _shaderNearIndirect = FindShader(allShaders, assetNames, bundle, ShaderNameNearIndirect, AssetPathNearIndirect);
+                        _shaderNearDmi = FindShader(allShaders, assetNames, bundle, ShaderNameNearDmi, AssetPathNearDmi);
+                        _shaderLodIndirect = FindShader(allShaders, assetNames, bundle, ShaderNameLodIndirect, AssetPathLodIndirect);
                         _bundleOk = (_shaderNearIndirect != null || _shaderNearDmi != null);
+
+                        string assetList = (assetNames != null && assetNames.Length > 0) ? string.Join(", ", assetNames) : "<none>";
+                        string foundShaders = "";
+                        if (allShaders != null)
+                        {
+                            for (int i = 0; i < allShaders.Length; i++)
+                            {
+                                if (allShaders[i] == null) continue;
+                                if (foundShaders.Length > 0) foundShaders += ", ";
+                                foundShaders += allShaders[i].name + "(supported=" + allShaders[i].isSupported + ")";
+                            }
+                        }
+                        if (foundShaders.Length == 0) foundShaders = "<none>";
+                        SafetyGuard.Log("TreeInstancer bundle loaded: source=" + _loadSource + ", bytes=" + _bundleBytes +
+                            ", assets=" + _bundleAssetsCount + " [" + assetList + "], shaders=[" + foundShaders + "]");
+                        if (!_bundleOk)
+                            _loadError = "No matching shaders found in bundle (assets=" + _bundleAssetsCount + ")";
                     }
                 }
                 catch (Exception ex)
                 {
+                    _loadError = ex.GetType().Name + ": " + ex.Message;
                     SafetyGuard.LogError("TreeInstancer.LoadBundle", ex);
                 }
                 finally
@@ -317,16 +410,17 @@ namespace CS1Turbo.Optimizations
                 }
             }
 
-            if (!_bundleOk || !SystemInfo.supportsInstancing)
+            bool suppInst = SystemInfo.supportsInstancing;
+            bool suppComp = SystemInfo.supportsComputeShaders;
+            int sl = SystemInfo.graphicsShaderLevel;
+
+            if (!_bundleOk || !suppInst)
             {
                 _backend = BackendKind.None;
-                return;
+                if (_loadError.Length == 0 && !suppInst)
+                    _loadError = "SystemInfo.supportsInstancing == false";
             }
-
-            bool indirectSupported = SystemInfo.supportsComputeShaders &&
-                SystemInfo.graphicsShaderLevel >= 45 &&
-                _shaderNearIndirect != null && _shaderNearIndirect.isSupported;
-            if (indirectSupported)
+            else if (suppComp && sl >= 45 && _shaderNearIndirect != null && _shaderNearIndirect.isSupported)
             {
                 _backend = BackendKind.Indirect;
             }
@@ -337,7 +431,19 @@ namespace CS1Turbo.Optimizations
             else
             {
                 _backend = BackendKind.None;
+                if (_loadError.Length == 0)
+                    _loadError = "Shaders loaded but unsupported on GPU/API";
             }
+
+            SafetyGuard.Log("TreeInstancer backend selection: backend=" + _backend +
+                ", bundleOk=" + _bundleOk +
+                ", supportsInstancing=" + suppInst +
+                ", supportsComputeShaders=" + suppComp +
+                ", shaderLevel=" + sl +
+                ", nearIndirect=" + (_shaderNearIndirect != null ? _shaderNearIndirect.isSupported.ToString() : "null") +
+                ", nearDmi=" + (_shaderNearDmi != null ? _shaderNearDmi.isSupported.ToString() : "null") +
+                ", lodIndirect=" + (_shaderLodIndirect != null ? _shaderLodIndirect.isSupported.ToString() : "null") +
+                (_loadError.Length > 0 ? (", error=" + _loadError) : ""));
         }
 
         // =====================================================================
@@ -420,12 +526,13 @@ namespace CS1Turbo.Optimizations
         // =====================================================================
         // Hot Rendering Hooks (ZERO newobj / newarr / box)
         // =====================================================================
-        public static void EndRenderingPrefix()
+        public static void EndRenderingPrefix(RenderManager.CameraInfo __0)
         {
             if (!_runtimeEnabled || _tripped) return;
             if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
 
             _inTreeEndRendering = true;
+            _lastCameraInfo = __0;
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _vanillaFallbacksCurFrame = 0;
@@ -442,6 +549,8 @@ namespace CS1Turbo.Optimizations
         {
             if (!_inTreeEndRendering) return;
             _inTreeEndRendering = false;
+            RenderManager.CameraInfo cam = _lastCameraInfo;
+            _lastCameraInfo = null;
             if (!_runtimeEnabled || _tripped) return;
             if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
 
@@ -461,7 +570,25 @@ namespace CS1Turbo.Optimizations
             }
             catch (Exception ex)
             {
+                _flushErrors++;
+                ReplayUnflushedToVanilla(cam);
                 RecordFlushError(ex);
+            }
+
+            if (TreeManager.exists && (nearBatches > 0 || lodBatches > 0))
+            {
+                if (nearBatches > 0)
+                {
+                    TreeManager.instance.m_drawCallData.m_defaultCalls += nearBatches;
+                    if (nearInsts > nearBatches)
+                        TreeManager.instance.m_drawCallData.m_batchedCalls += (nearInsts - nearBatches);
+                }
+                if (lodBatches > 0)
+                {
+                    TreeManager.instance.m_drawCallData.m_lodCalls += lodBatches;
+                    if (lodInsts > lodBatches)
+                        TreeManager.instance.m_drawCallData.m_batchedCalls += (lodInsts - lodBatches);
+                }
             }
 
             _nearBatchesLastFrame = nearBatches;
@@ -472,6 +599,75 @@ namespace CS1Turbo.Optimizations
             _nearInstancesTotal += nearInsts;
             _lodInstancesTotal += lodInsts;
             _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
+        }
+
+        private static void ReplayUnflushedToVanilla(RenderManager.CameraInfo cam)
+        {
+            if (cam == null) return;
+            int cnt = _prefabCount;
+            for (int i = 0; i < cnt; i++)
+            {
+                TreeInfo info = _prefabs[i].Info;
+                if (info == null || _prefabs[i].TestOnly)
+                {
+                    _prefabs[i].NearCount = 0;
+                    _prefabs[i].LodCount = 0;
+                    continue;
+                }
+                int nc = _prefabs[i].NearCount;
+                TreeInstanceData[] ns = _prefabs[i].NearStaging;
+                float[] nb = _prefabs[i].NearRawBrightness;
+                if (nc > 0 && ns != null && nb != null)
+                {
+                    for (int k = 0; k < nc; k++)
+                    {
+                        Vector3 pos;
+                        pos.x = ns[k].PosScale.x;
+                        pos.y = ns[k].PosScale.y;
+                        pos.z = ns[k].PosScale.z;
+                        Vector4 objIdx;
+                        objIdx.x = ns[k].IndexRuined.x;
+                        objIdx.y = ns[k].IndexRuined.y;
+                        objIdx.z = ns[k].IndexRuined.z;
+                        objIdx.w = 0f;
+                        try
+                        {
+                            TreeInstance.RenderInstance(cam, info, pos, ns[k].PosScale.w, nb[k], objIdx, ns[k].IndexRuined.w > 0.5f);
+                        }
+                        catch { }
+                        _vanillaFallbacksCurFrame++;
+                    }
+                }
+                _prefabs[i].NearCount = 0;
+
+                int lc = _prefabs[i].LodCount;
+                TreeInstanceData[] ls = _prefabs[i].LodStaging;
+                float[] lb = _prefabs[i].LodRawBrightness;
+                float offY = _prefabs[i].LodCenterOffsetY;
+                if (lc > 0 && ls != null && lb != null)
+                {
+                    for (int k = 0; k < lc; k++)
+                    {
+                        float s = ls[k].PosScale.w;
+                        Vector3 pos;
+                        pos.x = ls[k].PosScale.x;
+                        pos.y = ls[k].PosScale.y - offY * (s - 1f);
+                        pos.z = ls[k].PosScale.z;
+                        Vector4 objIdx;
+                        objIdx.x = ls[k].IndexRuined.x;
+                        objIdx.y = ls[k].IndexRuined.y;
+                        objIdx.z = ls[k].IndexRuined.z;
+                        objIdx.w = 0f;
+                        try
+                        {
+                            TreeInstance.RenderInstance(cam, info, pos, s, lb[k], objIdx, ls[k].IndexRuined.w > 0.5f);
+                        }
+                        catch { }
+                        _vanillaFallbacksCurFrame++;
+                    }
+                }
+                _prefabs[i].LodCount = 0;
+            }
         }
 
         public static bool RenderInstancePrefix(
@@ -575,6 +771,8 @@ namespace CS1Turbo.Optimizations
                 arr[c].IndexRuined.y = objectIndex.y;
                 arr[c].IndexRuined.z = objectIndex.z;
                 arr[c].IndexRuined.w = disableRuined ? 1f : 0f;
+                if (_prefabs[slotIdx].NearRawBrightness != null)
+                    _prefabs[slotIdx].NearRawBrightness[c] = brightness;
 
                 _prefabs[slotIdx].NearCount = c + 1;
                 _nearTotalThisFrame++;
@@ -603,6 +801,8 @@ namespace CS1Turbo.Optimizations
                 arr[c].IndexRuined.y = objectIndex.y;
                 arr[c].IndexRuined.z = objectIndex.z;
                 arr[c].IndexRuined.w = disableRuined ? 1f : 0f;
+                if (_prefabs[slotIdx].LodRawBrightness != null)
+                    _prefabs[slotIdx].LodRawBrightness[c] = brightness;
 
                 _prefabs[slotIdx].LodCount = c + 1;
                 _lodTotalThisFrame++;
@@ -712,8 +912,15 @@ namespace CS1Turbo.Optimizations
         private static void SyncLodMaterialProperties(Material dst, Material src)
         {
             if (src == null) return;
-            if (src.HasProperty(_idXycaMap)) dst.SetTexture(_idXycaMap, src.GetTexture(_idXycaMap));
-            if (src.HasProperty(_idShadowAMap)) dst.SetTexture(_idShadowAMap, src.GetTexture(_idShadowAMap));
+            Texture xyca = src.HasProperty(_idXycaMap) ? src.GetTexture(_idXycaMap) : null;
+            Texture shMap = src.HasProperty(_idShadowAMap) ? src.GetTexture(_idShadowAMap) : null;
+            if (TreeManager.exists)
+            {
+                if (xyca == null) xyca = TreeManager.instance.m_renderXycaTexture;
+                if (shMap == null) shMap = TreeManager.instance.m_renderShadowTexture;
+            }
+            if (xyca != null) dst.SetTexture(_idXycaMap, xyca);
+            if (shMap != null) dst.SetTexture(_idShadowAMap, shMap);
             if (src.HasProperty(_idShadowMatrix)) dst.SetMatrix(_idShadowMatrix, src.GetMatrix(_idShadowMatrix));
             if (src.HasProperty(_idTileRect)) dst.SetVector(_idTileRect, src.GetVector(_idTileRect));
             if (src.HasProperty(_idMainTex)) dst.SetTexture(_idMainTex, src.GetTexture(_idMainTex));
@@ -761,6 +968,7 @@ namespace CS1Turbo.Optimizations
                 slot.NearMat = nearMat;
                 slot.NearCapacity = MaxNearPerPrefab;
                 slot.NearStaging = new TreeInstanceData[MaxNearPerPrefab];
+                slot.NearRawBrightness = new float[MaxNearPerPrefab];
                 if (_backend == BackendKind.Indirect)
                 {
                     slot.NearBuffer = new ComputeBuffer(MaxNearPerPrefab, InstanceDataStride);
@@ -793,6 +1001,7 @@ namespace CS1Turbo.Optimizations
                 slot.LodMat = lodMat;
                 slot.LodCapacity = MaxLodPerPrefab;
                 slot.LodStaging = new TreeInstanceData[MaxLodPerPrefab];
+                slot.LodRawBrightness = new float[MaxLodPerPrefab];
                 slot.LodBuffer = new ComputeBuffer(MaxLodPerPrefab, InstanceDataStride);
                 slot.LodArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                 slot.LodArgs = new uint[]
@@ -866,6 +1075,44 @@ namespace CS1Turbo.Optimizations
             tripped = _tripped;
         }
 
+        internal static void GetExtendedStatsSnapshot(
+            out bool enabled,
+            out bool patched,
+            out bool lodEnabled,
+            out string backend,
+            out bool bundleOk,
+            out int bundleAssetsCount,
+            out string loadError,
+            out int nearBatches,
+            out int lodBatches,
+            out int nearInsts,
+            out int lodInsts,
+            out long fallbacks,
+            out long flushErrors,
+            out bool tripped)
+        {
+            enabled = _runtimeEnabled;
+            patched = _isPatched;
+            lodEnabled = _lodEnabled;
+            backend = _backend.ToString();
+            bundleOk = _bundleOk;
+            bundleAssetsCount = _bundleAssetsCount;
+            loadError = _loadError ?? "";
+            nearBatches = _nearBatchesLastFrame;
+            lodBatches = _lodBatchesLastFrame;
+            nearInsts = _nearInstancesLastFrame;
+            lodInsts = _lodInstancesLastFrame;
+            fallbacks = _vanillaFallbacksLastFrame;
+            flushErrors = _flushErrors;
+            tripped = _tripped;
+        }
+
+        internal static void SetPatchedStateForTest(bool patched, int backendKind)
+        {
+            _isPatched = patched;
+            _backend = (BackendKind)backendKind;
+        }
+
         // =====================================================================
         // Offline Unit-Test Helpers (used by tests/V13Step22Checks.ps1)
         // =====================================================================
@@ -873,12 +1120,20 @@ namespace CS1Turbo.Optimizations
         {
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             _tripped = false;
+            _isPatched = false;
             _runtimeEnabled = false;
             _lodEnabled = true;
             _inTreeEndRendering = false;
             _useTestOverride = false;
             _testInfoMode = 0;
+            _lastCameraInfo = null;
             _backend = BackendKind.None;
+            _bundleOk = false;
+            _bundleBytes = 0;
+            _bundleAssetsCount = 0;
+            _loadSource = "none";
+            _loadError = "";
+            _flushErrors = 0;
             _nearInstancesTotal = 0;
             _lodInstancesTotal = 0;
             _vanillaFallbacksTotal = 0;

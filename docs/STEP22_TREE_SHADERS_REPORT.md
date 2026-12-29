@@ -1,4 +1,4 @@
-# Step 2.2 Tree Shaders & Unity 5.6.7f1 Bundle Report
+# Step 2.2 Tree Shaders & Unity 5.6.7f1 Bundle Report (Wave 4 Upgraded)
 
 ## 1. Clean-Room Tree AssetBundle Summary
 
@@ -6,15 +6,36 @@
 | --- | --- |
 | Bundle Path (repo) | `assets/bundles/cs1turbo-trees-win.bundle` |
 | Bundle Path (lab build) | `unity-lab/Builds/Bundles/cs1turbo-trees-win.bundle` |
-| Byte Size | **`14,690` bytes** |
+| Byte Size | **`18,854` bytes** (upgraded from Wave 3 `14,690` bytes) |
+| SHA256 | `BEC4897F18A2BCC2102902F661C2B0A5E5E3037B1798DA5F1AE52CD76D527F90` |
 | Unity Version | `5.6.7f1 (e80cc3114ac1)`, Target `StandaloneWindows64` (DX11) |
-| Build Diagnostics | `0` C# errors, `0` shader errors, `0` warnings (`CS1TurboLabBuilder.BuildTreeBundle`) |
-| Runtime RX 6500 XT Check | `tree_bundle_check: "loaded(3/3_supported)"`, `tree_bundle_ok: true` |
+| Build Diagnostics | `0` C# errors, `0` shader errors, `0` shader warnings, `0` C# warnings |
+| Runtime RX 6500 XT Check | `tree_bundle_check: "loadAll(3/3_supported)"`, `tree_bundle_ok: true` |
 | Variant Keep Material | `Assets/Generated/CS1Turbo_TreeDmiKeepVariant.mat` (`enableInstancing = true` for `CS1Turbo/TreeNearInstancedDMI`) |
 
 *No vanilla or third-party shader source was copied. All three shaders are clean-room Unity `5.6.7f1` implementations.*
 
-## 2. Exact Shader Names & Property Bindings
+## 2. Exact `GetAllAssetNames()` & `LoadAllAssets<Shader>()` Verification
+
+Verified live in Unity `5.6.7f1` player (`InstancingLab.exe`) on `AMD Radeon RX 6500 XT` (`Direct3D11`, SM `50`):
+
+```text
+CS1TurboLab tree bundle assets (4):
+  assets/generated/cs1turbo_treedmikeepvariant.mat
+  assets/shaders/cs1turbo_treelodindirect.shader
+  assets/shaders/cs1turbo_treeneardmi.shader
+  assets/shaders/cs1turbo_treenearindirect.shader
+
+CS1TurboLab LoadAllAssets<Shader>: CS1Turbo/TreeNearInstancedIndirect found=True isSupported=True
+CS1TurboLab LoadAllAssets<Shader>: CS1Turbo/TreeNearInstancedDMI found=True isSupported=True
+CS1TurboLab LoadAllAssets<Shader>: CS1Turbo/TreeLodInstancedIndirect found=True isSupported=True
+CS1TurboLab tree bundle check: loadAll(3/3_supported)
+```
+
+> [!IMPORTANT]
+> **Root Cause Confirmed (`0502ec105cbb`):** Calling `bundle.LoadAsset<Shader>("CS1Turbo/TreeNearInstancedIndirect")` passes a shader *declaration* name instead of an asset path (`assets/shaders/cs1turbo_treenearindirect.shader`), so Unity `5.6.7f1` returns `null`. `TreeInstancer` MUST use `bundle.LoadAllAssets<Shader>()` and match `sh.name` (with fallback matching `bundle.GetAllAssetNames()`).
+
+## 3. Exact Shader Names, Struct Layout & Wave 4 Upgrades
 
 ### Shared 48-Byte Per-Instance `StructuredBuffer` (`_CS1TreeInstances`)
 
@@ -31,23 +52,30 @@ struct CS1TreeInstanceData
 
 Stride: **`48` bytes** (`3 × 16` B).
 
-### Shader Matrix
+### Shader Matrix (Wave 4 Upgrades)
 
-| Shader Name | Source File | Target / Backend | Passes | Properties |
+| Shader Name | Asset Path in Bundle | Target / Backend | Passes | Wave 4 Sampling & Lighting |
 | --- | --- | --- | --- | --- |
-| `CS1Turbo/TreeNearInstancedIndirect` | `unity-lab/Assets/Shaders/CS1Turbo_TreeNearIndirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ForwardBase`, `ShadowCaster` | `_MainTex`, `_XYSMap`, `_Cutoff` (`0.5`), `_Shininess` (`0.20`), `_CS1TreeInstances` |
-| `CS1Turbo/TreeNearInstancedDMI` | `unity-lab/Assets/Shaders/CS1Turbo_TreeNearDMI.shader` | SM `3.5` / `DrawMeshInstanced` (`#pragma multi_compile_instancing`, 1-arg `UNITY_ACCESS_INSTANCED_PROP`) | `PrePassBase`, `PrePassFinal`, `ShadowCaster` | `_MainTex`, `_XYSMap`, `_Color` (`rgb=tint, a=wind`), `_ObjectIndex`, `_DisableRuined`, `_Cutoff` (`0.5`), `_Shininess` (`0.20`) |
-| `CS1Turbo/TreeLodInstancedIndirect` | `unity-lab/Assets/Shaders/CS1Turbo_TreeLodIndirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ShadowCaster` | `_MainTex`, `_XYCAMap`, `_ShadowAMap`, `_ShadowMatrix`, `_TileRect`, `_Cutoff` (`0.5`), `_Shininess` (`0.15`), `_CS1TreeInstances` |
+| `CS1Turbo/TreeNearInstancedIndirect` | `assets/shaders/cs1turbo_treenearindirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ForwardBase`, `ShadowCaster` | Samples `_MainTex` + `_XYSMap` (tangent-space normal perturbation with neutral/white guard + `.b` specular/smoothness), `indexRuined.w` ground-contact root AO modulation, **`ShadeSH9(half4(wn, 1.0))`** day/night ambient (replacing hardcoded `unity_AmbientSky.rgb * 0.35`), explicit world-space normal-offset shadow bias (`sqrt(max(0.0, 1.0 - shadowCos * shadowCos))`) + `UNITY_MATRIX_VP` in `SHADOWCASTER`. |
+| `CS1Turbo/TreeNearInstancedDMI` | `assets/shaders/cs1turbo_treeneardmi.shader` | SM `3.5` / `DrawMeshInstanced` (`#pragma multi_compile_instancing`, 1-arg `UNITY_ACCESS_INSTANCED_PROP`) | `PrePassBase`, `PrePassFinal`, `ForwardBase`, `ShadowCaster` | Samples `_MainTex` + `_XYSMap`, `_DisableRuined` root AO hook, **`ShadeSH9(half4(wn, 1.0))`** day/night ambient, fog, alpha cutout, wind sway. |
+| `CS1Turbo/TreeLodInstancedIndirect` | `assets/shaders/cs1turbo_treelodindirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ShadowCaster` | Camera-facing billboard expansion using `TEXCOORD1` (`m_renderUv0B..3B` corner offset) along `UNITY_MATRIX_V[0..1]`; samples `_MainTex`, `_XYCAMap` (view-space normal XY -> world normal, `.b` AO mask, `.a` cutout mask), `_ShadowAMap` (atlas shadow via `_ShadowMatrix` when valid, else atlas UV), safe `_TileRect` remap, `indexRuined.w` hook, **`ShadeSH9`** day/night ambient, light-facing billboard `SHADOWCASTER` with explicit world-space bias. |
 
-*Both Indirect shaders use explicit world-space normal-offset shadow bias (`sqrt(max(0.0, 1.0 - shadowCos * shadowCos))`) + `mul(UNITY_MATRIX_VP, wp)` in `SHADOWCASTER` to bypass Unity `5.6`'s stale `unity_ObjectToWorld` bug in `UnityClipSpaceShadowCasterPos()`.*
+## 4. `m_lodMesh1` vs `m_renderMaterial` / `m_lodMaterial` Honesty Assessment (Mono.Cecil Verified)
 
-*Note on Near & LOD mesh parity:* Verified via Mono.Cecil IL disassembly of `TreeManager::Awake`, `TreeManager::OnPostRender`, `TreeInstance::RenderInstance(7)`, and `TreeInstance::RenderLod(2)`:
-- `TreeManager::Awake` shader IDs: `_XYCAMap`, `_ShadowAMap`, `_ShadowMatrix`, `_Color`, `_DisableRuined`, `_ObjectIndex`, `_TileRect`, `_TreeLocation`, `_TreeColor`, `_TreeObjectIndex`, `_TreeDisableRuined`.
-- Near (`m_mesh`, `m_material`): rendered with `Quaternion.identity`, uniform `scale`, `_Color = m_defaultColor * brightness` with `.a = GetWindSpeed(pos)`, `_ObjectIndex`, `_DisableRuined` (`0`/`1`).
-- LOD (`m_lodMesh1`, `m_lodMaterial`): `position.y += m_generatedInfo.m_center.y * (scale - 1f)`, color converted to `.linear` before upload, atlas textures baked by `TreeManager::OnPostRender` (`m_renderDiffuseTexture`, `m_renderXycaTexture`, `m_renderShadowTexture`).
-- Fog (`#pragma multi_compile_fog`), alpha cutout (`clip(alpha - _Cutoff)`), wind sway (`_Time.y * colorWind.a`), ambient + `_LightBuffer` included.
+Inspected `TreeInfo::InitializePrefab`, `TreeInfo::GenerateLodMesh`, `TreeInfo::SetRenderParameters`, `TreeManager::Awake`, `TreeManager::BeginRenderingImpl`, `TreeManager::OnPostRender`, `TreeInstance::CalculateGroupData(4)`, `TreeInstance::PopulateGroupData(13)`, `TreeInstance::RenderInstance(7)`, and `TreeInstance::RenderLod(2)` in `Assembly-CSharp.dll`:
 
-## 3. Safe DX11 Teardown Order & `0xC0000005` Investigation
+- **Near (`TreeInfo.m_mesh`, `TreeInfo.m_material`):** Standard 3D mesh with real geometric normals and `Custom/Trees/Default` shader; rendered with `Quaternion.identity`, uniform `scale`, `_Color` (`rgb = m_defaultColor * brightness`, `a = GetWindSpeed(pos)`), `_ObjectIndex`, `_DisableRuined`. **High confidence for clean-room parity.**
+- **LOD (`TreeInfo.m_lodMesh1`, `TreeInfo.m_lodMaterial`):**
+  - `m_lodMaterial` is NOT a `Custom/Trees/Default` clone — it uses `RenderManager.m_properties.m_groupLayerShaders[m_treeLayer]` with keyword `MULTI_INSTANCE`, bound to the atlas `RenderTexture`s (`_MainTex = m_renderDiffuseTexture`, `_XYCAMap = m_renderXycaTexture`, `_ShadowAMap = m_renderShadowTexture`) rendered by `TreeManager::OnPostRender` using `m_renderMaterial`.
+  - `m_lodMesh1` is a **4-vertex, 2-triangle (6-index) camera-facing impostor quad**, NOT a 3D mesh:
+    - `POSITION`: `pos + (m_renderUv{k}B.x * scale, m_renderUv{k}B.y * scale, 0)` (in `GenerateLodMesh`, centered at `pos = 0, scale = 1`).
+    - `NORMAL`: **stores relative `objectIndex` (`objectIndex - groupPosition`), NOT a geometric normal!**
+    - `TEXCOORD0`: `m_renderUv0..3` (baked atlas tile UV corners).
+    - `TEXCOORD1`: `m_renderUv0B..3B * scale` (camera-XY billboard corner offsets).
+    - `COLOR`: `Color32` = `(m_defaultColor * brightness).linear`, `a = clamp(round(wind * 128), 0, 255)`.
+  - **Honest Recommendation:** Validate **`-NearOnly` (`SmokeTreeInstancer130.ps1 -NearOnly`) FIRST** with automated day/night screenshots in live CS1 to lock in Near parity and `TreeManager` submission reduction. Treat `TreeLodInstancedIndirect` as higher visual risk (atlas packing, billboard pivot/lighting orientation, and `_ShadowMatrix` exact conventions in CS1's `m_groupLayerShaders`) until visually verified day & night in-game!
+
+## 5. Safe DX11 Teardown Order & Lab Results
 
 ### Recommended `ReleaseAllBuffers()` Order for `TreeInstancer.cs`
 1. Detach any active `RenderTexture` (`RenderTexture.active = null; cam.targetTexture = null;`).
@@ -56,14 +84,8 @@ Stride: **`48` bytes** (`3 × 16` B).
 4. Call `.Release()` on all `ComputeBuffer`s and null out references (idempotent guard across `OnLevelUnloading` / `RemoveHarmony` / `OnDisable` / `OnDestroy` / `OnApplicationQuit`).
 5. Release/destroy any owned `RenderTexture`, `Texture2D`, or procedural `Mesh`.
 
-### `InstancingLab.exe` Shutdown Exception Status (2 attempts exhausted)
-- **Symptom:** Player runs in `26–30s` with **zero hang**, writes `lab_results.json` (`asset_bundle_ok: true`, `tree_bundle_ok: true`, all 8 modes `mean_abs_diff = 0.000`, `100.00%` within tol `6`), logs `CS1TurboLab tree bundle check: loaded(3/3_supported)` and `CS1TurboLab results written to: ...`, and then crashes **only during native `Application.Quit()` teardown** with `0xC0000005`.
-- **Event Log (identical across both attempts):**
-  - Application: `InstancingLab.exe`, version `5.6.7.3267`, timestamp `0x5c73fc7c`
-  - Faulting module: `InstancingLab.exe`
-  - Exception code: `0xc0000005` (`-1073741819`)
-  - Fault offset: **`0x00000000010b8314`**
-- **Attempts made:**
-  1. Coroutine `Start()`/`RunSuite()`, removed `Environment.Exit()`, added idempotent `ReleaseAllResources()` (`Destroy` + `.Release()` + `.Dispose()` + 1 drain frame) -> `0xC0000005` at `+0x010b8314`.
-  2. Switched to `DestroyImmediate` on materials/RT/meshes/textures + `SetBuffer("_CS1TreeInstances"/"_CS1Instances", null)` + `GL.Flush()` + **2** drain frames before `Application.Quit()` -> identical `0xC0000005` at `+0x010b8314`.
-- **Note for live CS1 testing:** `InstancingLab.exe` still exhibits Unity `5.6.7f1` DX11 native teardown `0xC0000005` at `+0x010b8314` *after* all output is written. When testing `TreeInstancer` live in `Cities.exe`, verify clean unload / quit explicitly before promoting out of `[Experimental]`.
+### Lab Run Status (`task-202`, RX 6500 XT DX11, `59s` total)
+- `asset_bundle_check: "loaded(4/4_supported)"`, `asset_bundle_ok: true`
+- `tree_bundle_check: "loadAll(3/3_supported)"`, `tree_bundle_ok: true`
+- All 8 synthetic lab modes (`DeferredLighting` & `Forward`): `mean_abs_diff = 0.000`, `100.00%` within tol `6` (`DeferredLighting`: `Classic 7.2677 ms` -> `Batch16 1.0661 ms` -> `DMI 0.8577 ms` -> `Indirect 0.3355 ms`; `Forward`: `Classic 6.3966 ms` -> `Batch16 1.0700 ms` -> `DMI 0.9034 ms` -> `Indirect 0.3488 ms`).
+- **Known Unity `5.6.7f1` lab teardown crash:** `InstancingLab.exe` still exits with `0xC0000005` (`-1073741819`) *after* flushing `lab_results.json` and all 8 PNGs during native `Application.Quit()` teardown (previously logged at `InstancingLab.exe+0x010b8314`, unchanged; not retried further per Wave 4 instructions). Live CS1 unload/quit must be verified via `SmokeTreeInstancer130.ps1`'s `exit.txt`.

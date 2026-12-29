@@ -249,20 +249,36 @@ public class InstancingLabRunner : MonoBehaviour
                 AssetBundle tb = AssetBundle.LoadFromFile(p);
                 if (tb != null)
                 {
-                    int supported = 0;
-                    int total = 0;
-                    foreach (string name in tb.GetAllAssetNames())
+                    string[] allAssetNames = tb.GetAllAssetNames();
+                    UnityEngine.Debug.Log("CS1TurboLab tree bundle assets (" + allAssetNames.Length + "): " + string.Join(", ", allAssetNames));
+
+                    // Verify LoadAllAssets<Shader>() matching by declaration sh.name (exact TreeInstancer path)
+                    Shader[] allShaders = tb.LoadAllAssets<Shader>();
+                    string[] expected = new string[]
                     {
-                        if (name.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
+                        "CS1Turbo/TreeNearInstancedIndirect",
+                        "CS1Turbo/TreeNearInstancedDMI",
+                        "CS1Turbo/TreeLodInstancedIndirect"
+                    };
+                    int supported = 0;
+                    for (int e = 0; e < expected.Length; e++)
+                    {
+                        Shader found = null;
+                        for (int s = 0; s < allShaders.Length; s++)
                         {
-                            Shader s = tb.LoadAsset<Shader>(name);
-                            total++;
-                            if (s != null && s.isSupported) supported++;
+                            if (allShaders[s] != null && allShaders[s].name == expected[e])
+                            {
+                                found = allShaders[s];
+                                break;
+                            }
                         }
+                        bool ok = found != null && found.isSupported;
+                        if (ok) supported++;
+                        UnityEngine.Debug.Log("CS1TurboLab LoadAllAssets<Shader>: " + expected[e] + " found=" + (found != null) + " isSupported=" + (found != null && found.isSupported));
                     }
                     tb.Unload(false);
-                    _treeBundleLoadedOk = (total > 0 && supported == total);
-                    _treeBundleReport = string.Format("loaded({0}/{1}_supported)", supported, total);
+                    _treeBundleLoadedOk = (allShaders.Length > 0 && supported == expected.Length);
+                    _treeBundleReport = string.Format("loadAll({0}/{1}_supported)", supported, expected.Length);
                 }
                 else
                 {

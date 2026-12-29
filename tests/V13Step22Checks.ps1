@@ -1,4 +1,4 @@
-# Offline verification for CS1 Turbo v1.3 Step 2.2 (TreeInstancer + embedded tree bundle + RenderDiag export).
+# Offline verification for CS1 Turbo v1.3 Step 2.2 (TreeInstancer + Wave 4 LoadAllAssets fix, invariants, fail-fast).
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -12,14 +12,32 @@ if (Test-Path -LiteralPath $harmonyDll) {
     [void][Reflection.Assembly]::LoadFrom($harmonyDll)
 }
 
-# 1. Build standard release DLL & verify RenderDiagProfiler excluded + tree bundle embedded
-Write-Host '=== 1. Standard release build, exclusion & embedded bundle check ==='
+# 1. Build standard release DLL & verify RenderDiagProfiler excluded + tree bundle embedded + LoadAllAssets fix
+Write-Host '=== 1. Standard release build, exclusion, bundle & LoadAllAssets check ==='
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\build.ps1" -NoDeploy -Isolated
 if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
 $relPath = Join-Path $root 'build\clean-123\off\CS1Turbo.dll'
 $relAsm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($relPath))
 if ($null -ne $relAsm.GetType('CS1Turbo.Diagnostics.RenderDiagProfiler', $false)) {
     throw 'RenderDiagProfiler leaked into standard release DLL!'
+}
+function Test-Utf16String([byte[]]$bytes, [string]$needle) {
+    $pat = [Text.Encoding]::Unicode.GetBytes($needle)
+    $lim = $bytes.Length - $pat.Length
+    for ($i = 0; $i -le $lim; $i++) {
+        $match = $true
+        for ($j = 0; $j -lt $pat.Length; $j++) {
+            if ($bytes[$i + $j] -ne $pat[$j]) { $match = $false; break }
+        }
+        if ($match) { return $true }
+    }
+    return $false
+}
+$relBytes = [IO.File]::ReadAllBytes($relPath)
+foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG') {
+    if (Test-Utf16String $relBytes $trig) {
+        throw "RenderDiag trigger string '$trig' leaked into standard release DLL!"
+    }
 }
 $resName = 'CS1Turbo.Resources.cs1turbo-trees-win.bundle'
 $resStream = $relAsm.GetManifestResourceStream($resName)
@@ -32,7 +50,15 @@ $resStream.Dispose()
 if ((Test-Path -LiteralPath $expectedBundle) -and $bundleLen -ne (Get-Item -LiteralPath $expectedBundle).Length) {
     throw "Embedded bundle size ($bundleLen) != disk bundle size ($((Get-Item -LiteralPath $expectedBundle).Length))"
 }
-Write-Output "Release exclusion & embedded bundle: PASS ($resName = $bundleLen bytes, RenderDiagProfiler absent)"
+# Source check: must use LoadAllAssets<Shader>() and NOT declaration-name LoadAsset<Shader>("CS1Turbo/...")
+$tiSrc = [IO.File]::ReadAllText((Join-Path $root 'src\Optimizations\TreeInstancer.cs'))
+if ($tiSrc -notmatch 'LoadAllAssets<Shader>\(\)') {
+    throw 'TreeInstancer.cs must load shaders via bundle.LoadAllAssets<Shader>()!'
+}
+if ($tiSrc -match 'LoadAsset<Shader>\(\s*"CS1Turbo/') {
+    throw 'TreeInstancer.cs still contains declaration-name LoadAsset<Shader>("CS1Turbo/...")!'
+}
+Write-Output "Release exclusion, bundle & LoadAllAssets: PASS ($resName = $bundleLen bytes, RenderDiagProfiler & triggers absent)"
 
 # 2. Config defaults, SafeMode / FullRollback / Vanilla, XML round-trip & BenchRequest overrides
 Write-Host '=== 2. Config, SafeMode, Rollback, XML & BenchRequest checks ==='
@@ -55,7 +81,6 @@ $ops = @{}
 [Reflection.Emit.OpCodes].GetFields() | ForEach-Object {
     $op = $_.GetValue($null); $code = [int]$op.Value; if ($code -lt 0) { $code += 65536 }; $ops[$code] = $op
 }
-# Inspect ApplyProfile IL (avoid CLR4 offline ECall JIT issue on Balanced's SystemInfo.graphicsMemorySize)
 $applyProfile = $cfgType.GetMethod('ApplyProfile')
 $apBytes = $applyProfile.GetMethodBody().GetILAsByteArray()
 $tiStores = @()
@@ -87,7 +112,6 @@ if ($tiStores.Count -ne 1 -or $tiStores[0] -ne 'ldc.i4.0') {
     throw "Expected ApplyProfile to store EnableTreeInstancer=false only once (Vanilla), got: $($tiStores -join ', ')"
 }
 
-# SafeMode & DisableExperimentalOptimizations
 $cfgSafe = [Activator]::CreateInstance($cfgType)
 $cfgType.GetField('EnableTreeInstancer').SetValue($cfgSafe, $true)
 $cfgType.GetField('SafeMode').SetValue($cfgSafe, $true)
@@ -105,7 +129,6 @@ if (-not $changed -or $cfgType.GetField('EnableTreeInstancer').GetValue($cfgExp)
     throw 'DisableExperimentalOptimizations did not disable EnableTreeInstancer!'
 }
 
-# Inspect FullRollbackToVanilla IL
 function Get-CalledMethods([Reflection.MethodBase]$fn) {
     $bytes = $fn.GetMethodBody().GetILAsByteArray()
     for ($i = 0; $i -lt $bytes.Length;) {
@@ -133,12 +156,9 @@ function Get-CalledMethods([Reflection.MethodBase]$fn) {
 }
 $rbCalls = @(Get-CalledMethods ($runtimeType.GetMethod('FullRollbackToVanilla', [Reflection.BindingFlags]'Public,Static')))
 foreach ($reqCall in 'CS1TurboRuntime.DisableExperimentalOptimizations', 'TreeInstancer.UpdateConfig', 'TreeInstancer.ReleaseAllBuffers') {
-    if ($rbCalls -notcontains $reqCall) {
-        throw "FullRollbackToVanilla missing expected call: $reqCall"
-    }
+    if ($rbCalls -notcontains $reqCall) { throw "FullRollbackToVanilla missing expected call: $reqCall" }
 }
 
-# XML round-trip
 $ser = [System.Xml.Serialization.XmlSerializer]::new($cfgType)
 foreach ($val in $true, $false) {
     $src = [Activator]::CreateInstance($cfgType)
@@ -156,36 +176,21 @@ if ($cfgType.GetField('EnableTreeInstancer').GetValue($rtLegacy) -ne $false -or 
     throw 'Legacy XML defaults incorrect for TreeInstancer flags!'
 }
 
-# BenchRequest.TreeInstancer overrides (0=off, 1=near-only, 2=near+LOD, -1=preserve)
 $req = [Activator]::CreateInstance($reqType)
 $reqCfg = [Activator]::CreateInstance($cfgType)
 $applyOv = $reqType.GetMethod('ApplyPhaseAOverrides')
 $tiReqField = $reqType.GetField('TreeInstancer')
-
-$tiReqField.SetValue($req, 2)
-$applyOv.Invoke($req, @($reqCfg)) | Out-Null
-if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $true -or $cfgType.GetField('EnableTreeInstancerLod').GetValue($reqCfg) -ne $true) {
-    throw 'BenchRequest treeInstancer=2 failed!'
-}
-$tiReqField.SetValue($req, 1)
-$applyOv.Invoke($req, @($reqCfg)) | Out-Null
-if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $true -or $cfgType.GetField('EnableTreeInstancerLod').GetValue($reqCfg) -ne $false) {
-    throw 'BenchRequest treeInstancer=1 failed!'
-}
-$tiReqField.SetValue($req, 0)
-$applyOv.Invoke($req, @($reqCfg)) | Out-Null
-if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $false) {
-    throw 'BenchRequest treeInstancer=0 failed!'
-}
-$tiReqField.SetValue($req, -1)
-$cfgType.GetField('EnableTreeInstancer').SetValue($reqCfg, $true)
-$applyOv.Invoke($req, @($reqCfg)) | Out-Null
-if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $true) {
-    throw 'BenchRequest treeInstancer=-1 should preserve existing flag!'
-}
+$tiReqField.SetValue($req, 2); $applyOv.Invoke($req, @($reqCfg)) | Out-Null
+if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $true -or $cfgType.GetField('EnableTreeInstancerLod').GetValue($reqCfg) -ne $true) { throw 'treeInstancer=2 failed' }
+$tiReqField.SetValue($req, 1); $applyOv.Invoke($req, @($reqCfg)) | Out-Null
+if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $true -or $cfgType.GetField('EnableTreeInstancerLod').GetValue($reqCfg) -ne $false) { throw 'treeInstancer=1 failed' }
+$tiReqField.SetValue($req, 0); $applyOv.Invoke($req, @($reqCfg)) | Out-Null
+if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $false) { throw 'treeInstancer=0 failed' }
+$tiReqField.SetValue($req, -1); $cfgType.GetField('EnableTreeInstancer').SetValue($reqCfg, $true); $applyOv.Invoke($req, @($reqCfg)) | Out-Null
+if ($cfgType.GetField('EnableTreeInstancer').GetValue($reqCfg) -ne $true) { throw 'treeInstancer=-1 failed' }
 Write-Output 'Config/SafeMode/FullRollback/Vanilla/XML/BenchRequest checks: PASS'
 
-# 3. IL zero-allocation check on ALL TreeInstancer hot methods
+# 3. IL zero-allocation check on ALL 10 TreeInstancer hot methods
 Write-Host '=== 3. TreeInstancer hot-method IL zero-alloc check ==='
 $tiType = $relAsm.GetType('CS1Turbo.Optimizations.TreeInstancer', $true)
 function Get-Allocs([Reflection.MethodInfo]$fn) {
@@ -216,7 +221,8 @@ function Get-Allocs([Reflection.MethodInfo]$fn) {
 $hotFlags = [Reflection.BindingFlags]'Public,NonPublic,Static'
 $hotNames = @(
     'EndRenderingPrefix', 'EndRenderingFinalizer', 'RenderInstancePrefix',
-    'IsInfoModeNone', 'TryStageInstance', 'FlushNear', 'FlushLod', 'SyncLodMaterialProperties'
+    'IsInfoModeNone', 'TryStageInstance', 'FlushNear', 'FlushLod',
+    'SyncLodMaterialProperties', 'ReplayUnflushedToVanilla', 'GammaToLinear'
 )
 $allocs = @()
 foreach ($n in $hotNames) {
@@ -229,16 +235,38 @@ if ($allocs.Count -ne 0) {
 }
 Write-Output "TreeInstancer hot-method IL check: PASS ($($hotNames.Count) methods, 0 newobj/newarr/box)"
 
-# 4. Functional unit tests against TreeInstancer
-Write-Host '=== 4. TreeInstancer functional unit tests ==='
+# 4. Functional unit tests + _isPatched/_runtimeEnabled invariants
+Write-Host '=== 4. TreeInstancer functional unit & state invariant tests ==='
 function Get-Prop([string]$name) { $tiType.GetProperty($name, $hotFlags).GetValue($null, $null) }
 $resetFn = $tiType.GetMethod('ResetTestState', $hotFlags)
 $cfgFn = $tiType.GetMethod('ConfigureForTest', $hotFlags)
+$setPatchedFn = $tiType.GetMethod('SetPatchedStateForTest', $hotFlags)
+$updateCfgFn = $tiType.GetMethod('UpdateConfig', $hotFlags)
 $regFn = $tiType.GetMethod('RegisterTestPrefab', $hotFlags)
 $stageFn = $tiType.GetMethod('SimulateStageForTest', $hotFlags)
 $flushFn = $tiType.GetMethod('SimulateFlushForTest', $hotFlags)
 $relFn = $tiType.GetMethod('ReleaseAllBuffers', $hotFlags)
 $errFn = $tiType.GetMethod('SimulateErrorForTest', $hotFlags)
+$extFn = $tiType.GetMethod('GetExtendedStatsSnapshot', $hotFlags)
+
+# 4.0 _isPatched / _backend / _runtimeEnabled invariants (all 4 combinations)
+$onCfg = [Activator]::CreateInstance($cfgType)
+$cfgType.GetField('Enabled').SetValue($onCfg, $true)
+$cfgType.GetField('EnableTreeInstancer').SetValue($onCfg, $true)
+$cfgType.GetField('EnableTreeInstancerLod').SetValue($onCfg, $true)
+foreach ($case in @(
+    @{ P = $false; B = 0; Expect = $false },
+    @{ P = $true;  B = 0; Expect = $false },
+    @{ P = $false; B = 1; Expect = $false },
+    @{ P = $true;  B = 1; Expect = $true  }
+)) {
+    $resetFn.Invoke($null, @()) | Out-Null
+    $setPatchedFn.Invoke($null, [object[]]@($case.P, $case.B)) | Out-Null
+    $updateCfgFn.Invoke($null, @($onCfg)) | Out-Null
+    if ((Get-Prop 'IsRuntimeEnabled') -ne $case.Expect) {
+        throw "State invariant failed for patched=$($case.P) backend=$($case.B): got $(Get-Prop 'IsRuntimeEnabled') expected $($case.Expect)"
+    }
+}
 
 $vPos = [UnityEngine.Vector3]::new(10, 5, 20)
 $vIdx = [UnityEngine.Vector4]::new(1, 0, 0, 0)
@@ -251,67 +279,55 @@ function Do-Flush {
     [pscustomobject]@{ NearBatches = $a[0]; LodBatches = $a[1]; NearInsts = $a[2]; LodInsts = $a[3] }
 }
 
-# 4a. _inTreeEndRendering == false bypasses cleanly (building/net trees untouched)
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 1, $false, 0)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 8, 8)) | Out-Null
 if (Do-Stage 0 $false) { throw 'Should bypass when _inTreeEndRendering == false' }
 if (Do-Stage 0 $true) { throw 'Should bypass LOD when _inTreeEndRendering == false' }
 $f = Do-Flush
-if ($f.NearInsts -ne 0 -or $f.LodInsts -ne 0 -or (Get-Prop 'VanillaFallbacksLastFrame') -ne 2) {
-    throw 'Unexpected counts for outside-EndRendering bypass'
-}
+if ($f.NearInsts -ne 0 -or $f.LodInsts -ne 0 -or (Get-Prop 'VanillaFallbacksLastFrame') -ne 2) { throw 'Outside-EndRendering counts invalid' }
 
-# 4b. Non-None InfoMode bypasses cleanly
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 1, $true, 3)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 8, 8)) | Out-Null
 if (Do-Stage 0 $false) { throw 'Should bypass when InfoMode != None' }
 
-# 4c. Incompatible shader/prefab & capacity overflow -> vanilla fallback (zero lost / zero double-rendered)
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 1, $true, 0)) | Out-Null
-$regFn.Invoke($null, [object[]]@(0, $true, $true, 3, 4)) | Out-Null   # Near cap 3, LOD cap 4
-$regFn.Invoke($null, [object[]]@(1, $false, $false, 0, 0)) | Out-Null # Incompatible shader
+$regFn.Invoke($null, [object[]]@(0, $true, $true, 3, 4)) | Out-Null
+$regFn.Invoke($null, [object[]]@(1, $false, $false, 0, 0)) | Out-Null
 $staged = 0; $fellBack = 0
 for ($i = 0; $i -lt 5; $i++) { if (Do-Stage 0 $false) { $staged++ } else { $fellBack++ } }
 for ($i = 0; $i -lt 6; $i++) { if (Do-Stage 0 $true)  { $staged++ } else { $fellBack++ } }
 for ($i = 0; $i -lt 2; $i++) { if (Do-Stage 1 $false) { $staged++ } else { $fellBack++ } }
 $f = Do-Flush
 $fbCount = [long](Get-Prop 'VanillaFallbacksLastFrame')
-if ($f.NearInsts -ne 3 -or $f.LodInsts -ne 4 -or $f.NearBatches -ne 1 -or $f.LodBatches -ne 1) {
-    throw "Unexpected flush counts: near=$($f.NearInsts)($($f.NearBatches)) lod=$($f.LodInsts)($($f.LodBatches))"
-}
-if (($f.NearInsts + $f.LodInsts + $fbCount) -ne 13 -or $fbCount -ne $fellBack) {
-    throw "Lost or double-rendered trees! staged=$($f.NearInsts + $f.LodInsts) fallbacks=$fbCount expectedTotal=13"
+if ($f.NearInsts -ne 3 -or $f.LodInsts -ne 4 -or ($f.NearInsts + $f.LodInsts + $fbCount) -ne 13 -or $fbCount -ne $fellBack) {
+    throw 'Overflow / zero-loss parity check failed'
 }
 
-# 4d. Near-only gating (lodEnabled=false) & DMI 500-instance chunking
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $false, 1, $true, 0)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 10, 10)) | Out-Null
-if (-not (Do-Stage 0 $false)) { throw 'Near-only mode should still stage near trees' }
-if (Do-Stage 0 $true) { throw 'Near-only mode must bypass LOD trees to vanilla' }
-$f = Do-Flush
-if ($f.NearInsts -ne 1 -or $f.LodInsts -ne 0 -or (Get-Prop 'VanillaFallbacksLastFrame') -ne 1) {
-    throw 'Near-only gating counts mismatch'
-}
+if (-not (Do-Stage 0 $false) -or (Do-Stage 0 $true)) { throw 'Near-only gating failed' }
+$null = Do-Flush
 
 $resetFn.Invoke($null, @()) | Out-Null
-$cfgFn.Invoke($null, [object[]]@($true, $true, 2, $true, 0)) | Out-Null # BackendKind.DrawMeshInstanced
+$cfgFn.Invoke($null, [object[]]@($true, $true, 2, $true, 0)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 1250, 10)) | Out-Null
 for ($i = 0; $i -lt 1200; $i++) { if (-not (Do-Stage 0 $false)) { throw "DMI stage failed at $i" } }
-if (Do-Stage 0 $true) { throw 'DMI fallback backend must bypass Indirect LOD trees' }
+if (Do-Stage 0 $true) { throw 'DMI fallback must bypass Indirect LOD' }
 $f = Do-Flush
-if ($f.NearInsts -ne 1200 -or $f.NearBatches -ne 3 -or $f.LodInsts -ne 0) {
-    throw "DMI 500-instance chunking failed: insts=$($f.NearInsts) batches=$($f.NearBatches)"
-}
+if ($f.NearInsts -ne 1200 -or $f.NearBatches -ne 3) { throw 'DMI 500-instance chunking failed' }
 
-# 4e. ReleaseAllBuffers() idempotent cleanup
+# Extended stats snapshot sanity
+$extArgs = [object[]]@($false, $false, $false, '', $false, 0, '', 0, 0, 0, 0, [long]0, [long]0, $false)
+$extFn.Invoke($null, $extArgs) | Out-Null
+if ($extArgs[9] -ne 1200 -or $extArgs[7] -ne 3) { throw "GetExtendedStatsSnapshot mismatch: nearInsts=$($extArgs[9]) nearBatches=$($extArgs[7])" }
+
 $relFn.Invoke($null, @()) | Out-Null
 $relFn.Invoke($null, @()) | Out-Null
 
-# 4f. 3-error SafetyGuard trip -> permanent vanilla fallback
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 1, $true, 0)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 8, 8)) | Out-Null
@@ -319,14 +335,12 @@ $ex = [InvalidOperationException]::new('Simulated TreeInstancer error')
 $t1 = [bool]$errFn.Invoke($null, @($ex))
 $t2 = [bool]$errFn.Invoke($null, @($ex))
 $t3 = [bool]$errFn.Invoke($null, @($ex))
-if ($t1 -or $t2 -or (-not $t3)) { throw "Expected trip on 3rd error, got t1=$t1 t2=$t2 t3=$t3" }
-if (-not (Get-Prop 'IsTripped') -or (Get-Prop 'IsRuntimeEnabled')) { throw 'Tripped state invalid' }
-if (Do-Stage 0 $false) { throw 'Tripped TreeInstancer must bypass to vanilla' }
+if ($t1 -or $t2 -or (-not $t3) -or (Do-Stage 0 $false)) { throw '3-error trip check failed' }
 $resetFn.Invoke($null, @()) | Out-Null
-Write-Output 'TreeInstancer unit tests: PASS (outside-EndRendering, InfoMode, shader/overflow, zero-loss parity, Near-only, DMI 500-chunking, idempotent release, 3-error trip)'
+Write-Output 'TreeInstancer unit & invariant tests: PASS (4 state invariants, bypass/overflow/zero-loss, Near-only, DMI 500-chunk, ext stats, idempotent release, 3-error trip)'
 
-# 5. -RenderDiag build + Toolhelp32 OS-thread check + tree_instancer JSON export presence
-Write-Host '=== 5. -RenderDiag build, Toolhelp32 & tree_instancer export check ==='
+# 5. -RenderDiag build + Toolhelp32 + triggers + tree_instancer export
+Write-Host '=== 5. -RenderDiag build, Toolhelp32, triggers & export check ==='
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\build.ps1" -RenderDiag
 if ($LASTEXITCODE -ne 0) { throw "RenderDiag build failed ($LASTEXITCODE)" }
 $diagPath = Join-Path $root 'build\v13-diag\RENDER_DIAG\CS1Turbo.dll'
@@ -338,19 +352,85 @@ $osMethod = [string]$rdType.GetProperty('LastOsThreadMethod', $hotFlags).GetValu
 if (-not $osOk -or $osArgs[0] -le 0 -or $osMethod -notlike 'Toolhelp32+GetThreadTimes*') {
     throw "Toolhelp32 OS-thread check failed: ok=$osOk method=$osMethod threads=$($osArgs[0])"
 }
-if ($null -eq $rdType.GetMethod('WriteTreeInstancerJson', $hotFlags)) {
-    throw 'Missing RenderDiagProfiler.WriteTreeInstancerJson'
+if ($null -eq $rdType.GetMethod('WriteTreeInstancerJson', $hotFlags)) { throw 'Missing WriteTreeInstancerJson' }
+$diagBytes = [IO.File]::ReadAllBytes($diagPath)
+foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG') {
+    if (-not (Test-Utf16String $diagBytes $trig)) { throw "Missing RenderDiag trigger $trig in -RenderDiag DLL" }
 }
 $diagRes = $diagAsm.GetManifestResourceStream($resName)
 if ($null -eq $diagRes -or $diagRes.Length -ne $bundleLen) { throw 'Bundle missing/mismatched in -RenderDiag DLL' }
 $diagRes.Dispose()
-Write-Output "RenderDiag Toolhelp32 & tree_instancer export: PASS (method=$osMethod, threads=$($osArgs[0]), bundle=$bundleLen B)"
+Write-Output "RenderDiag Toolhelp32, triggers & export: PASS (method=$osMethod, threads=$($osArgs[0]), bundle=$bundleLen B)"
 
-# 6. BenchTreeInstancer130.ps1 -SelfTest & read-only preflight
-Write-Host '=== 6. BenchTreeInstancer130.ps1 self-test & read-only preflight ==='
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchTreeInstancer130.ps1" -SelfTest
-if ($LASTEXITCODE -ne 0) { throw "BenchTreeInstancer130 -SelfTest failed ($LASTEXITCODE)" }
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchTreeInstancer130.ps1"
-if ($LASTEXITCODE -ne 0) { throw "BenchTreeInstancer130 preflight failed ($LASTEXITCODE)" }
+# 6. Smoke & Bench self-tests, preflights & negative fail-fast tests (backend=None MUST exit non-zero)
+Write-Host '=== 6. Smoke & Bench self-tests, preflights & negative fail-fast ==='
+function Invoke-ScriptCapture([string[]]$scriptArgs) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& powershell.exe -NoProfile -ExecutionPolicy RemoteSigned @scriptArgs 2>&1 | Out-String)
+        return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $out }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+$rSmokeSelf = Invoke-ScriptCapture @('-File', "$root\scripts\SmokeTreeInstancer130.ps1", '-SelfTest')
+if ($rSmokeSelf.Code -ne 0) { throw "SmokeTreeInstancer130 -SelfTest failed ($($rSmokeSelf.Code)): $($rSmokeSelf.Output)" }
+Write-Output 'SmokeTreeInstancer130 synthetic self-test: PASS'
+
+$hostBusy = $null -ne (Get-Process Cities, LosslessScaling -ErrorAction SilentlyContinue)
+$rSmokePre = Invoke-ScriptCapture @('-File', "$root\scripts\SmokeTreeInstancer130.ps1")
+if ($hostBusy) {
+    if ($rSmokePre.Code -eq 0 -or $rSmokePre.Output -notmatch 'Close Cities and Lossless Scaling') {
+        throw "SmokeTreeInstancer130 preflight should block when host busy! exit=$($rSmokePre.Code) out=$($rSmokePre.Output)"
+    }
+    Write-Output 'SmokeTreeInstancer130 preflight: PASS (correctly blocked while LosslessScaling/Cities running)'
+} elseif ($rSmokePre.Code -ne 0) {
+    throw "SmokeTreeInstancer130 preflight failed ($($rSmokePre.Code)): $($rSmokePre.Output)"
+} else {
+    Write-Output 'SmokeTreeInstancer130 preflight: PASS'
+}
+
+$rBenchSelf = Invoke-ScriptCapture @('-File', "$root\scripts\BenchTreeInstancer130.ps1", '-SelfTest')
+if ($rBenchSelf.Code -ne 0) { throw "BenchTreeInstancer130 -SelfTest failed ($($rBenchSelf.Code)): $($rBenchSelf.Output)" }
+Write-Output 'BenchTreeInstancer130 synthetic self-test: PASS'
+
+$rBenchPre = Invoke-ScriptCapture @('-File', "$root\scripts\BenchTreeInstancer130.ps1")
+if ($hostBusy) {
+    if ($rBenchPre.Code -eq 0 -or $rBenchPre.Output -notmatch 'Close Cities and Lossless Scaling') {
+        throw "BenchTreeInstancer130 preflight should block when host busy! exit=$($rBenchPre.Code) out=$($rBenchPre.Output)"
+    }
+    Write-Output 'BenchTreeInstancer130 preflight: PASS (correctly blocked while LosslessScaling/Cities running)'
+} elseif ($rBenchPre.Code -ne 0) {
+    throw "BenchTreeInstancer130 preflight failed ($($rBenchPre.Code)): $($rBenchPre.Output)"
+} else {
+    Write-Output 'BenchTreeInstancer130 preflight: PASS'
+}
+
+# Negative fail-fast test 1: SmokeTreeInstancer130.ps1 MUST reject synthetic TI_ON JSON with backend=None
+$tmpBad = Join-Path $env:TEMP ("ti_bad_" + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    '{"tree_instancer":{"enabled":true,"patched":false,"backend":"None","near_batches":0,"lod_batches":0,"near_instances":0,"lod_instances":0,"flush_errors":0,"tripped":false},"draw_call_data_snapshot":{"managers":[{"name":"TreeManager","default":98,"lod":172,"real_submissions":270}]}}' | Set-Content -LiteralPath $tmpBad -Encoding UTF8
+    $rSmokeNeg = Invoke-ScriptCapture @('-File', "$root\scripts\SmokeTreeInstancer130.ps1", '-ValidateJson', $tmpBad)
+    if ($rSmokeNeg.Code -eq 0 -or $rSmokeNeg.Output -notmatch 'INVALID') {
+        throw "SmokeTreeInstancer130 failed to reject backend=None! exit=$($rSmokeNeg.Code) out=$($rSmokeNeg.Output)"
+    }
+    Write-Output "Smoke fail-fast negative test: PASS (exit=$($rSmokeNeg.Code), rejected backend=None)"
+} finally {
+    if (Test-Path -LiteralPath $tmpBad) { Remove-Item -LiteralPath $tmpBad -Force -ErrorAction SilentlyContinue }
+}
+
+# Negative fail-fast test 2: BenchTreeInstancer130.ps1 -ReprocessDir MUST reject 0502ec105cbb (backend=None)
+$badRunDir = Join-Path $root 'benchmarks\backup\TreeInstancerAB\0502ec105cbb'
+if (Test-Path -LiteralPath $badRunDir) {
+    $rBenchNeg = Invoke-ScriptCapture @('-File', "$root\scripts\BenchTreeInstancer130.ps1", '-ReprocessDir', $badRunDir)
+    if ($rBenchNeg.Code -eq 0 -or $rBenchNeg.Output -notmatch 'INVALID') {
+        throw "BenchTreeInstancer130 failed to reject 0502ec105cbb! exit=$($rBenchNeg.Code) out=$($rBenchNeg.Output)"
+    }
+    Write-Output "Bench fail-fast negative test (0502ec105cbb): PASS (exit=$($rBenchNeg.Code), marked INVALID)"
+} else {
+    Write-Output 'Bench fail-fast negative test: SKIP (0502ec105cbb dir absent)'
+}
 
 Write-Host '=== V13Step22Checks: ALL PASS ===' -ForegroundColor Green

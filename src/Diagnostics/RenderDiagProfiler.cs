@@ -209,6 +209,11 @@ namespace CS1Turbo.Diagnostics
         private static int _endOsThreadCount = 0;
         private static string _osThreadMethod = "none";
 
+        // Non-persistent daytime override state (never written to save)
+        private static bool _dayTimeSaved = false;
+        private static uint _savedDayTimeOffsetFrames = 0;
+        private static bool _savedEnableDayNight = false;
+
         private const uint THREAD_QUERY_INFORMATION = 0x0040;
         private const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
         private const uint TH32CS_SNAPTHREAD = 0x00000004;
@@ -668,6 +673,7 @@ namespace CS1Turbo.Diagnostics
 
         public static void DetachAndReset()
         {
+            RestoreDayTime();
             DetachCameraCallbacks();
             _capturing = false;
             _patched = false;
@@ -1011,6 +1017,29 @@ namespace CS1Turbo.Diagnostics
                         SimulationManager.instance.SimulationPaused = pause;
                     }
                     WriteDone("SET_PAUSED " + (pause ? "1" : "0"));
+                }
+                else if (cmd.StartsWith("SET_DAYTIME "))
+                {
+                    string arg = cmd.Substring(12).Trim();
+                    float hour;
+                    if (float.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out hour))
+                    {
+                        SetDayTime(hour);
+                    }
+                    else
+                    {
+                        WriteDone("ERROR Invalid SET_DAYTIME hour: " + arg);
+                    }
+                }
+                else if (cmd == "RESTORE_DAYTIME")
+                {
+                    RestoreDayTime();
+                    WriteDone("DAYTIME_RESTORED");
+                }
+                else if (cmd.StartsWith("CAPTURE_PNG "))
+                {
+                    string rawPath = cmd.Substring(12).Trim().Trim('"');
+                    CaptureScreenshotPng(rawPath);
                 }
                 else if (cmd.StartsWith("START "))
                 {
@@ -1453,22 +1482,132 @@ namespace CS1Turbo.Diagnostics
 
         private static void WriteTreeInstancerJson(StringBuilder json, CultureInfo ci)
         {
-            bool enabled;
-            string backend;
-            int nearBatches, lodBatches, nearInsts, lodInsts;
-            long fallbacks;
-            bool tripped;
-            TreeInstancer.GetStatsSnapshot(out enabled, out backend, out nearBatches, out lodBatches, out nearInsts, out lodInsts, out fallbacks, out tripped);
+            bool enabled, patched, lodEnabled, bundleOk, tripped;
+            string backend, loadError;
+            int bundleAssetsCount, nearBatches, lodBatches, nearInsts, lodInsts;
+            long fallbacks, flushErrors;
+            TreeInstancer.GetExtendedStatsSnapshot(
+                out enabled, out patched, out lodEnabled, out backend,
+                out bundleOk, out bundleAssetsCount, out loadError,
+                out nearBatches, out lodBatches, out nearInsts, out lodInsts,
+                out fallbacks, out flushErrors, out tripped);
+
+            int treeRealSubmissions = -1;
+            try
+            {
+                if (TreeManager.exists)
+                {
+                    DrawCallData td = TreeManager.instance.m_drawCallData;
+                    treeRealSubmissions = td.m_defaultCalls + td.m_lodCalls + td.m_overlayCalls;
+                }
+            }
+            catch { }
+
+            string safeErr = (loadError ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             json.AppendLine("  \"tree_instancer\": {");
             json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
+            json.AppendLine("    \"lod_enabled\": " + (lodEnabled ? "true" : "false") + ",");
             json.AppendLine("    \"backend\": \"" + (backend ?? "None").Replace("\"", "'") + "\",");
+            json.AppendLine("    \"bundle_ok\": " + (bundleOk ? "true" : "false") + ",");
+            json.AppendLine("    \"bundle_assets_count\": " + bundleAssetsCount + ",");
+            json.AppendLine("    \"load_error\": \"" + safeErr + "\",");
             json.AppendLine("    \"near_batches\": " + nearBatches + ",");
             json.AppendLine("    \"lod_batches\": " + lodBatches + ",");
+            json.AppendLine("    \"near_instanced_draws\": " + nearBatches + ",");
+            json.AppendLine("    \"lod_instanced_draws\": " + lodBatches + ",");
             json.AppendLine("    \"near_instances\": " + nearInsts + ",");
             json.AppendLine("    \"lod_instances\": " + lodInsts + ",");
             json.AppendLine("    \"vanilla_fallbacks\": " + fallbacks + ",");
+            json.AppendLine("    \"flush_errors\": " + flushErrors + ",");
+            json.AppendLine("    \"tree_real_submissions\": " + treeRealSubmissions + ",");
             json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false"));
             json.AppendLine("  }");
+        }
+
+        private static void SetDayTime(float hour)
+        {
+            if (!SimulationManager.exists)
+            {
+                WriteDone("ERROR SimulationManager unavailable");
+                return;
+            }
+            try
+            {
+                SimulationManager sm = SimulationManager.instance;
+                if (!_dayTimeSaved)
+                {
+                    _savedDayTimeOffsetFrames = sm.m_dayTimeOffsetFrames;
+                    _savedEnableDayNight = sm.m_enableDayNight;
+                    _dayTimeSaved = true;
+                }
+                float norm = hour % 24f;
+                if (norm < 0f) norm += 24f;
+                uint dayFrames = SimulationManager.DAYTIME_FRAMES;
+                uint targetFrame = (uint)(norm * SimulationManager.DAYTIME_HOUR_TO_FRAME) % dayFrames;
+                uint curMod = sm.m_currentFrameIndex % dayFrames;
+                sm.m_dayTimeOffsetFrames = (targetFrame + dayFrames - curMod) % dayFrames;
+                sm.m_dayTimeFrame = targetFrame;
+                sm.m_currentDayTimeHour = norm;
+                sm.m_enableDayNight = true;
+                string msg = "DAYTIME_SET " + norm.ToString("F2", CultureInfo.InvariantCulture);
+                SafetyGuard.Log("RENDER_DIAG " + msg);
+                WriteDone(msg);
+            }
+            catch (Exception ex)
+            {
+                SafetyGuard.LogError("RENDER_DIAG.SetDayTime", ex);
+                WriteDone("ERROR SET_DAYTIME " + ex.Message);
+            }
+        }
+
+        private static void RestoreDayTime()
+        {
+            if (!_dayTimeSaved) return;
+            try
+            {
+                if (SimulationManager.exists)
+                {
+                    SimulationManager sm = SimulationManager.instance;
+                    sm.m_dayTimeOffsetFrames = _savedDayTimeOffsetFrames;
+                    sm.m_enableDayNight = _savedEnableDayNight;
+                    uint dayFrames = SimulationManager.DAYTIME_FRAMES;
+                    sm.m_dayTimeFrame = (sm.m_currentFrameIndex + sm.m_dayTimeOffsetFrames) % dayFrames;
+                    sm.m_currentDayTimeHour = sm.m_dayTimeFrame * SimulationManager.DAYTIME_FRAME_TO_HOUR;
+                }
+                SafetyGuard.Log("RENDER_DIAG DAYTIME_RESTORED");
+            }
+            catch (Exception ex)
+            {
+                SafetyGuard.LogError("RENDER_DIAG.RestoreDayTime", ex);
+            }
+            finally
+            {
+                _dayTimeSaved = false;
+            }
+        }
+
+        private static void CaptureScreenshotPng(string rawPath)
+        {
+            if (string.IsNullOrEmpty(rawPath))
+            {
+                WriteDone("ERROR CAPTURE_PNG empty path");
+                return;
+            }
+            try
+            {
+                string dir = Path.GetDirectoryName(rawPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+                Application.CaptureScreenshot(rawPath);
+                SafetyGuard.Log("RENDER_DIAG CAPTURE_PNG queued: " + rawPath);
+                WriteDone("SCREENSHOT_QUEUED " + rawPath);
+            }
+            catch (Exception ex)
+            {
+                SafetyGuard.LogError("RENDER_DIAG.CaptureScreenshotPng", ex);
+                WriteDone("ERROR CAPTURE_PNG " + ex.Message);
+            }
         }
 
         private static float ComputePercentile(float[] source, int count, float q)
