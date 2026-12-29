@@ -54,6 +54,10 @@ public class InstancingLabRunner : MonoBehaviour
         public bool supported;
         public double visibleDiffPct;
         public double shadowDiffPct;
+        public double avgTreeLum;
+        public double avgTreeR;
+        public double avgTreeG;
+        public double avgTreeB;
         public string pngFile;
     }
 
@@ -552,12 +556,42 @@ public class InstancingLabRunner : MonoBehaviour
 
     private System.Collections.IEnumerator RunTreeBundleRenderChecks()
     {
-        RenderingPath[] paths = new RenderingPath[] { RenderingPath.DeferredLighting, RenderingPath.DeferredShading, RenderingPath.Forward };
-        for (int p = 0; p < paths.Length; p++)
+        bool savedHdr = _cam.allowHDR;
+        float savedSunInt = _sun.intensity;
+        Color savedAmb = RenderSettings.ambientLight;
+
+        string[] cfgNames = new string[]
         {
-            RenderingPath rp = paths[p];
-            string pathName = rp.ToString();
-            _cam.renderingPath = rp;
+            "DeferredLighting",
+            "DeferredShading",
+            "Forward",
+            "DeferredLightingHDR_Day",
+            "DeferredLightingHDR_Night"
+        };
+        RenderingPath[] cfgPaths = new RenderingPath[]
+        {
+            RenderingPath.DeferredLighting,
+            RenderingPath.DeferredShading,
+            RenderingPath.Forward,
+            RenderingPath.DeferredLighting,
+            RenderingPath.DeferredLighting
+        };
+        bool[] cfgHdr = new bool[] { false, false, false, true, true };
+        float[] cfgSun = new float[] { 1.15f, 1.15f, 1.15f, 1.15f, 0.04f };
+        Color[] cfgAmb = new Color[]
+        {
+            savedAmb, savedAmb, savedAmb,
+            new Color(0.32f, 0.36f, 0.42f, 1f),
+            new Color(0.03f, 0.04f, 0.06f, 1f)
+        };
+
+        for (int p = 0; p < cfgNames.Length; p++)
+        {
+            string pathName = cfgNames[p];
+            _cam.renderingPath = cfgPaths[p];
+            _cam.allowHDR = cfgHdr[p];
+            _sun.intensity = cfgSun[p];
+            RenderSettings.ambientLight = cfgAmb[p];
 
             // Ground-only reference (submit & render in SAME frame for camera=_cam; matching RunSuite)
             for (int f = 0; f < 3; f++)
@@ -609,27 +643,51 @@ public class InstancingLabRunner : MonoBehaviour
                     Color32[] curPx = _readTex.GetPixels32();
                     int changed = 0;
                     int darkened = 0;
+                    double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+                    int treePxCnt = 0;
                     for (int i = 0; i < groundPx.Length; i++)
                     {
                         int dr = Math.Abs(curPx[i].r - groundPx[i].r);
                         int dg = Math.Abs(curPx[i].g - groundPx[i].g);
                         int db = Math.Abs(curPx[i].b - groundPx[i].b);
                         int maxD = Math.Max(dr, Math.Max(dg, db));
-                        if (maxD > 8) changed++;
                         int lumG = (groundPx[i].r + groundPx[i].g + groundPx[i].b) / 3;
                         int lumC = (curPx[i].r + curPx[i].g + curPx[i].b) / 3;
-                        // Ground shadow pixels are darker than ground-only without turning strongly green (tree foliage)
-                        if ((lumG - lumC) > 10 && curPx[i].g <= curPx[i].r + 12) darkened++;
+                        bool isDarkShadow = (lumG - lumC) > 10 && curPx[i].g <= curPx[i].r + 12;
+                        if (maxD > 8)
+                        {
+                            changed++;
+                            if (!isDarkShadow)
+                            {
+                                sumR += curPx[i].r;
+                                sumG += curPx[i].g;
+                                sumB += curPx[i].b;
+                                treePxCnt++;
+                            }
+                        }
+                        if (isDarkShadow) darkened++;
                     }
                     chk.visibleDiffPct = 100.0 * changed / groundPx.Length;
                     chk.shadowDiffPct = 100.0 * darkened / groundPx.Length;
+                    if (treePxCnt > 0)
+                    {
+                        chk.avgTreeR = sumR / treePxCnt;
+                        chk.avgTreeG = sumG / treePxCnt;
+                        chk.avgTreeB = sumB / treePxCnt;
+                        chk.avgTreeLum = (chk.avgTreeR + chk.avgTreeG + chk.avgTreeB) / 3.0;
+                    }
                     UnityEngine.Debug.Log(string.Format(CultureInfo.InvariantCulture,
-                        "CS1TurboLab TreeBundle {0} {1}: visible={2:F2}% shadow={3:F2}%", pathName, modeName, chk.visibleDiffPct, chk.shadowDiffPct));
+                        "CS1TurboLab TreeBundle {0} {1}: visible={2:F2}% shadow={3:F2}% treeRGB=({4:F1},{5:F1},{6:F1}) lum={7:F1}",
+                        pathName, modeName, chk.visibleDiffPct, chk.shadowDiffPct, chk.avgTreeR, chk.avgTreeG, chk.avgTreeB, chk.avgTreeLum));
                 }
                 _treeChecks.Add(chk);
                 yield return null;
             }
         }
+
+        _cam.allowHDR = savedHdr;
+        _sun.intensity = savedSunInt;
+        RenderSettings.ambientLight = savedAmb;
     }
 
     private bool IsModeSupported(int mode)
@@ -760,8 +818,9 @@ public class InstancingLabRunner : MonoBehaviour
             TreeRenderCheck c = _treeChecks[i];
             string comma = (i < _treeChecks.Count - 1) ? "," : "";
             sb.AppendLine(string.Format(ci,
-                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"visible_diff_pct\":{3:F2},\"shadow_diff_pct\":{4:F2},\"png\":\"{5}\"}}{6}",
-                c.pathName, c.modeName, c.supported.ToString().ToLower(), c.visibleDiffPct, c.shadowDiffPct, c.pngFile, comma));
+                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"visible_diff_pct\":{3:F2},\"shadow_diff_pct\":{4:F2},\"avg_tree_lum\":{5:F1},\"avg_tree_r\":{6:F1},\"avg_tree_g\":{7:F1},\"avg_tree_b\":{8:F1},\"png\":\"{9}\"}}{10}",
+                c.pathName, c.modeName, c.supported.ToString().ToLower(), c.visibleDiffPct, c.shadowDiffPct,
+                c.avgTreeLum, c.avgTreeR, c.avgTreeG, c.avgTreeB, c.pngFile, comma));
         }
         sb.AppendLine("  ]");
         sb.AppendLine("}");

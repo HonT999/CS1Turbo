@@ -114,6 +114,7 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 4.5
+            #pragma multi_compile_prepassfinal
             #pragma multi_compile_fog
             #include "UnityCG.cginc"
 
@@ -206,9 +207,13 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
                 #endif
 
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(normalize(i.worldNormal), 1.0)));
-                fixed3 col = albedo * (light.rgb * atlasShadow + ambient) + light.a * 0.04;
+                half3 col = albedo * (light.rgb * atlasShadow + ambient) + light.a * 0.04;
                 UNITY_APPLY_FOG(i.fogCoord, col);
-                return fixed4(saturate(col), 1.0);
+                #if defined(UNITY_HDR_ON)
+                    return half4(max(half3(0.0, 0.0, 0.0), col), 1.0);
+                #else
+                    return fixed4(saturate(col), 1.0);
+                #endif
             }
             ENDCG
         }

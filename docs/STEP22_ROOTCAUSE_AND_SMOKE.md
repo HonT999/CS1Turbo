@@ -166,3 +166,25 @@ First live Forest `-NearOnly` smoke capture (`benchmarks/backup/TreeInstancerSmo
   Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -PoseName Forest -CaptureScreenshots
   ```
+
+## 7. Live Forest `-NearOnly` Smoke `b6caf078186c` — Geometry/Shadows OK + HDR `UNITY_HDR_ON` Fix
+
+Second live Forest `-NearOnly` smoke capture (`benchmarks/backup/TreeInstancerSmoke/b6caf078186c`, saved `CS1Turbo_DiagCamera_Forest.json`):
+- **Major Milestone Achieved:**
+  - All **`108` near trees rendered at exact positions, exact leaf cutouts, and exact ground shadows** in **`2` Indirect draw calls** (`TreeManager.default`: `108 -> 2`, `real_submissions`: `140 -> 34`, `total_real_submissions`: `320 -> 215`).
+  - `3/3` non-readable prefabs registered cleanly with exact textures logged: `Alder01` (`AlderNew_D` DXT1 + `Alder01-Alder-xyca` DXT5, `hasCutoff=False`), `Beech01low` (`Beech_newD` DXT1 + `Beech01low-Alder-xyca` DXT5), `Bush02` (`Beech_D` DXT1 + `Bush02-Alder-xyca` DXT5), all `prefabLayer=15`, `treeMgrLayer=15`, `camPath=DeferredLighting`.
+  - `fallbacks_by_reason`: `outside_window=0`, `lod_disabled=506` (`== vanilla_fallbacks`), all other buckets `0`; `flush_errors=0`, `tripped=false`.
+  - `SMOKE_OFF exit -1073741819`, **`SMOKE_ON exit 1`** (clean on `SMOKE_ON`!).
+- **Visual Defect Caught (`VisualDiff(day=11.6, night=18.95)`):**
+  - Trees were **electric blue/purple by day** and **glowing white at night** (`Step 2` held back pending visual parity!).
+  - **Root cause:** `PREPASSFINAL` lacked `#pragma multi_compile_prepassfinal`, so Unity never compiled the `UNITY_HDR_ON` variant for CS1's HDR `DeferredLighting` `_LightBuffer` and ran `-log2(linear_HDR_light)` instead (`-log2(0.02) ≈ +5.6` -> blinding white at night; low blue vs high red/green -> electric blue/purple by day!). In addition, Near `ComputeBuffer` tints needed `GammaToLinear` in Linear color space (matching vanilla `MaterialPropertyBlock.SetColor`), and bark (`colorMask=0`) needed luminance-preserving `instLum`.
+- **Fixes Applied (`v1.3-step22-hdr-fix-checkpoint`):**
+  1. Added `#pragma multi_compile_prepassfinal` + HDR-safe output (`#if defined(UNITY_HDR_ON) return half4(max(0, col), 1);`) to `CS1Turbo_TreeNearIndirect.shader`, `CS1Turbo_TreeNearDMI.shader`, and proactively to `CS1Turbo_TreeLodIndirect.shader`.
+  2. Added luminance-preserving bark tint (`instLum = dot(instCol, (0.299, 0.587, 0.114))`) in `PREPASSFINAL`, `DEFERRED`, and `FORWARDBASE`.
+  3. Updated `TreeInstancer.cs` to apply zero-alloc `GammaToLinear` on Near `ColorWind` when `QualitySettings.activeColorSpace == ColorSpace.Linear`, and log `hdr` + `colorSpace` in the cold-path prefab line.
+  4. Rebuilt `cs1turbo-trees-win.bundle` (`21,847 B`, SHA256 `B7B777B8…ABA1`, `0` errors/warnings) and verified **exact HDR Day green (`RGB 54.9/116.5/40.2`, `lum=70.5`, matching SDR `70.5`)** and **dark HDR Night (no white glow)** on RX 6500 XT.
+- **Next Live Command (re-uses saved `CS1Turbo_DiagCamera_Forest.json` automatically on F8):**
+  ```powershell
+  Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+  powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -PoseName Forest -CaptureScreenshots
+  ```

@@ -130,6 +130,7 @@ namespace CS1Turbo.Optimizations
 
         // Runtime state
         private static BackendKind _backend = BackendKind.None;
+        private static bool _isLinearColorSpace = true;
         private static bool _runtimeEnabled = false;
         private static bool _lodEnabled = true;
         private static bool _isPatched = false;
@@ -449,6 +450,7 @@ namespace CS1Turbo.Optimizations
             bool suppInst = SystemInfo.supportsInstancing;
             bool suppComp = SystemInfo.supportsComputeShaders;
             int sl = SystemInfo.graphicsShaderLevel;
+            try { _isLinearColorSpace = (QualitySettings.activeColorSpace == ColorSpace.Linear); } catch { _isLinearColorSpace = true; }
 
             if (!_bundleOk || !suppInst)
             {
@@ -876,9 +878,18 @@ namespace CS1Turbo.Optimizations
                 arr[c].PosScale.z = position.z;
                 arr[c].PosScale.w = scale;
                 Color dc = _prefabs[slotIdx].DefaultColor;
-                arr[c].ColorWind.x = dc.r * brightness;
-                arr[c].ColorWind.y = dc.g * brightness;
-                arr[c].ColorWind.z = dc.b * brightness;
+                if (_isLinearColorSpace)
+                {
+                    arr[c].ColorWind.x = GammaToLinear(dc.r * brightness);
+                    arr[c].ColorWind.y = GammaToLinear(dc.g * brightness);
+                    arr[c].ColorWind.z = GammaToLinear(dc.b * brightness);
+                }
+                else
+                {
+                    arr[c].ColorWind.x = dc.r * brightness;
+                    arr[c].ColorWind.y = dc.g * brightness;
+                    arr[c].ColorWind.z = dc.b * brightness;
+                }
                 arr[c].ColorWind.w = wind;
                 arr[c].IndexRuined.x = objectIndex.x;
                 arr[c].IndexRuined.y = objectIndex.y;
@@ -1253,6 +1264,8 @@ namespace CS1Turbo.Optimizations
                 int tmLayer = TreeManager.exists ? TreeManager.instance.m_treeLayer : -1;
                 string camPath = "null";
                 int camMask = 0;
+                bool camHdr = false;
+                string colorSpaceStr = "unknown";
                 try
                 {
                     Camera mc = Camera.main;
@@ -1260,7 +1273,14 @@ namespace CS1Turbo.Optimizations
                     {
                         camPath = mc.actualRenderingPath.ToString();
                         camMask = mc.cullingMask;
+                        camHdr = mc.allowHDR;
                     }
+                }
+                catch { }
+                try
+                {
+                    _isLinearColorSpace = (QualitySettings.activeColorSpace == ColorSpace.Linear);
+                    colorSpaceStr = QualitySettings.activeColorSpace.ToString();
                 }
                 catch { }
                 SafetyGuard.Log("TreeInstancer prefab REGISTERED: name=" + (info.name ?? "<null>") +
@@ -1279,7 +1299,9 @@ namespace CS1Turbo.Optimizations
                     ", prefabLayer=" + info.m_prefabDataLayer +
                     ", treeMgrLayer=" + tmLayer +
                     ", camPath=" + camPath +
-                    ", camMask=" + camMask);
+                    ", camMask=" + camMask +
+                    ", hdr=" + camHdr +
+                    ", colorSpace=" + colorSpaceStr);
             }
 
             _prefabs[slotIdx] = slot;

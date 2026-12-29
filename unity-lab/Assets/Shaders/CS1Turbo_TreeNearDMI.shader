@@ -114,6 +114,7 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
             #pragma fragment frag
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #pragma multi_compile_prepassfinal
             #pragma multi_compile_fog
             #include "UnityCG.cginc"
 
@@ -181,16 +182,22 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
                 float disableRuined = UNITY_ACCESS_INSTANCED_PROP(_DisableRuined);
                 float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.localY)), 1.0, saturate(disableRuined));
-                fixed3 albedo = tex.rgb * lerp(fixed3(1.0, 1.0, 1.0), instCol.rgb, colorMask) * rootAO;
+                float instLum = dot(instCol.rgb, float3(0.299, 0.587, 0.114));
+                fixed3 tint = lerp(fixed3(instLum, instLum, instLum), instCol.rgb, colorMask);
+                fixed3 albedo = tex.rgb * tint * rootAO;
                 half4 light = tex2Dproj(_LightBuffer, UNITY_PROJ_COORD(i.lightUV));
                 #if !defined(UNITY_HDR_ON)
                     light = -log2(max(light, 1e-5));
                 #endif
                 float3 wn = normalize(i.worldNormal);
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
-                fixed3 col = albedo * (light.rgb + ambient) + light.a * 0.05;
+                half3 col = albedo * (light.rgb + ambient) + light.a * 0.05;
                 UNITY_APPLY_FOG(i.fogCoord, col);
-                return fixed4(saturate(col), 1.0);
+                #if defined(UNITY_HDR_ON)
+                    return half4(max(half3(0.0, 0.0, 0.0), col), 1.0);
+                #else
+                    return fixed4(saturate(col), 1.0);
+                #endif
             }
             ENDCG
         }
@@ -286,7 +293,9 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
                 float disableRuined = UNITY_ACCESS_INSTANCED_PROP(_DisableRuined);
                 float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.localY)), 1.0, saturate(disableRuined));
-                half3 albedo = tex.rgb * lerp(fixed3(1.0, 1.0, 1.0), instCol.rgb, colorMask) * rootAO;
+                float instLum = dot(instCol.rgb, float3(0.299, 0.587, 0.114));
+                fixed3 tint = lerp(fixed3(instLum, instLum, instLum), instCol.rgb, colorMask);
+                half3 albedo = tex.rgb * tint * rootAO;
                 float3 wn = ApplyXycaNormal(normalize(i.worldNormal), xyca.rg, _HasXycaMap);
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
 
@@ -394,7 +403,9 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
                 float disableRuined = UNITY_ACCESS_INSTANCED_PROP(_DisableRuined);
                 float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.localY)), 1.0, saturate(disableRuined));
-                fixed3 albedo = tex.rgb * lerp(fixed3(1.0, 1.0, 1.0), instCol.rgb, colorMask) * rootAO;
+                float instLum = dot(instCol.rgb, float3(0.299, 0.587, 0.114));
+                fixed3 tint = lerp(fixed3(instLum, instLum, instLum), instCol.rgb, colorMask);
+                fixed3 albedo = tex.rgb * tint * rootAO;
                 float3 wn = ApplyXycaNormal(normalize(i.worldNormal), xyca.rg, _HasXycaMap);
                 float ndl = max(0.0, dot(wn, normalize(_WorldSpaceLightPos0.xyz)));
                 fixed shadow = SHADOW_ATTENUATION(i);
