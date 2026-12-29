@@ -107,6 +107,7 @@ namespace CS1Turbo.Optimizations
         public bool VisibilityControlDetected { get { return _compat.VisibilityControlDetected; } }
         public bool PropControlDetected { get { return _compat.PropControlDetected; } }
         public bool LightAndShadeDetected { get { return _compat.LightAndShadeDetected; } }
+        public bool AcmeDetected { get { return _compat.AcmeDetected; } }
         public bool FpsBoosterDetected { get { return _compat.FpsBoosterDetected; } }
 
         public bool IsUlodCompatActive(TurboConfig cfg)
@@ -139,6 +140,16 @@ namespace CS1Turbo.Optimizations
             return ModCompatRegistry.IsDynResOwnedExternally(cfg, _compat);
         }
 
+        public bool IsFarClipCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsFarClipOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsShadowDistanceCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsShadowDistanceOwnedExternally(cfg, _compat);
+        }
+
         public bool IsMoreFpsCompatActive(TurboConfig cfg)
         {
             return ModCompatRegistry.IsMoreFpsOwnedExternally(cfg, _compat);
@@ -166,6 +177,7 @@ namespace CS1Turbo.Optimizations
             _compat.ThemeMixerDetected = scanned.ThemeMixerDetected;
             _compat.LightAndShadeDetected = scanned.LightAndShadeDetected;
             _compat.OtherLightingModDetected = scanned.OtherLightingModDetected;
+            _compat.AcmeDetected = scanned.AcmeDetected;
             _compat.FpsBoosterDetected = scanned.FpsBoosterDetected;
             _compat.MoreFpsDetected = scanned.MoreFpsDetected;
             _compat.McsbDetected = scanned.McsbDetected;
@@ -183,6 +195,7 @@ namespace CS1Turbo.Optimizations
                     ", ThemeMixer=" + _compat.ThemeMixerDetected +
                     ", LightAndShade=" + _compat.LightAndShadeDetected +
                     ", OtherLighting=" + _compat.OtherLightingModDetected +
+                    ", ACME=" + _compat.AcmeDetected +
                     ", FPSBooster=" + _compat.FpsBoosterDetected +
                     ", MoreFPS=" + _compat.MoreFpsDetected +
                     ", MCSB=" + _compat.McsbDetected);
@@ -439,11 +452,13 @@ namespace CS1Turbo.Optimizations
             bool shadowLightCompat = IsShadowLightingCompatActive(cfg);
             bool lodCompat = IsLodVisibilityCompatActive(cfg);
             bool propCompat = IsPropVisibilityCompatActive(cfg);
+            bool farClipCompat = IsFarClipCompatActive(cfg);
 
             // Release Turbo ownership flags immediately if an external mod now owns a domain (never overwrite external values).
             if (shadowLightCompat) ReleaseShadowLightingOwnership();
             if (lodCompat) ReleaseLodVisibilityOwnership();
             else if (propCompat) ReleasePropVisibilityOwnership();
+            if (farClipCompat) ReleaseFarClipOwnership();
 
             // 1. PCIe 3.0 x4 / async upload tuning (safe across lighting/LOD mods)
             if (cfg.EnablePcieUploadTuning && !SafetyGuard.IsTripped("GpuOptimizer.PcieUpload"))
@@ -548,15 +563,18 @@ namespace CS1Turbo.Optimizations
                     RestoreLayerCull();
                 }
 
-                if (cfg.EnableFarClipTrim)
+                if (!farClipCompat)
                 {
-                    EnsureFarClipCaptured(cam);
-                    cam.farClipPlane = Mathf.Min(_origFarClipPlane, cfg.FarClipDistance);
-                    _appliedFarClip = true;
-                }
-                else if (_appliedFarClip)
-                {
-                    RestoreFarClip();
+                    if (cfg.EnableFarClipTrim)
+                    {
+                        EnsureFarClipCaptured(cam);
+                        cam.farClipPlane = Mathf.Min(_origFarClipPlane, cfg.FarClipDistance);
+                        _appliedFarClip = true;
+                    }
+                    else if (_appliedFarClip)
+                    {
+                        RestoreFarClip();
+                    }
                 }
             });
 
@@ -653,7 +671,7 @@ namespace CS1Turbo.Optimizations
                 }
             }
 
-            if (!shadowLightCompat && !lodCompat && !cfg.EnableSmartShadows && _appliedShadowDist)
+            if (!shadowLightCompat && !lodCompat && !farClipCompat && !cfg.EnableSmartShadows && _appliedShadowDist)
                 RestoreShadowDistance();
             if (!shadowLightCompat && !cfg.EnableSmartShadows && _appliedShadowCascades)
                 RestoreShadowCascades();
@@ -673,20 +691,22 @@ namespace CS1Turbo.Optimizations
             }
 
             bool lodCompat = IsLodVisibilityCompatActive(cfg);
+            bool farClipCompat = IsFarClipCompatActive(cfg);
+            bool shadowDistBlocked = lodCompat || farClipCompat;
             if (!cfg.Enabled || !cfg.EnableSmartShadows)
             {
-                if (!lodCompat && _appliedShadowDist) RestoreShadowDistance();
+                if (!shadowDistBlocked && _appliedShadowDist) RestoreShadowDistance();
                 if (_appliedShadowCascades) RestoreShadowCascades();
                 return;
             }
-            if (lodCompat && _appliedShadowDist)
+            if (shadowDistBlocked && _appliedShadowDist)
             {
                 _appliedShadowDist = false;
             }
 
             try
             {
-                ApplyFrameShadows(cfg, lodCompat);
+                ApplyFrameShadows(cfg, shadowDistBlocked);
                 SafetyGuard.RecordSuccess("GpuOptimizer.Shadows");
             }
             catch (Exception ex) { SafetyGuard.RecordError("GpuOptimizer.Shadows", ex); }
@@ -787,7 +807,10 @@ namespace CS1Turbo.Optimizations
                     foreach (KeyValuePair<PropInfo, Vector2> kv in _origPropLod)
                     {
                         if (kv.Key == null) continue;
-                        kv.Key.m_lodRenderDistance = Mathf.Max(40f, kv.Value.x * propLodMult);
+                        // Preserve 0f m_lodRenderDistance used by decals / no-LOD surface props.
+                        kv.Key.m_lodRenderDistance = kv.Value.x > 0f
+                            ? Mathf.Max(Mathf.Min(kv.Value.x, 40f), kv.Value.x * propLodMult)
+                            : 0f;
                         float maxDist = propMaxMult >= 1.0f
                             ? (kv.Value.y * propMaxMult)
                             : Mathf.Max(Mathf.Min(kv.Value.y, 180f), kv.Value.y * propMaxMult);
@@ -970,6 +993,12 @@ namespace CS1Turbo.Optimizations
             _lastAppliedPropMaxMult = -1f;
         }
 
+        private void ReleaseFarClipOwnership()
+        {
+            _appliedFarClip = false;
+            _appliedShadowDist = false;
+        }
+
         private void RestoreAsyncUpload()
         {
             if (!_appliedAsyncUpload || !_capturedAsyncUpload) return;
@@ -1104,34 +1133,37 @@ namespace CS1Turbo.Optimizations
             bool shadowLightCompat = IsShadowLightingCompatActive(cfg);
             bool lodCompat = IsLodVisibilityCompatActive(cfg);
             bool propCompat = IsPropVisibilityCompatActive(cfg);
+            bool farClipCompat = IsFarClipCompatActive(cfg);
 
             // Golden Rollback Rule: release ownership flags for externally-owned domains WITHOUT writing over them.
             if (shadowLightCompat) ReleaseShadowLightingOwnership();
             if (lodCompat) ReleaseLodVisibilityOwnership();
             else if (propCompat) ReleasePropVisibilityOwnership();
+            if (farClipCompat) ReleaseFarClipOwnership();
 
             // Always safe for Turbo-owned non-conflicting properties
-            RestoreAsyncUpload();
-            RestoreFarClip();
-            RestoreMasterTextureLimit();
+            if (_appliedAsyncUpload) RestoreAsyncUpload();
+            if (!farClipCompat && _appliedFarClip) RestoreFarClip();
+            if (_appliedMasterTextureLimit) RestoreMasterTextureLimit();
 
             if (!shadowLightCompat)
             {
-                RestoreShadowCascades();
-                RestoreSoftParticles();
-                RestorePostFx();
-                RestorePixelLight();
-                RestoreReflectionProbes();
-                RestoreSoftVegetation();
-                RestoreShadowResolution();
+                if (_appliedShadowCascades) RestoreShadowCascades();
+                if (_appliedSoftParticles) RestoreSoftParticles();
+                if (_appliedPostFx) RestorePostFx();
+                if (_appliedPixelLightCount) RestorePixelLight();
+                if (_appliedReflectionProbes) RestoreReflectionProbes();
+                if (_appliedSoftVegetation) RestoreSoftVegetation();
+                if (_appliedShadowResolution) RestoreShadowResolution();
             }
 
             if (!lodCompat)
             {
-                if (!shadowLightCompat) RestoreShadowDistance();
-                RestoreLodBias();
-                RestoreLayerCull();
-                RestorePrefabLod(true, !propCompat);
+                if (!shadowLightCompat && !farClipCompat && _appliedShadowDist) RestoreShadowDistance();
+                if (_appliedLodBias) RestoreLodBias();
+                if (_appliedLayerCull) RestoreLayerCull();
+                if (_appliedBuildingLod || _appliedTreeLod || _appliedPropLod || _appliedVehicleLod || _appliedBuildingMaxPropDist)
+                    RestorePrefabLod(true, !propCompat);
             }
         }
     }

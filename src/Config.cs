@@ -53,7 +53,7 @@ namespace CS1Turbo
         public int ShadowCascades = 2;
         public float ShadowCascade2Split = 0.30f;
         public bool EnableLayerCulling = true;
-        public float PropCullDistance = 800f;
+        public float PropCullDistance = 1000f;
         public float CitizenCullDistance = 260f;
         public float VehicleCullDistance = 1000f;
         public bool EnableLodTuning = true;
@@ -67,6 +67,7 @@ namespace CS1Turbo
         public bool CompatPropControl = false;
         public bool CompatRenderIt = false;
         public bool CompatLightAndShade = false;
+        public bool CompatAcme = false;
 
         // Phase A opt-ins are preserved except in Vanilla; Balanced also resets Safe Mode.
         public bool EnableUiGcReduction = false;
@@ -409,7 +410,7 @@ namespace CS1Turbo
                 ShadowCascades = 2;
                 ShadowCascade2Split = 0.30f;
                 EnableLayerCulling = true;
-                PropCullDistance = 800f;
+                PropCullDistance = 1000f;
                 CitizenCullDistance = 260f;
                 VehicleCullDistance = 1000f;
                 TreeCullDistance = 2200f;

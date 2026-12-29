@@ -86,8 +86,9 @@ namespace CS1Turbo
             bool lodCompat = gpu != null && gpu.IsLodVisibilityCompatActive(cfg);
             bool propCompat = gpu != null && gpu.IsPropVisibilityCompatActive(cfg);
             bool shadowLightCompat = gpu != null && gpu.IsShadowLightingCompatActive(cfg);
+            bool farClipCompat = gpu != null && gpu.IsFarClipCompatActive(cfg);
             bool dynResCompat = gpu != null && gpu.IsDynResCompatActive(cfg);
-            bool lockShd = cfg.LockShadowDistance || lodCompat || shadowLightCompat;
+            bool lockShd = cfg.LockShadowDistance || lodCompat || shadowLightCompat || farClipCompat;
             bool lockCascades = cfg.LockShadowQuality || shadowLightCompat;
             bool lockLod = cfg.LockLodBias || lodCompat || propCompat;
             bool lockRes = cfg.LockResolutionScale || dynResCompat || !cfg.EnableDynamicResolution;
@@ -110,9 +111,9 @@ namespace CS1Turbo
 
             if (gpu != null)
             {
-                gpu.AdaptiveShadowDistMult = shadowMult;
-                gpu.AdaptiveLodMult = lodMult;
-                gpu.AdaptiveShadowCascadesOverride = cascadeOverride;
+                if (!lockShd) gpu.AdaptiveShadowDistMult = shadowMult;
+                if (!lockLod) gpu.AdaptiveLodMult = lodMult;
+                if (!lockCascades) gpu.AdaptiveShadowCascadesOverride = cascadeOverride;
                 if (cfg.Enabled) gpu.ApplyStaticSettings(cfg);
             }
             if (dynRes != null && !dynResCompat && cfg.EnableDynamicResolution)

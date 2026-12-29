@@ -229,7 +229,7 @@ namespace CS1Turbo.UI
             if (gpu != null) GUILayout.Label(gpu.GetOwnershipSummary(cfg));
             GUILayout.Label("FPS Booster: " + ((gpu != null && gpu.FpsBoosterDetected) ? "[detected - compatible]" : "not detected"));
             bool compatChanged = false;
-            bool detectedMods = gpu != null && (gpu.RenderItDetected || gpu.RenderItPlusDetected || gpu.VisibilityControlDetected || gpu.PropControlDetected || gpu.UlodDetected || gpu.ThemeMixerDetected || gpu.LightAndShadeDetected || gpu.DynamicResModDetected || gpu.MoreFpsDetected || gpu.McsbDetected || gpu.FpsBoosterDetected);
+            bool detectedMods = gpu != null && (gpu.RenderItDetected || gpu.RenderItPlusDetected || gpu.VisibilityControlDetected || gpu.PropControlDetected || gpu.UlodDetected || gpu.ThemeMixerDetected || gpu.LightAndShadeDetected || gpu.AcmeDetected || gpu.DynamicResModDetected || gpu.MoreFpsDetected || gpu.McsbDetected || gpu.FpsBoosterDetected);
             b = GUILayout.Toggle(cfg.AutoDetectCompatMods, " Auto-detect Compatible Mods" + (detectedMods ? " [detected]" : ""));
             if (b != cfg.AutoDetectCompatMods) { cfg.AutoDetectCompatMods = b; compatChanged = true; }
             b = GUILayout.Toggle(cfg.CompatRenderIt, " Render It! / Render It! Plus Compat" + ((gpu != null && (gpu.RenderItDetected || gpu.RenderItPlusDetected)) ? " [detected]" : ""));
@@ -244,6 +244,8 @@ namespace CS1Turbo.UI
             if (b != cfg.CompatThemeMixer) { cfg.CompatThemeMixer = b; compatChanged = true; }
             b = GUILayout.Toggle(cfg.CompatLightAndShade, " Light and Shade Compat" + ((gpu != null && gpu.LightAndShadeDetected) ? " [detected]" : ""));
             if (b != cfg.CompatLightAndShade) { cfg.CompatLightAndShade = b; compatChanged = true; }
+            b = GUILayout.Toggle(cfg.CompatAcme, " ACME Camera Mod Compat" + ((gpu != null && gpu.AcmeDetected) ? " [detected]" : "") + " (keeps draw/shadow dist)");
+            if (b != cfg.CompatAcme) { cfg.CompatAcme = b; compatChanged = true; }
             b = GUILayout.Toggle(cfg.CompatDynamicResolution, " Dynamic Resolution Mod Compat" + ((gpu != null && (gpu.DynamicResModDetected || gpu.RenderItPlusDetected)) ? " [detected]" : ""));
             if (b != cfg.CompatDynamicResolution) { cfg.CompatDynamicResolution = b; compatChanged = true; }
             b = GUILayout.Toggle(cfg.CompatMoreFps, " MOREFPS Compat" + ((gpu != null && gpu.MoreFpsDetected) ? " [detected]" : ""));
