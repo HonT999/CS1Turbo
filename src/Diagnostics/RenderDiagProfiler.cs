@@ -138,6 +138,16 @@ namespace CS1Turbo.Diagnostics
         private static long _startSscKeptCitizenLod;
         private static long _startSscSkippedPropNearFlat;
         private static long _startSscKeptPropNear;
+        private static long _startNlcHits;
+        private static long _startNlcMisses;
+        private static long _startNlcEmptySkips;
+        private static long _startNlcBypasses;
+        private static long _startNlcMismatches;
+        private static long _startNlcEvictions;
+        private static long _startNlcInvalidations;
+        private static long _startNnoKept;
+        private static long _startNnoCulledDist;
+        private static long _startNnoCulledVp;
 
         // Zero-alloc NetManager sub-zone breakdown counters (primitive longs, reset per capture)
         private static long _netLaneCalls = 0;
@@ -718,7 +728,7 @@ namespace CS1Turbo.Diagnostics
                 typeof(bool),
                 typeof(bool),
                 typeof(bool)
-            }, "Pre_BuildingProps", "Fin_BuildingProps");
+            }, "Pre_BuildingProps", "Fin_BuildingProps", Priority.First);
             PatchZone(harmony, typeof(TreeManager), "BeginRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
                 "Pre_TreeBegin", "Fin_TreeBegin");
             PatchZone(harmony, typeof(TreeManager), "EndRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
@@ -765,7 +775,7 @@ namespace CS1Turbo.Diagnostics
                 typeof(Vector4),
                 typeof(RenderManager.Instance).MakeByRefType(),
                 typeof(int).MakeByRefType()
-            }, "Pre_NetLane", "Fin_NetLane");
+            }, "Pre_NetLane", "Fin_NetLane", Priority.First);
             PatchZone(harmony, typeof(NetSegment), "RenderLod", new Type[]
             {
                 typeof(RenderManager.CameraInfo),
@@ -782,7 +792,7 @@ namespace CS1Turbo.Diagnostics
             {
                 typeof(RenderManager.CameraInfo),
                 typeof(RenderManager.Instance).MakeByRefType()
-            }, "Pre_NetRenderName", "Fin_NetRenderName");
+            }, "Pre_NetRenderName", "Fin_NetRenderName", Priority.First);
             PatchZone(harmony, typeof(VehicleManager), "EndRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
                 "Pre_VehicleEnd", "Fin_VehicleEnd");
             PatchZone(harmony, typeof(CitizenManager), "EndRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
@@ -813,6 +823,11 @@ namespace CS1Turbo.Diagnostics
 
         private static void PatchZone(Harmony harmony, Type targetType, string methodName, Type[] paramTypes, string prefixName, string finalizerName)
         {
+            PatchZone(harmony, targetType, methodName, paramTypes, prefixName, finalizerName, Priority.Normal);
+        }
+
+        private static void PatchZone(Harmony harmony, Type targetType, string methodName, Type[] paramTypes, string prefixName, string finalizerName, int prefixPriority)
+        {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
             try
             {
@@ -824,7 +839,9 @@ namespace CS1Turbo.Diagnostics
                 }
                 MethodInfo pre = typeof(RenderDiagProfiler).GetMethod(prefixName, BindingFlags.Static | BindingFlags.NonPublic);
                 MethodInfo fin = typeof(RenderDiagProfiler).GetMethod(finalizerName, BindingFlags.Static | BindingFlags.NonPublic);
-                harmony.Patch(target, new HarmonyMethod(pre), null, null, new HarmonyMethod(fin));
+                HarmonyMethod preHm = new HarmonyMethod(pre);
+                preHm.priority = prefixPriority;
+                harmony.Patch(target, preHm, null, null, new HarmonyMethod(fin));
             }
             catch (Exception ex)
             {
@@ -1469,6 +1486,16 @@ namespace CS1Turbo.Diagnostics
             _startSscKeptCitizenLod = SelectiveShadowCaster.KeptCitizenLod;
             _startSscSkippedPropNearFlat = SelectiveShadowCaster.SkippedPropNearFlat;
             _startSscKeptPropNear = SelectiveShadowCaster.KeptPropNear;
+            _startNlcHits = NetLaneCache.CacheHits;
+            _startNlcMisses = NetLaneCache.CacheMisses;
+            _startNlcEmptySkips = NetLaneCache.EmptySkips;
+            _startNlcBypasses = NetLaneCache.Bypasses;
+            _startNlcMismatches = NetLaneCache.FingerprintMismatches;
+            _startNlcEvictions = NetLaneCache.Evictions;
+            _startNlcInvalidations = NetLaneCache.Invalidations;
+            _startNnoKept = NetNameOverlayCull.KeptCount;
+            _startNnoCulledDist = NetNameOverlayCull.CulledDistanceCount;
+            _startNnoCulledVp = NetNameOverlayCull.CulledViewportCount;
             _netLaneCalls = 0;
             _netLaneEmptyCalls = 0;
             _netLaneWithPropsCalls = 0;
@@ -1695,6 +1722,7 @@ namespace CS1Turbo.Diagnostics
             // Opt-in GPU Tree Instancer snapshot (0 hot-path allocs)
             WriteTreeInstancerJson(json, ci);
             json.AppendLine(",");
+            WriteNetOptJson(json, ci);
             WriteSelectiveShadowCasterJson(json, ci);
 
             json.AppendLine("}");
@@ -2063,6 +2091,35 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("  },");
         }
 
+        private static void WriteNetOptJson(StringBuilder json, CultureInfo ci)
+        {
+            long dCulledDist = NetNameOverlayCull.CulledDistanceCount - _startNnoCulledDist;
+            long dCulledVp = NetNameOverlayCull.CulledViewportCount - _startNnoCulledVp;
+            json.AppendLine("  \"net_lane_cache\": {");
+            json.AppendLine("    \"enabled\": " + (NetLaneCache.IsRuntimeEnabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (NetLaneCache.IsPatched ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (NetLaneCache.IsTripped ? "true" : "false") + ",");
+            json.AppendLine("    \"hits_delta\": " + (NetLaneCache.CacheHits - _startNlcHits).ToString(ci) + ",");
+            json.AppendLine("    \"misses_delta\": " + (NetLaneCache.CacheMisses - _startNlcMisses).ToString(ci) + ",");
+            json.AppendLine("    \"empty_skips_delta\": " + (NetLaneCache.EmptySkips - _startNlcEmptySkips).ToString(ci) + ",");
+            json.AppendLine("    \"bypasses_delta\": " + (NetLaneCache.Bypasses - _startNlcBypasses).ToString(ci) + ",");
+            json.AppendLine("    \"fingerprint_mismatches_delta\": " + (NetLaneCache.FingerprintMismatches - _startNlcMismatches).ToString(ci) + ",");
+            json.AppendLine("    \"evictions_delta\": " + (NetLaneCache.Evictions - _startNlcEvictions).ToString(ci) + ",");
+            json.AppendLine("    \"invalidations_delta\": " + (NetLaneCache.Invalidations - _startNlcInvalidations).ToString(ci) + ",");
+            json.AppendLine("    \"cached_lanes\": " + NetLaneCache.CachedLaneCount.ToString(ci) + ",");
+            json.AppendLine("    \"cached_entries\": " + NetLaneCache.CachedEntryCount.ToString(ci));
+            json.AppendLine("  },");
+            json.AppendLine("  \"net_name_cull\": {");
+            json.AppendLine("    \"enabled\": " + (NetNameOverlayCull.IsRuntimeEnabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (NetNameOverlayCull.IsPatched ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (NetNameOverlayCull.IsTripped ? "true" : "false") + ",");
+            json.AppendLine("    \"kept_delta\": " + (NetNameOverlayCull.KeptCount - _startNnoKept).ToString(ci) + ",");
+            json.AppendLine("    \"culled_distance_delta\": " + dCulledDist.ToString(ci) + ",");
+            json.AppendLine("    \"culled_viewport_delta\": " + dCulledVp.ToString(ci) + ",");
+            json.AppendLine("    \"culled_total_delta\": " + (dCulledDist + dCulledVp).ToString(ci));
+            json.AppendLine("  },");
+        }
+
         private static void WriteSelectiveShadowCasterJson(StringBuilder json, CultureInfo ci)
         {
             long propLod = SelectiveShadowCaster.SkippedPropLod - _startSscSkippedPropLod;
@@ -2096,6 +2153,8 @@ namespace CS1Turbo.Diagnostics
                 int ti = cfg.EnableTreeInstancer ? (cfg.EnableTreeInstancerLod ? 2 : 1) : 0;
                 int allSrc = cfg.EnableTreeInstancerAllSources ? 1 : 0;
                 int ssc = cfg.EnableSelectiveShadowCaster ? 1 : 0;
+                int nlc = cfg.EnableNetLaneCache ? 1 : 0;
+                int nno = cfg.EnableNetNameOverlayCull ? 1 : 0;
                 string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -2108,6 +2167,8 @@ namespace CS1Turbo.Diagnostics
                     else if (k == "TI") ti = (v < 0) ? 0 : (v > 2 ? 2 : v);
                     else if (k == "ALLSRC") allSrc = (v != 0) ? 1 : 0;
                     else if (k == "SSC") ssc = (v != 0) ? 1 : 0;
+                    else if (k == "NLC") nlc = (v != 0) ? 1 : 0;
+                    else if (k == "NNO") nno = (v != 0) ? 1 : 0;
                 }
 
                 // In-memory only (never persists to CS1Turbo_Config.xml)
@@ -2116,6 +2177,8 @@ namespace CS1Turbo.Diagnostics
                 cfg.EnableTreeInstancerLod = (ti >= 2);
                 cfg.EnableTreeInstancerAllSources = (ti > 0 && allSrc != 0);
                 cfg.EnableSelectiveShadowCaster = (ssc != 0);
+                cfg.EnableNetLaneCache = (nlc != 0);
+                cfg.EnableNetNameOverlayCull = (nno != 0);
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
@@ -2125,18 +2188,28 @@ namespace CS1Turbo.Diagnostics
                         TreeInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableSelectiveShadowCaster && !SelectiveShadowCaster.IsPatched)
                         SelectiveShadowCaster.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableNetLaneCache && !NetLaneCache.IsPatched)
+                        NetLaneCache.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableNetNameOverlayCull && !NetNameOverlayCull.IsPatched)
+                        NetNameOverlayCull.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                 }
                 BuildingPropsCache.UpdateConfig(cfg);
                 TreeInstancer.UpdateConfig(cfg);
                 SelectiveShadowCaster.UpdateConfig(cfg);
+                NetLaneCache.UpdateConfig(cfg);
+                NetNameOverlayCull.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
                     " ALLSRC=" + allSrc +
                     " SSC=" + ssc +
+                    " NLC=" + nlc +
+                    " NNO=" + nno +
                     " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
                     " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
                     " SSC_PATCHED=" + (SelectiveShadowCaster.IsPatched ? "1" : "0") +
+                    " NLC_PATCHED=" + (NetLaneCache.IsPatched ? "1" : "0") +
+                    " NNO_PATCHED=" + (NetNameOverlayCull.IsPatched ? "1" : "0") +
                     " TI_BACKEND=" + TreeInstancer.ActiveBackendName;
                 SafetyGuard.Log("RENDER_DIAG " + status);
                 WriteDone(status);

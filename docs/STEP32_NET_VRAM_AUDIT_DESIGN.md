@@ -76,3 +76,45 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\DiagNetV
 ```
 
 *(Append `-IncludeOutskirts` to also profile the saved Outskirts pose in the same launch.)*
+
+## 7. Verified Step 3.2a Live Audit Results (`90dc889e2283`)
+
+Run: `benchmarks/backup/NetVramDiag130/90dc889e2283` — Dense Center (`TI+BPC`, `SSC=OFF`, `10s` warmup + `30s` capture, `1×`, `MaximumQuality + CrispNordic`, LS OFF, **`VALID`**).
+
+- **Frame & GPU Pipeline:** `33.56 FPS`, `FrameTimeMs = 29.80 ms` (`P50 = 28.54 ms`, `P99 = 44.04 ms`), `GpuActiveMs = 19.99 ms`, `GpuSpanMs = 29.79 ms`, **`GpuBubbleMs = 9.80 ms`**, `PresentApiMs = 0.85 ms`, `MainCpuExecMs = 12.14 ms`, `MainWaitMs = 17.82 ms`, `OsNonMainCpuMs = 26.68 ms`, `GcGen0Delta = 1`.
+- **`NetManager` Sub-Zone Breakdown:**
+  - `NetManager.EndRendering`: **`3.57 ms`** incl (`1.08 ms` excl)
+  - `NetSegment.RenderInstance` (`516.0/f`): `1.85 ms` incl (`0.71 ms` excl)
+  - **`NetLane.RenderInstance` (`2,068.5/f`):** **`1.02 ms`** excl (`527.3` empty/f, `1,541.2` withProps/f, **`18,590.0` propDefs scanned/f**)
+  - `NetNode.RenderInstance` (`441.8/f`): `0.57 ms` incl (`0.42 ms` excl)
+  - **`NetManager.RenderName` (`150.2/f`):** **`0.36 ms`** excl (`0` nullData/dirty/nullMesh, **`16.0` outside viewport**, **`82.1` beyond `800 m`**, `41.3` at `450–800 m`, `15.7` at `250–450 m`, `11.0` at `100–250 m`, `0` `<100 m`)
+  - `NetNode.RenderLod` (`45.2/f`): `0.17 ms` | `NetSegment.RenderLod` (`57.1/f`): `0.17 ms`
+- **VRAM Residency & PCIe DMA Audit (`26` samples):**
+  - `AdapterDed = 3,926.4 MB` | `AdapterShared = 692.8 MB`
+  - `CitiesDed = 2,300.7 MB` | `CitiesLocal = 1,467.5 MB` | **`CitiesEvicted = 833.2 MB`** (cold-evicted)
+  - **`CitiesNonLocal = CitiesShared = 53.3 MB`** → proves `~640 MB` of adapter `SharedUsage` belongs to **other processes**, not Cities!
+  - **`CitiesGpuCopy = 0.0%` / `AdapterGpuCopy = 0.0%`** → zero active copy-engine PCIe thrashing during steady-state Dense Center camera; the `9.80 ms` `GpuBubble` stems from CPU/GPU frame serialization rather than active PCIe streaming.
+- **OS Thread Attribution Breakthrough:**
+  - **`tid 18244` (`15.47 ms/f`, 78% kernel) = `mono.dll+0x15892C`** — managed simulation/sync thread, **NOT** the DX11 RenderThread!
+  - **`tid 27212` (`12.09 ms/f`, main) = `Cities.exe+0xA16A54`**
+  - **`tid 316` (`4.20 ms/f`) = `Cities.exe+0x6E1E40`** (actual Unity RenderThread)
+  - **`tid 9648` (`1.82 ms/f`) = `amdxx64.dll+0xDA7D30`** (AMD DX11 driver worker)
+- **Live Building & Vehicle LOD Shader Census:**
+  - **`Vehicles LOD`:** **`81/81`** combined (`fourColorLod = 0`, `undergroundLod = 6`), **`77/81` (95%)** on just 2 shaders (`Vehicle/Default`: `57`, `Vehicle/Train`: `20`), `5,618` overflows / 30s (`~187/s`).
+  - **`Buildings LOD`:** **`685/745`** combined (`diffShader = 0`, `reqHeight = 51`, `reqWater = 1`), **`621/685` (90.7%)** on `Custom/Buildings/Building/Default`, `455` overflows / 30s.
+
+## 8. Step 3.2b Implementation & Single-Launch 3-Arm A/B Benchmark
+
+Both optimizations are isolated, **default `false`**, zero-alloc on hot paths (`0 newobj/newarr/box`), and guarded by 3-error circuit breakers:
+1. **`src/Optimizations/NetLaneCache.cs`** (`EnableNetLaneCache = false`):
+   - Pre-allocated `8,192` lane slots / `65,536` pooled entries; skips empty lanes (`m_laneProps == null`) immediately, caches prop/tree transforms/variations/static colors per lane across all layers, keeps live `StartState`/`EndState` traffic-light colors dynamic every frame, bypasses `propIndex != -1` / `AssetEditor` / `m_requireWaterMap`.
+   - O(1) fingerprint + 5 explicit invalidation hooks (`UpdateSegmentRenderer`, `ReleaseSegmentImplementation`, `ReleaseLaneImplementation`, `UpdateNodeRenderer`, `TerrainUpdated`) + session reset on load/unload.
+2. **`src/Optimizations/NetNameOverlayCull.cs`** (`EnableNetNameOverlayCull = false`):
+   - Conservative cull on `NetManager.RenderName` skipping immediate-mode `SetPass(0)+DrawMeshNow` only when `dist > 750 m` or outside viewport (`[-0.20, 1.20]`); always keeps dirty/null meshes, InfoModes, and Editors untouched.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchNetOpt130.ps1 -Run -CaptureScreenshots
+```
+
+Runs `BASE` (`TI+BPC, SSC=OFF`) → `NLC` (`+NetLaneCache`) → `NLC+NNO` (`+NetNameOverlayCull`) in one `Cities.exe` launch with frozen-tick Day/Night screenshots and 13-col VRAM/PCIe telemetry.

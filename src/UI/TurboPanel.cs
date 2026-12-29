@@ -179,6 +179,10 @@ namespace CS1Turbo.UI
             if (b != cfg.EnableTreeAtlasThrottle) { cfg.EnableTreeAtlasThrottle = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableBuildingPropsCache, "Building Props Cache [Experimental] (restart)");
             if (b != cfg.EnableBuildingPropsCache) { cfg.EnableBuildingPropsCache = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableNetLaneCache, "Net Lane Prop/Tree Cache [Experimental] (restart)");
+            if (b != cfg.EnableNetLaneCache) { cfg.EnableNetLaneCache = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableNetNameOverlayCull, "Net Street-Name Overlay Cull [Experimental] (restart)");
+            if (b != cfg.EnableNetNameOverlayCull) { cfg.EnableNetNameOverlayCull = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableSelectiveShadowCaster, "Selective Shadow Caster [Experimental] (restart)");
             if (b != cfg.EnableSelectiveShadowCaster) { cfg.EnableSelectiveShadowCaster = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableTreeInstancer, "GPU Tree Instancer [Experimental] (restart)");

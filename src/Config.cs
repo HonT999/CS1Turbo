@@ -69,6 +69,8 @@ namespace CS1Turbo
         public bool EnableTreeAtlasThrottle = false;
         public bool EnableSelectiveShadowCaster = false;
         public bool EnableBuildingPropsCache = false;
+        public bool EnableNetLaneCache = false;
+        public bool EnableNetNameOverlayCull = false;
         public bool EnableTreeInstancer = false;
         public bool EnableTreeInstancerAllSources = false;
         public bool EnableTreeInstancerLod = true;
@@ -226,6 +228,8 @@ namespace CS1Turbo
         {
             VisualPreset = preset;
             EnableSelectiveShadowCaster = false;
+            EnableNetLaneCache = false;
+            EnableNetNameOverlayCull = false;
             if (preset == VisualPreset.Vanilla)
             {
                 EnableRealisticLighting = false;
@@ -282,6 +286,8 @@ namespace CS1Turbo
         {
             Profile = profile;
             EnableSelectiveShadowCaster = false;
+            EnableNetLaneCache = false;
+            EnableNetNameOverlayCull = false;
             if (profile == TurboProfile.Vanilla)
             {
                 Enabled = false;
