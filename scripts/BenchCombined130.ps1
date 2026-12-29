@@ -125,12 +125,17 @@ function Parse-HwLine([string]$line) {
     return $null
 }
 function Summarize-HwSamples($samples) {
-    if ($null -eq $samples -or @($samples).Count -eq 0) {
+    # Windows PowerShell 5.1 cannot reliably wrap a generic List[object] in @(...).
+    $arr = @()
+    if ($null -ne $samples) {
+        foreach ($x in $samples) { if ($null -ne $x) { $arr += $x } }
+    }
+    if ($arr.Count -eq 0) {
         return [pscustomobject]@{ Samples = 0; VramDedAvgMB = -1; VramDedMaxMB = -1; VramSharedAvgMB = -1; Gpu3dAvgPct = -1 }
     }
-    $ded = @($samples | ForEach-Object { [double]$_.VramDedMB })
-    $shd = @($samples | ForEach-Object { [double]$_.VramSharedMB })
-    $gpu = @($samples | ForEach-Object { [double]$_.Gpu3dPct })
+    $ded = @($arr | ForEach-Object { [double]$_.VramDedMB })
+    $shd = @($arr | ForEach-Object { [double]$_.VramSharedMB })
+    $gpu = @($arr | ForEach-Object { [double]$_.Gpu3dPct })
     [pscustomobject]@{
         Samples         = $ded.Count
         VramDedAvgMB    = [math]::Round(($ded | Measure-Object -Average).Average, 1)
@@ -198,7 +203,7 @@ function Measure-Frames($rows, $label, [int]$targetSec) {
         }
     }
     $n = $values.Count
-    $sum = ($values | Measure-Object -Sum).Sum
+    $sum = ($values.ToArray() | Measure-Object -Sum).Sum
     if ($n -lt 60 -or $sum -lt (($targetSec - 2) * 1000) -or $sum -gt (($targetSec + 2) * 1000)) {
         throw "$label - incomplete capture ($sum ms; expected $targetSec s)"
     }
@@ -212,13 +217,13 @@ function Measure-Frames($rows, $label, [int]$targetSec) {
         Arm          = $label
         FPS          = [math]::Round(1000 * $n / $sum, 2)
         FrameTimeMs  = [math]::Round($sum / $n, 2)
-        GpuActiveMs  = if ($gpuVals.Count) { [math]::Round(($gpuVals | Measure-Object -Average).Average, 2) } else { 0.0 }
-        PresentApiMs = if ($apiVals.Count) { [math]::Round(($apiVals | Measure-Object -Average).Average, 2) } else { 0.0 }
+        GpuActiveMs  = if ($gpuVals.Count) { [math]::Round(($gpuVals.ToArray() | Measure-Object -Average).Average, 2) } else { 0.0 }
+        PresentApiMs = if ($apiVals.Count) { [math]::Round(($apiVals.ToArray() | Measure-Object -Average).Average, 2) } else { 0.0 }
         Low1         = Low 0.01
         Low01        = Low 0.001
         P99ms        = [math]::Round($values[[math]::Ceiling($n * 0.99) - 1], 2)
         P999ms       = [math]::Round($values[[math]::Ceiling($n * 0.999) - 1], 2)
-        Over33       = @($values | Where-Object { $_ -gt (1000 / 30) }).Count
+        Over33       = @($values.ToArray() | Where-Object { $_ -gt (1000 / 30) }).Count
     }
 }
 function Get-ZoneMetric($dj, [string]$zoneName, [string]$field) {
@@ -326,7 +331,7 @@ function Get-CombinedValidationErrors($offJson, $tiJson, $bothJson, [string]$loc
         if ([bool]$bpc.tripped) { $errs.Add("${locLabel}_TI_BPC: BPC tripped == true") }
         if ([long]$bpc.hits_delta -le 0) { $errs.Add("${locLabel}_TI_BPC: BPC hits_delta=$($bpc.hits_delta) <= 0") }
     }
-    return @($errs)
+    return $errs.ToArray()
 }
 function Restore-State {
     if (!(Test-Path -LiteralPath $pending)) { Write-Host 'No CombinedAB recovery pending.'; return }
@@ -372,6 +377,19 @@ if ($SelfTest) {
     if ($hwSum.VramDedAvgMB -ne 3935.0 -or $hwSum.VramDedMaxMB -ne 3940.0 -or $hwSum.VramSharedAvgMB -ne 345.0 -or $hwSum.Gpu3dAvgPct -ne 67.5) {
         throw "5-col HW summary self-test failed: $($hwSum | ConvertTo-Json -Compress)"
     }
+    $hwSamples = New-Object 'System.Collections.Generic.List[object]'
+    $emptyHwSum = Summarize-HwSamples $hwSamples
+    if ($emptyHwSum.Samples -ne 0 -or $emptyHwSum.VramDedAvgMB -ne -1 -or $emptyHwSum.VramDedMaxMB -ne -1 -or $emptyHwSum.VramSharedAvgMB -ne -1 -or $emptyHwSum.Gpu3dAvgPct -ne -1) {
+        throw 'Empty List[object] HW summary self-test failed'
+    }
+    $hwSamples.Add($s1); $hwSamples.Add($null); $hwSamples.Add($s2)
+    $listHwSum = Summarize-HwSamples $hwSamples
+    $arrayHwSum = Summarize-HwSamples ($hwSamples.ToArray())
+    foreach ($sum in @($listHwSum, $arrayHwSum)) {
+        if ($sum.Samples -ne 2 -or $sum.VramDedAvgMB -ne 3935.0 -or $sum.VramDedMaxMB -ne 3940.0 -or $sum.VramSharedAvgMB -ne 345.0 -or $sum.Gpu3dAvgPct -ne 67.5) {
+            throw 'Populated List[object] HW summary self-test failed'
+        }
+    }
     $mkJson = { param($tiOn, $bpcOn, $backend, $lodI, $treeSub, $hits)
         [pscustomobject]@{
             main_thread_cycles_frame = 100000000; main_thread_cpu_total_ms_frame = 16.0; main_thread_blocked_or_wait_ms_frame = 12.0
@@ -397,6 +415,29 @@ if ($SelfTest) {
     $sBoth = Format-CombinedSummary $fm $jBoth $hwSum
     $cmp = @(Compare-Triple $sBoth $sBoth $sBoth)
     if ($sBoth.BpcHitsDelta -ne 38000 -or $sBoth.TopSpikeZone -ne 'RenderGroup.Render(Cam)' -or $cmp.Count -lt 20) { throw 'Summary/compare self-test failed' }
+    $allRows = New-Object 'System.Collections.Generic.List[object]'
+    $vErrs = New-Object 'System.Collections.Generic.List[object]'
+    if (@($allRows.ToArray() | Where-Object { $_.HwVramDedAvgMB -le 0 }).Count -ne 0 -or ($vErrs.ToArray() -join '; ') -ne '') {
+        throw 'Empty results/validation List[object] self-test failed'
+    }
+    $allRows.Add($sBoth)
+    $allRows.Add((Format-CombinedSummary $fm $jBoth $emptyHwSum))
+    $vramMissing = @($allRows.ToArray() | Where-Object { $_.HwVramDedAvgMB -le 0 }).Count
+    foreach ($e in @(Get-CombinedValidationErrors $jOff $jTi $jBadBpc 'DC')) { $vErrs.Add($e) }
+    $status = if ($vErrs.Count -gt 0) { 'INVALID: ' + ($vErrs.ToArray() -join '; ') } else { 'VALID' }
+    if ($vramMissing -ne 1 -or $vErrs.Count -ne 1 -or $status -ne 'INVALID: DC_TI_BPC: BPC hits_delta=0 <= 0') {
+        throw 'Populated results/validation List[object] self-test failed'
+    }
+    $testCsv = Join-Path $env:TEMP ('combined_lists_' + [guid]::NewGuid().ToString('N') + '.csv')
+    try {
+        $allRows.ToArray() | Export-Csv -LiteralPath $testCsv -NoTypeInformation
+        $csvRows = @(Import-Csv -LiteralPath $testCsv)
+        if ($csvRows.Count -ne 2 -or (Parse-Num $csvRows[0].HwVramDedAvgMB) -ne 3935.0 -or (Parse-Num $csvRows[1].HwVramDedAvgMB) -ne -1) {
+            throw 'Results List[object] CSV self-test failed'
+        }
+    } finally {
+        if (Test-Path -LiteralPath $testCsv) { Remove-Item -LiteralPath $testCsv -Force }
+    }
     Write-Host 'BenchCombined130 synthetic self-test: PASS'
     return
 }
@@ -564,8 +605,8 @@ try {
             $doneResp = Send-Trigger ("STOP " + $pName) -WaitDone -TimeoutSec 20
             if ($lost) { throw "Focus lost during $pName capture." }
 
-            $hwSummary = Summarize-HwSamples $hwSamples
-            if ($hwSamples.Count -gt 0) { $hwSamples | Export-Csv (Join-Path $dir "hw_$pName.csv") -NoTypeInformation }
+            $hwSummary = Summarize-HwSamples ($hwSamples.ToArray())
+            if ($hwSamples.Count -gt 0) { $hwSamples.ToArray() | Export-Csv (Join-Path $dir "hw_$pName.csv") -NoTypeInformation }
             $diagJsonPath = Join-Path $exportDir "renderdiag_$pName.json"
             $diagCsvPath = Join-Path $exportDir "renderdiag_${pName}_zones.csv"
             Copy-Item -LiteralPath $diagJsonPath -Destination (Join-Path $dir "renderdiag_$pName.json") -Force
@@ -599,10 +640,10 @@ try {
         }
     }
 
-    $vramMissing = @($allRows | Where-Object { $_.HwVramDedAvgMB -le 0 }).Count
+    $vramMissing = @($allRows.ToArray() | Where-Object { $_.HwVramDedAvgMB -le 0 }).Count
     if ($vramMissing -gt 0) { Write-Warning "VRAM telemetry returned <=0 on $vramMissing phase(s). Check hw_telemetry.txt." }
-    $allRows | Export-Csv (Join-Path $dir 'results.csv') -NoTypeInformation
-    $status = if ($vErrs.Count -gt 0) { "INVALID: " + ($vErrs -join '; ') } else { 'VALID' }
+    $allRows.ToArray() | Export-Csv (Join-Path $dir 'results.csv') -NoTypeInformation
+    $status = if ($vErrs.Count -gt 0) { "INVALID: " + ($vErrs.ToArray() -join '; ') } else { 'VALID' }
     $status | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
     [console]::Beep(1100, 180); [console]::Beep(700, 220)
     Write-Host "`nALL phases complete [$status]. Quit Cities.exe WITHOUT saving." -ForegroundColor $(if ($vErrs.Count -eq 0) { 'Green' } else { 'Red' })
