@@ -26,3 +26,7 @@ unity-lab/Builds/
 unity-lab/*.csproj
 unity-lab/*.sln
 unity-lab/*.userprefs
+unity-lab/Assets/Generated/
+unity-lab/Assets/Scenes/
+unity-lab/ProjectSettings/*.asset
+unity-lab/**/*.meta

@@ -61,17 +61,21 @@ if ($BuildAndRun) {
     if (-not (Test-Path -LiteralPath $unityExe)) {
         throw "Unity 5.6.7f1 not found at $unityExe. Run with -Install first."
     }
-    $ulf = Get-ChildItem 'C:\ProgramData\Unity' -Filter '*.ulf' -ErrorAction SilentlyContinue
+    $ulf = Get-ChildItem 'C:\ProgramData\Unity' -Filter 'Unity_v5*.ulf' -ErrorAction SilentlyContinue
     if (-not $ulf) {
         Write-Host @"
-No Unity license file (.ulf) found in C:\ProgramData\Unity.
-For Unity Personal (free) with Unity 5.6.7f1, activate officially via Unity Hub:
-  1. Install/open Unity Hub and sign in with your free Unity ID.
-  2. Preferences -> Licenses -> Add -> Get a free personal license.
-  3. Launch Unity 5.6.7f1 once (or add $unityExe in Hub -> Installs -> Locate) to verify license.
-  4. Re-run: .\scripts\SetupUnity567Lab.ps1 -BuildAndRun
+No Unity 5.x license file (Unity_v5*.ulf) found in C:\ProgramData\Unity.
+Note: Modern Unity Hub 4.x writes Unity_lic.ulf, which Unity 5.6.7f1 does NOT accept.
+To activate Unity 5.6.7f1 officially (including accounts created via Google SSO):
+  Option A (GUI): Open $unityExe once directly and sign in / activate Unity Personal.
+  Option B (Official Manual Activation):
+    1. "$unityExe" -batchmode -createManualActivationFile -quit
+    2. Upload the generated Unity_v5.x.alf at https://license.unity3d.com/manual (sign in with Unity/Google ID)
+    3. Download the returned Unity_v5.x.ulf
+    4. "$unityExe" -batchmode -manualLicenseFile "<path-to-Unity_v5.x.ulf>" -quit
+  Then re-run: .\scripts\SetupUnity567Lab.ps1 -BuildAndRun
 "@ -ForegroundColor Yellow
-        throw 'Unity license activation required before batchmode build.'
+        throw 'Unity 5.x license activation required before batchmode build.'
     }
 
     $logPath = Join-Path $labProj 'Builds\unity_build.log'

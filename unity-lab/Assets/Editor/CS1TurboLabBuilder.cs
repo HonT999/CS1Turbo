@@ -43,13 +43,17 @@ public static class CS1TurboLabBuilder
         builds[0].assetBundleName = BundleName;
         builds[0].assetNames = assets;
 
-        BuildPipeline.BuildAssetBundles(
+        AssetBundleManifest manifest = BuildPipeline.BuildAssetBundles(
             BundleDir,
             builds,
             BuildAssetBundleOptions.ForceRebuildAssetBundle,
             BuildTarget.StandaloneWindows64);
 
-        Debug.Log("CS1TurboLabBuilder: Built bundle " + Path.Combine(BundleDir, BundleName));
+        string bundleOut = Path.Combine(BundleDir, BundleName);
+        if (manifest == null || !File.Exists(bundleOut))
+            throw new System.Exception("BuildAssetBundles failed or missing output: " + bundleOut);
+
+        Debug.Log("CS1TurboLabBuilder: Built bundle " + bundleOut);
     }
 
     [MenuItem("CS1Turbo Lab/Build Lab Player")]
@@ -60,7 +64,17 @@ public static class CS1TurboLabBuilder
 
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         GameObject runner = new GameObject("InstancingLabRunner");
-        runner.AddComponent<InstancingLabRunner>();
+        InstancingLabRunner comp = runner.AddComponent<InstancingLabRunner>();
+        comp.shaderClassic = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/CS1Turbo_ClassicLit.shader");
+        comp.shaderBatch16 = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/CS1Turbo_VanillaBatch16.shader");
+        comp.shaderInstanced = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/CS1Turbo_DrawMeshInstanced.shader");
+        comp.shaderIndirect = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/CS1Turbo_DrawMeshInstancedIndirect.shader");
+        comp.keepInstancedMaterial = AssetDatabase.LoadAssetAtPath<Material>(DummyMatPath);
+        if (comp.shaderClassic == null || comp.shaderBatch16 == null || comp.shaderInstanced == null ||
+            comp.shaderIndirect == null || comp.keepInstancedMaterial == null)
+        {
+            throw new System.Exception("CS1TurboLabBuilder: Missing one or more serialized shader/material assets for lab player.");
+        }
         EditorSceneManager.SaveScene(scene, ScenePath);
 
         BuildPlayerOptions opts = new BuildPlayerOptions();

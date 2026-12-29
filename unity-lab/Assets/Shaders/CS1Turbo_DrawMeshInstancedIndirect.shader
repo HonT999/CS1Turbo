@@ -199,7 +199,13 @@ Shader "CS1TurboLab/DrawMeshInstancedIndirect"
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldNormal = normalize(wNrm);
                 o.instCol = inst.colorYaw.rgb;
-                TRANSFER_SHADOW(o);
+                #if defined(SHADOWS_SCREEN)
+                    #if defined(UNITY_NO_SCREENSPACE_SHADOWS)
+                        o._ShadowCoord = mul(unity_WorldToShadow[0], float4(wPos, 1.0));
+                    #else
+                        o._ShadowCoord = ComputeScreenPos(o.pos);
+                    #endif
+                #endif
                 return o;
             }
 
@@ -250,6 +256,7 @@ Shader "CS1TurboLab/DrawMeshInstancedIndirect"
             v2f vert(appdata v)
             {
                 v2f o;
+                UNITY_INITIALIZE_OUTPUT(v2f, o);
                 CS1InstanceData inst = _CS1Instances[v.instanceID];
                 float s = sin(inst.colorYaw.a);
                 float c = cos(inst.colorYaw.a);
@@ -262,8 +269,13 @@ Shader "CS1TurboLab/DrawMeshInstancedIndirect"
                 wNrm.x = v.normal.x * c + v.normal.z * s;
                 wNrm.y = v.normal.y;
                 wNrm.z = -v.normal.x * s + v.normal.z * c;
-                float4 clipPos = UnityClipSpaceShadowCasterPos(float4(wPos, 1.0), normalize(wNrm));
-                o.pos = UnityApplyLinearShadowBias(clipPos);
+                #ifdef SHADOWS_CUBE
+                    o.vec = wPos - _LightPositionRange.xyz;
+                    o.pos = mul(UNITY_MATRIX_VP, float4(wPos, 1.0));
+                #else
+                    float4 clipPos = UnityClipSpaceShadowCasterPos(float4(wPos, 1.0), normalize(wNrm));
+                    o.pos = UnityApplyLinearShadowBias(clipPos);
+                #endif
                 return o;
             }
 

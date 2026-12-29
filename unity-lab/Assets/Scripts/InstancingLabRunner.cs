@@ -26,6 +26,14 @@ public class InstancingLabRunner : MonoBehaviour
     public const int MeasureFrames = 120;
     public const int ShotSize = 512;
 
+    // Serialized references ensure Unity 5.6 standalone player keeps all shaders
+    // and INSTANCING_ON variants alive (Shader.Find strips unreferenced shaders).
+    public Shader shaderClassic;
+    public Shader shaderBatch16;
+    public Shader shaderInstanced;
+    public Shader shaderIndirect;
+    public Material keepInstancedMaterial;
+
     private struct CS1InstanceData
     {
         public Vector4 posScale;
@@ -38,6 +46,7 @@ public class InstancingLabRunner : MonoBehaviour
         public string modeName;
         public int submittedDraws;
         public double avgSubmitMs;
+        public double avgTotalMs;
         public double meanAbsDiff;
         public int maxChannelDiff;
         public double pctWithinTol;
@@ -155,11 +164,11 @@ public class InstancingLabRunner : MonoBehaviour
         _batch16Mesh = BuildCombined16Mesh(_singleMesh);
         _groundMesh = BuildGroundMesh(180f);
 
-        _matClassic = CreateMaterial("CS1TurboLab/ClassicLit", false);
-        _matBatch16 = CreateMaterial("CS1TurboLab/VanillaBatch16", false);
-        _matInstanced = CreateMaterial("CS1TurboLab/DrawMeshInstanced", true);
-        _matIndirect = CreateMaterial("CS1TurboLab/DrawMeshInstancedIndirect", false);
-        _matGround = CreateMaterial("CS1TurboLab/ClassicLit", false);
+        _matClassic = CreateMaterial(shaderClassic, "CS1TurboLab/ClassicLit", false);
+        _matBatch16 = CreateMaterial(shaderBatch16, "CS1TurboLab/VanillaBatch16", false);
+        _matInstanced = CreateMaterial(shaderInstanced, "CS1TurboLab/DrawMeshInstanced", true);
+        _matIndirect = CreateMaterial(shaderIndirect, "CS1TurboLab/DrawMeshInstancedIndirect", false);
+        _matGround = CreateMaterial(shaderClassic, "CS1TurboLab/ClassicLit", false);
         _matGround.SetColor("_Color", new Color(0.28f, 0.33f, 0.26f, 1f));
         _matGround.SetTexture("_MainTex", Texture2D.whiteTexture);
 
@@ -167,9 +176,9 @@ public class InstancingLabRunner : MonoBehaviour
         _bigBounds = new Bounds(new Vector3(0f, 4f, 8f), new Vector3(220f, 40f, 220f));
     }
 
-    private Material CreateMaterial(string shaderName, bool enableInstancing)
+    private Material CreateMaterial(Shader serializedShader, string shaderName, bool enableInstancing)
     {
-        Shader sh = Shader.Find(shaderName);
+        Shader sh = serializedShader != null ? serializedShader : Shader.Find(shaderName);
         if (sh == null)
         {
             UnityEngine.Debug.LogError("CS1TurboLab: Missing shader " + shaderName);
@@ -243,7 +252,7 @@ public class InstancingLabRunner : MonoBehaviour
             float scale = 0.72f + (float)rng.NextDouble() * 0.85f;
             float yawRad = (float)(rng.NextDouble() * Math.PI * 2.0);
             Vector3 pos = new Vector3(x, 0f, z);
-            Quaternion rot = Quaternion.Euler(0f, -yawRad * Mathf.Rad2Deg, 0f);
+            Quaternion rot = Quaternion.Euler(0f, yawRad * Mathf.Rad2Deg, 0f);
             Color col = Color.HSVToRGB((float)rng.NextDouble(), 0.55f, 0.90f);
             Vector4 colV = new Vector4(col.r, col.g, col.b, 1f);
 
@@ -309,6 +318,7 @@ public class InstancingLabRunner : MonoBehaviour
                 bool supported = IsModeSupported(m);
                 int draws = 0;
                 double avgSubmitMs = 0.0;
+                double avgTotalMs = 0.0;
                 string pngFile = pathName + "_" + mode + ".png";
 
                 if (supported)
@@ -319,14 +329,18 @@ public class InstancingLabRunner : MonoBehaviour
                         _cam.Render();
                     }
                     Stopwatch sw = new Stopwatch();
+                    Stopwatch swTotal = new Stopwatch();
                     for (int f = 0; f < MeasureFrames; f++)
                     {
+                        swTotal.Start();
                         sw.Start();
                         draws = SubmitScene(m);
                         sw.Stop();
                         _cam.Render();
+                        swTotal.Stop();
                     }
                     avgSubmitMs = (sw.ElapsedTicks * 1000.0 / Stopwatch.Frequency) / MeasureFrames;
+                    avgTotalMs = (swTotal.ElapsedTicks * 1000.0 / Stopwatch.Frequency) / MeasureFrames;
                     RenderTexture.active = _rt;
                     _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0);
                     _readTex.Apply();
@@ -342,6 +356,7 @@ public class InstancingLabRunner : MonoBehaviour
                 r.modeName = mode;
                 r.submittedDraws = draws;
                 r.avgSubmitMs = avgSubmitMs;
+                r.avgTotalMs = avgTotalMs;
                 r.shaderSupported = supported;
                 r.pngFile = pngFile;
 
@@ -466,6 +481,8 @@ public class InstancingLabRunner : MonoBehaviour
         sb.AppendLine("  \"gpu_api\": \"" + SystemInfo.graphicsDeviceType + "\",");
         sb.AppendLine("  \"gpu_shader_level\": " + SystemInfo.graphicsShaderLevel + ",");
         sb.AppendLine("  \"gpu_vram_mb\": " + SystemInfo.graphicsMemorySize + ",");
+        sb.AppendLine("  \"unity_version\": \"" + Application.unityVersion + "\",");
+        sb.AppendLine("  \"dmi_shader_array_cap\": 500,");
         sb.AppendLine("  \"supports_instancing\": " + SystemInfo.supportsInstancing.ToString().ToLower() + ",");
         sb.AppendLine("  \"supports_compute\": " + SystemInfo.supportsComputeShaders.ToString().ToLower() + ",");
         sb.AppendLine("  \"instances\": " + TotalInstances + ",");
@@ -478,9 +495,9 @@ public class InstancingLabRunner : MonoBehaviour
             LabCaseResult r = _results[i];
             string comma = (i < _results.Count - 1) ? "," : "";
             sb.AppendLine(string.Format(ci,
-                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"submitted_draws\":{3},\"avg_submit_ms\":{4:F4},\"mean_abs_diff\":{5:F3},\"max_channel_diff\":{6},\"pct_within_tol6\":{7:F2},\"lit_pct\":{8:F2},\"shadow_pct\":{9:F2},\"png\":\"{10}\"}}{11}",
+                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"submitted_draws\":{3},\"avg_submit_ms\":{4:F4},\"avg_total_ms\":{5:F4},\"mean_abs_diff\":{6:F3},\"max_channel_diff\":{7},\"pct_within_tol6\":{8:F2},\"lit_pct\":{9:F2},\"shadow_pct\":{10:F2},\"png\":\"{11}\"}}{12}",
                 r.pathName, r.modeName, r.shaderSupported.ToString().ToLower(), r.submittedDraws,
-                r.avgSubmitMs, r.meanAbsDiff, r.maxChannelDiff, r.pctWithinTol, r.litCoveragePct, r.shadowCoveragePct,
+                r.avgSubmitMs, r.avgTotalMs, r.meanAbsDiff, r.maxChannelDiff, r.pctWithinTol, r.litCoveragePct, r.shadowCoveragePct,
                 r.pngFile, comma));
         }
         sb.AppendLine("  ]");
