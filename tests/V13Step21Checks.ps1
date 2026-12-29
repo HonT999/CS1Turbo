@@ -273,9 +273,14 @@ if (-not (Do-Insert 42 $infoA $propsA $vPos 0.5 4 0 42 $vRoot $vInst $mat 5 $fal
 if (-not (Do-Lookup 42 $infoA $propsA $vPos 0.5 4 0 42 $vRoot $vInst $mat $false $true $false)) { throw 'Expected hit after insert' }
 if ((Get-Prop 'CachedBuildingCount') -ne 1 -or (Get-Prop 'CachedEntryCount') -ne 5) { throw 'Unexpected counts after single insert' }
 
-# Fingerprint mismatch tests (every key field tested against a fresh populated slot, asserting FingerprintMismatches +1)
-$matShift = $mat; $matShift.m03 = 101.0
-$matRot = $mat; $matRot.m00 = 0.5
+# Fingerprint mismatch tests (every key field including all 12 affine matrix elements m00..m23,
+# each tested against a fresh populated slot asserting FingerprintMismatches +1)
+$matMutations = @{}
+foreach ($f in 'm00','m01','m02','m03','m10','m11','m12','m13','m20','m21','m22','m23') {
+    $mc = $mat
+    $mc.$f = [single]($mc.$f + 0.25)
+    $matMutations[$f] = $mc
+}
 $fpCases = @(
     @{ Name = 'info';       Args = @($infoB, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $mat, $false, $true, $false) },
     @{ Name = 'propsArray'; Args = @($infoA, $propsB, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $mat, $false, $true, $false) },
@@ -286,12 +291,13 @@ $fpCases = @(
     @{ Name = 'rootParId';  Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 99, $vRoot, $vInst, $mat, $false, $true, $false) },
     @{ Name = 'rootParPos'; Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, ([UnityEngine.Vector3]::new(102,20,300)), $vInst, $mat, $false, $true, $false) },
     @{ Name = 'instPos';    Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, ([UnityEngine.Vector3]::new(100,25,300)), $mat, $false, $true, $false) },
-    @{ Name = 'matM03';     Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $matShift, $false, $true, $false) },
-    @{ Name = 'matM00';     Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $matRot, $false, $true, $false) },
     @{ Name = 'reqHMap';    Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $mat, $true, $true, $false) },
     @{ Name = 'colorize';   Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $mat, $false, $false, $false) },
     @{ Name = 'randEffect'; Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $mat, $false, $true, $true) }
 )
+foreach ($f in 'm00','m01','m02','m03','m10','m11','m12','m13','m20','m21','m22','m23') {
+    $fpCases += @{ Name = "mat_$f"; Args = @($infoA, $propsA, $vPos, 0.5, 4, 0, 42, $vRoot, $vInst, $matMutations[$f], $false, $true, $false) }
+}
 foreach ($fc in $fpCases) {
     [void](Do-Insert 42 $infoA $propsA $vPos 0.5 4 0 42 $vRoot $vInst $mat 5 $false $true $false)
     $mmBefore = [long](Get-Prop 'FingerprintMismatches')
@@ -368,7 +374,7 @@ if (-not (Get-Prop 'IsTripped') -or (Get-Prop 'IsRuntimeEnabled')) { throw 'Trip
 if ((Get-Prop 'CachedBuildingCount') -ne 0) { throw 'Cache not cleared on trip!' }
 if (Do-Lookup 100 $infoA $propsA $vPos 0.5 4 0 100 $vRoot $vInst $mat $false $true $false) { throw 'Tripped cache must fall back to vanilla!' }
 $resetFn.Invoke($null, @()) | Out-Null
-Write-Output "BuildingPropsCache unit tests: PASS (hit/miss, 14 fingerprints, invalidation, epoch, eviction $totalToInsert->$cb/$cacheCap, pool bound, reset, 3-error trip)"
+Write-Output "BuildingPropsCache unit tests: PASS (hit/miss, $($fpCases.Count) fingerprints incl. 12 affine matrix elements, invalidation, epoch, eviction $totalToInsert->$cb/$cacheCap, pool bound, reset, 3-error trip)"
 
 # 5. -RenderDiag compile & per-OS-thread CPU diff smoke test
 Write-Host '=== 5. -RenderDiag build & per-OS-thread CPU diff test ==='
@@ -381,16 +387,29 @@ $osFn = $rdType.GetMethod('CaptureOsThreadDiffForTest', $hotFlags)
 if ($null -eq $osFn) { throw 'Missing RenderDiagProfiler.CaptureOsThreadDiffForTest' }
 $osArgs = [object[]]@([int]0, [double]0.0, [int]0)
 $osOk = [bool]$osFn.Invoke($null, $osArgs)
-if (-not $osOk -or $osArgs[0] -le 0 -or $osArgs[2] -le 0) {
-    throw "CaptureOsThreadDiffForTest failed: ok=$osOk threads=$($osArgs[0]) topMs=$($osArgs[1]) mainTid=$($osArgs[2])"
+$osMethodProp = $rdType.GetProperty('LastOsThreadMethod', $hotFlags)
+$osMethod = if ($osMethodProp) { [string]$osMethodProp.GetValue($null, $null) } else { '' }
+if (-not $osOk -or $osArgs[0] -le 0 -or $osArgs[2] -le 0 -or $osMethod -notlike 'Toolhelp32+GetThreadTimes*') {
+    throw "CaptureOsThreadDiffForTest failed: ok=$osOk method=$osMethod threads=$($osArgs[0]) topMs=$($osArgs[1]) mainTid=$($osArgs[2])"
 }
-Write-Output "RenderDiag OS-thread CPU diff: PASS (threads=$($osArgs[0]), topTotalMs=$([math]::Round($osArgs[1], 3)), mainTid=$($osArgs[2]))"
+Write-Output "RenderDiag OS-thread CPU diff: PASS (method=$osMethod, threads=$($osArgs[0]), topTotalMs=$([math]::Round($osArgs[1], 3)), mainTid=$($osArgs[2]))"
 
-# 6. BenchBuildingProps130.ps1 -SelfTest & read-only preflight
-Write-Host '=== 6. BenchBuildingProps130.ps1 self-test & read-only preflight ==='
+# 6. BenchBuildingProps130.ps1 -SelfTest, read-only preflight & -ReprocessDir check
+Write-Host '=== 6. BenchBuildingProps130.ps1 self-test, preflight & reprocess ==='
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchBuildingProps130.ps1" -SelfTest
 if ($LASTEXITCODE -ne 0) { throw "BenchBuildingProps130 -SelfTest failed ($LASTEXITCODE)" }
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchBuildingProps130.ps1"
 if ($LASTEXITCODE -ne 0) { throw "BenchBuildingProps130 preflight failed ($LASTEXITCODE)" }
+$rpTarget = Join-Path $root 'benchmarks\backup\BuildingPropsAB\a6d072ce95d3'
+if (Test-Path -LiteralPath $rpTarget) {
+    $rpOut = (powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchBuildingProps130.ps1" -ReprocessDir $rpTarget | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw "BenchBuildingProps130 -ReprocessDir failed ($LASTEXITCODE)" }
+    if ($rpOut -notmatch '3[.,]2615' -or $rpOut -notmatch '2[.,]4728' -or $rpOut -notmatch '5[.,]6543' -or $rpOut -notmatch '4[.,]8721') {
+        throw "BenchBuildingProps130 -ReprocessDir output missing expected rescued zone timings!`n$rpOut"
+    }
+    Write-Output 'BenchBuildingProps130 -ReprocessDir: PASS (rescued BuildingAI.RenderProps 3.2615 -> 2.4728 ms)'
+} else {
+    Write-Output 'BenchBuildingProps130 -ReprocessDir: SKIP (backup dir absent)'
+}
 
 Write-Host '=== V13Step21Checks: ALL PASS ===' -ForegroundColor Green

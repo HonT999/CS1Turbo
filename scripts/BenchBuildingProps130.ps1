@@ -12,7 +12,9 @@ param(
     [switch]$UseBenchRequest,
     [int]$WarmupSec = 15,
     [int]$ActiveSec = 45,
-    [int]$PausedSec = 30
+    [int]$PausedSec = 30,
+    [string]$ReprocessDir = '',
+    [string]$OutDir = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -198,9 +200,9 @@ function Measure-Frames($rows, $label, [int]$targetSec = 45) {
 }
 function Get-ZoneMetric($diagJson, [string]$zoneName, [string]$field) {
     if ($null -eq $diagJson -or $null -eq $diagJson.zones) { return 0.0 }
-    $z = $diagJson.zones | Where-Object { $_.name -eq $zoneName } | Select-Object -First 1
-    if ($null -eq $z) { return 0.0 }
-    return [math]::Round((Parse-Num $z.$field), 3)
+    $z = $diagJson.zones | Where-Object { $_.zone -eq $zoneName } | Select-Object -First 1
+    if ($null -eq $z -or $null -eq $z.PSObject.Properties[$field]) { return 0.0 }
+    return [math]::Round((Parse-Num $z.$field), 4)
 }
 function Format-AbSummary($fm, $diagJson) {
     $osSum = if ($diagJson.PSObject.Properties['os_threads_summary']) { $diagJson.os_threads_summary } else { $null }
@@ -218,10 +220,13 @@ function Format-AbSummary($fm, $diagJson) {
         MainWaitMs             = [math]::Round((Parse-Num $diagJson.main_thread_blocked_or_wait_ms_frame), 2)
         MainCpuUtilPct         = [math]::Round((Parse-Num $diagJson.main_thread_cpu_util_pct), 1)
         ProcAllThreadsCpuMs    = [math]::Round((Parse-Num $diagJson.process_all_threads_cpu_ms_frame), 2)
-        BuildingPropsExclMs    = Get-ZoneMetric $diagJson 'BuildingAI_RenderProps' 'excl_avg_ms'
-        BuildingPropsInclMs    = Get-ZoneMetric $diagJson 'BuildingAI_RenderProps' 'incl_avg_ms'
-        BuildingPropsCalls     = [int](Get-ZoneMetric $diagJson 'BuildingAI_RenderProps' 'calls_per_frame')
-        BuildingMgrExclMs      = Get-ZoneMetric $diagJson 'BuildingManager_EndRendering' 'excl_avg_ms'
+        BuildingPropsExclMs    = Get-ZoneMetric $diagJson 'BuildingAI.RenderProps' 'excl_avg_ms'
+        BuildingPropsInclMs    = Get-ZoneMetric $diagJson 'BuildingAI.RenderProps' 'incl_avg_ms'
+        BuildingPropsP99Ms     = Get-ZoneMetric $diagJson 'BuildingAI.RenderProps' 'excl_p99_ms'
+        BuildingPropsMaxMs     = Get-ZoneMetric $diagJson 'BuildingAI.RenderProps' 'excl_max_ms'
+        BuildingPropsCalls     = [math]::Round((Get-ZoneMetric $diagJson 'BuildingAI.RenderProps' 'calls_frame'), 2)
+        BuildingMgrInclMs      = Get-ZoneMetric $diagJson 'BuildingManager.EndRendering' 'incl_avg_ms'
+        BuildingMgrExclMs      = Get-ZoneMetric $diagJson 'BuildingManager.EndRendering' 'excl_avg_ms'
         RealSubmissions        = [int]$diagJson.draw_call_data_snapshot.total_real_submissions
         BatchedSavedInstances  = [int]$diagJson.draw_call_data_snapshot.total_batched_saved_instances
         OsThreadMethod         = if ($osSum) { "$($osSum.method)" } else { 'N/A' }
@@ -237,14 +242,15 @@ function Compare-Arms($offSummary, $onSummary) {
     $metrics = @(
         'FPS', 'FrameTimeMs', 'GpuActiveMs', 'PresentApiMs', 'Low1', 'Low01', 'P99ms', 'Over33',
         'MainCpuExecMs', 'MainWaitMs', 'MainCpuUtilPct', 'ProcAllThreadsCpuMs',
-        'BuildingPropsExclMs', 'BuildingPropsInclMs', 'BuildingPropsCalls', 'BuildingMgrExclMs',
+        'BuildingPropsExclMs', 'BuildingPropsInclMs', 'BuildingPropsP99Ms', 'BuildingPropsMaxMs',
+        'BuildingPropsCalls', 'BuildingMgrInclMs', 'BuildingMgrExclMs',
         'RealSubmissions', 'BatchedSavedInstances',
         'OsNonMainCpuMs', 'OsTopNonMainCpuMs', 'OsUnaccountedCpuMs'
     )
     foreach ($m in $metrics) {
         $a = Parse-Num $offSummary.$m
         $b = Parse-Num $onSummary.$m
-        $d = [math]::Round($b - $a, 3)
+        $d = [math]::Round($b - $a, 4)
         $pct = if ($a -ne 0.0) { [math]::Round(100.0 * $d / $a, 1) } else { 0.0 }
         [pscustomobject]@{
             Metric = $m
@@ -254,6 +260,11 @@ function Compare-Arms($offSummary, $onSummary) {
             Pct    = $pct
         }
     }
+}
+function Filter-DominantPid($rows) {
+    $dom = @($rows | Group-Object ProcessID | Sort-Object Count -Descending | Select-Object -First 1)
+    if (!$dom.Count) { return @() }
+    return @($dom[0].Group)
 }
 
 if ($SelfTest) {
@@ -284,8 +295,8 @@ if ($SelfTest) {
         process_all_threads_cpu_ms_frame = 36.2
         draw_call_data_snapshot = [pscustomobject]@{ total_real_submissions = 1647; total_batched_saved_instances = 108108 }
         zones = @(
-            [pscustomobject]@{ name = 'BuildingAI_RenderProps'; excl_avg_ms = 5.4; incl_avg_ms = 5.4; calls_per_frame = 612 },
-            [pscustomobject]@{ name = 'BuildingManager_EndRendering'; excl_avg_ms = 1.2; incl_avg_ms = 6.6; calls_per_frame = 1 }
+            [pscustomobject]@{ zone = 'BuildingAI.RenderProps'; excl_avg_ms = 5.4; incl_avg_ms = 5.4; excl_p99_ms = 7.1; excl_max_ms = 9.2; calls_frame = 612.5 },
+            [pscustomobject]@{ zone = 'BuildingManager.EndRendering'; excl_avg_ms = 1.2; incl_avg_ms = 6.6; excl_p99_ms = 2.0; excl_max_ms = 3.1; calls_frame = 1.0 }
         )
         os_threads_summary = [pscustomobject]@{
             method = 'Toolhelp32+GetThreadTimes'
@@ -304,8 +315,8 @@ if ($SelfTest) {
         process_all_threads_cpu_ms_frame = 33.4
         draw_call_data_snapshot = [pscustomobject]@{ total_real_submissions = 1647; total_batched_saved_instances = 108108 }
         zones = @(
-            [pscustomobject]@{ name = 'BuildingAI_RenderProps'; excl_avg_ms = 2.9; incl_avg_ms = 2.9; calls_per_frame = 612 },
-            [pscustomobject]@{ name = 'BuildingManager_EndRendering'; excl_avg_ms = 1.1; incl_avg_ms = 4.0; calls_per_frame = 1 }
+            [pscustomobject]@{ zone = 'BuildingAI.RenderProps'; excl_avg_ms = 2.9; incl_avg_ms = 2.9; excl_p99_ms = 4.2; excl_max_ms = 5.5; calls_frame = 612.5 },
+            [pscustomobject]@{ zone = 'BuildingManager.EndRendering'; excl_avg_ms = 1.1; incl_avg_ms = 4.0; excl_p99_ms = 1.9; excl_max_ms = 2.9; calls_frame = 1.0 }
         )
         os_threads_summary = [pscustomobject]@{
             method = 'Toolhelp32+GetThreadTimes'
@@ -321,7 +332,8 @@ if ($SelfTest) {
     $sOn = Format-AbSummary $fmOn $djOn
     $cmp = @(Compare-Arms $sOff $sOn)
     $bpcRow = $cmp | Where-Object { $_.Metric -eq 'BuildingPropsExclMs' }
-    if ($bpcRow.Delta -ne -2.5 -or $sOn.OsTopNonMainTid -ne 4242 -or $sOff.FPS -ne 40) {
+    $bmRow = $cmp | Where-Object { $_.Metric -eq 'BuildingMgrInclMs' }
+    if ($bpcRow.Delta -ne -2.5 -or $bmRow.Delta -ne -2.6 -or $sOff.BuildingPropsCalls -ne 612.5 -or $sOn.OsTopNonMainTid -ne 4242 -or $sOff.FPS -ne 40) {
         throw 'Summary/compare self-test failed'
     }
     # 4. Graceful fallback when os_threads_summary is absent
@@ -337,6 +349,51 @@ if ($SelfTest) {
     if ($sLeg.OsThreadMethod -ne 'N/A') { throw 'Legacy JSON fallback self-test failed' }
     if ((Format-Trigger '  SAVE_CAMERA  ') -ne 'SAVE_CAMERA') { throw 'Trigger format self-test failed' }
     Write-Host 'BenchBuildingProps130 synthetic self-test: PASS'
+    return
+}
+
+if ($ReprocessDir) {
+    $rpDir = (Resolve-Path -LiteralPath $ReprocessDir).Path
+    $rpResults = New-Object 'System.Collections.Generic.List[object]'
+    $rpLookup = @{}
+    foreach ($phaseSpec in @(
+        @{ Name = 'BPC_OFF_Active1x'; Sec = $ActiveSec; Required = $true },
+        @{ Name = 'BPC_ON_Active1x';  Sec = $ActiveSec; Required = $true },
+        @{ Name = 'BPC_OFF_Paused';   Sec = $PausedSec; Required = $false },
+        @{ Name = 'BPC_ON_Paused';    Sec = $PausedSec; Required = $false }
+    )) {
+        $pName = $phaseSpec.Name
+        $csvPath = Join-Path $rpDir "$pName.csv"
+        $jsonPath = Join-Path $rpDir "renderdiag_$pName.json"
+        if (-not (Test-Path -LiteralPath $csvPath) -or -not (Test-Path -LiteralPath $jsonPath)) {
+            if ($phaseSpec.Required) { throw "Missing required file in ${rpDir}: $pName.csv or renderdiag_$pName.json" }
+            continue
+        }
+        $rows = Filter-DominantPid @(Import-Csv -LiteralPath $csvPath)
+        $fm = Measure-Frames $rows $pName $phaseSpec.Sec
+        $dj = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
+        $summary = Format-AbSummary $fm $dj
+        $rpResults.Add($summary)
+        $rpLookup[$pName] = $summary
+    }
+    $cmpActive = @(Compare-Arms $rpLookup['BPC_OFF_Active1x'] $rpLookup['BPC_ON_Active1x'])
+    Write-Host "=== REPROCESSED (READ-ONLY): $rpDir ===" -ForegroundColor Cyan
+    $rpResults | Format-Table Arm, FPS, FrameTimeMs, GpuActiveMs, MainCpuExecMs, MainWaitMs, BuildingPropsExclMs, BuildingPropsP99Ms, BuildingPropsMaxMs, BuildingPropsCalls, BuildingMgrInclMs, BuildingMgrExclMs, OsThreadMethod -AutoSize | Out-Host
+    Write-Host "`n=== COMPARISON: ACTIVE 1X ===" -ForegroundColor Cyan
+    $cmpActive | Format-Table -AutoSize | Out-Host
+    $cmpPaused = $null
+    if ($rpLookup.ContainsKey('BPC_OFF_Paused') -and $rpLookup.ContainsKey('BPC_ON_Paused')) {
+        $cmpPaused = @(Compare-Arms $rpLookup['BPC_OFF_Paused'] $rpLookup['BPC_ON_Paused'])
+        Write-Host "`n=== COMPARISON: PAUSED ===" -ForegroundColor Cyan
+        $cmpPaused | Format-Table -AutoSize | Out-Host
+    }
+    if ($OutDir) {
+        New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+        $rpResults | Export-Csv (Join-Path $OutDir 'results_reprocessed.csv') -NoTypeInformation
+        $cmpActive | Export-Csv (Join-Path $OutDir 'comparison_Active1x_reprocessed.csv') -NoTypeInformation
+        if ($cmpPaused) { $cmpPaused | Export-Csv (Join-Path $OutDir 'comparison_Paused_reprocessed.csv') -NoTypeInformation }
+        Write-Host "Exported reprocessed CSVs to $OutDir" -ForegroundColor Green
+    }
     return
 }
 

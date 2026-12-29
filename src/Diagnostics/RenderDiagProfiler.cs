@@ -211,6 +211,22 @@ namespace CS1Turbo.Diagnostics
 
         private const uint THREAD_QUERY_INFORMATION = 0x0040;
         private const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
+        private const uint TH32CS_SNAPTHREAD = 0x00000004;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct THREADENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ThreadID;
+            public uint th32OwnerProcessID;
+            public int tpBasePri;
+            public int tpDeltaPri;
+            public uint dwFlags;
+        }
+
+        internal static string LastOsThreadMethod { get { return _osThreadMethod; } }
 
         // Cached RenderManager.m_renderables reflection
         private static readonly FieldInfo _renderablesField = typeof(RenderManager).GetField("m_renderables", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
@@ -229,6 +245,20 @@ namespace CS1Turbo.Diagnostics
 
         [DllImport("kernel32.dll")]
         private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool Thread32First(IntPtr hSnapshot, ref THREADENTRY32 lpte);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool Thread32Next(IntPtr hSnapshot, ref THREADENTRY32 lpte);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenThread(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwThreadId);
@@ -281,101 +311,141 @@ namespace CS1Turbo.Diagnostics
             dest.Clear();
             totalCount = 0;
             int win32Hits = 0;
-            int managedHits = 0;
+            int managedStateHits = 0;
+            bool snapOk = false;
+
+            // Primary path: pure Win32 Toolhelp32 + OpenThread + GetThreadTimes.
+            // Unity 5.6's Mono 2.0 runtime throws NotImplementedException on Process.Threads.
+            IntPtr hSnap = IntPtr.Zero;
             try
             {
-                Process proc = Process.GetCurrentProcess();
-                ProcessThreadCollection threads = proc.Threads;
-                totalCount = threads.Count;
-                for (int i = 0; i < totalCount; i++)
+                uint currentPid = GetCurrentProcessId();
+                hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+                if (hSnap != IntPtr.Zero && hSnap != INVALID_HANDLE_VALUE)
                 {
-                    ProcessThread pt = null;
-                    try { pt = threads[i]; }
-                    catch { continue; }
-                    if (pt == null) continue;
-
-                    OsThreadSample sample = new OsThreadSample();
-                    sample.State = "Unknown";
-                    sample.WaitReason = "";
-                    try { sample.ThreadId = pt.Id; }
-                    catch { continue; }
-
-                    try
+                    snapOk = true;
+                    THREADENTRY32 te = new THREADENTRY32();
+                    te.dwSize = (uint)Marshal.SizeOf(typeof(THREADENTRY32));
+                    if (Thread32First(hSnap, ref te))
                     {
-                        System.Diagnostics.ThreadState st = pt.ThreadState;
-                        sample.State = st.ToString();
-                        if (st == System.Diagnostics.ThreadState.Wait)
+                        do
                         {
-                            try { sample.WaitReason = pt.WaitReason.ToString(); }
-                            catch { sample.WaitReason = ""; }
-                        }
-                    }
-                    catch { }
-
-                    // Prefer Win32 OpenThread + GetThreadTimes for reliable kernel/user CPU under Mono/.NET 3.5.
-                    bool gotTimes = false;
-                    IntPtr hThread = IntPtr.Zero;
-                    try
-                    {
-                        uint tid = unchecked((uint)sample.ThreadId);
-                        hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid);
-                        if (hThread == IntPtr.Zero)
-                            hThread = OpenThread(THREAD_QUERY_INFORMATION, false, tid);
-                        if (hThread != IntPtr.Zero)
-                        {
-                            long c, e, k, u;
-                            if (GetThreadTimes(hThread, out c, out e, out k, out u))
+                            if (te.th32OwnerProcessID == currentPid)
                             {
-                                sample.Creation100ns = c;
-                                sample.Kernel100ns = k;
-                                sample.User100ns = u;
-                                sample.TimesOk = true;
-                                sample.UsedWin32 = true;
-                                gotTimes = true;
-                                win32Hits++;
-                                ulong cyc;
+                                totalCount++;
+                                OsThreadSample sample = new OsThreadSample();
+                                sample.ThreadId = unchecked((int)te.th32ThreadID);
+                                sample.State = "Unknown";
+                                sample.WaitReason = "";
+
+                                IntPtr hThread = IntPtr.Zero;
                                 try
                                 {
-                                    if (QueryThreadCycleTime(hThread, out cyc))
+                                    hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, te.th32ThreadID);
+                                    if (hThread == IntPtr.Zero)
+                                        hThread = OpenThread(THREAD_QUERY_INFORMATION, false, te.th32ThreadID);
+                                    if (hThread != IntPtr.Zero)
                                     {
-                                        sample.Cycles = cyc;
-                                        sample.CyclesOk = true;
+                                        long c, e, k, u;
+                                        if (GetThreadTimes(hThread, out c, out e, out k, out u))
+                                        {
+                                            sample.Creation100ns = c;
+                                            sample.Kernel100ns = k;
+                                            sample.User100ns = u;
+                                            sample.TimesOk = true;
+                                            sample.UsedWin32 = true;
+                                            win32Hits++;
+                                            ulong cyc;
+                                            try
+                                            {
+                                                if (QueryThreadCycleTime(hThread, out cyc))
+                                                {
+                                                    sample.Cycles = cyc;
+                                                    sample.CyclesOk = true;
+                                                }
+                                            }
+                                            catch { }
+                                        }
                                     }
                                 }
                                 catch { }
+                                finally
+                                {
+                                    if (hThread != IntPtr.Zero)
+                                    {
+                                        try { CloseHandle(hThread); } catch { }
+                                    }
+                                }
+
+                                dest[sample.ThreadId] = sample;
                             }
+                            te.dwSize = (uint)Marshal.SizeOf(typeof(THREADENTRY32));
                         }
+                        while (Thread32Next(hSnap, ref te));
                     }
-                    catch { }
-                    finally
-                    {
-                        if (hThread != IntPtr.Zero)
-                        {
-                            try { CloseHandle(hThread); } catch { }
-                        }
-                    }
-
-                    if (!gotTimes)
-                    {
-                        try
-                        {
-                            sample.Kernel100ns = pt.PrivilegedProcessorTime.Ticks;
-                            sample.User100ns = pt.UserProcessorTime.Ticks;
-                            sample.TimesOk = true;
-                            sample.UsedWin32 = false;
-                            managedHits++;
-                        }
-                        catch { }
-                    }
-
-                    dest[sample.ThreadId] = sample;
                 }
             }
             catch { }
+            finally
+            {
+                if (hSnap != IntPtr.Zero && hSnap != INVALID_HANDLE_VALUE)
+                {
+                    try { CloseHandle(hSnap); } catch { }
+                }
+            }
 
-            if (win32Hits > 0 && managedHits == 0) methodUsed = "Win32.GetThreadTimes";
-            else if (win32Hits > 0 && managedHits > 0) methodUsed = "Win32.GetThreadTimes+ProcessThread";
-            else if (managedHits > 0) methodUsed = "ProcessThread";
+            // Optional enrichment only: Process.Threads throws NotImplementedException on Mono 2.0.
+            // Never let managed state enrichment break Win32 Toolhelp32 tracking.
+            if (totalCount > 0)
+            {
+                Process proc = null;
+                try
+                {
+                    proc = Process.GetCurrentProcess();
+                    ProcessThreadCollection threads = proc.Threads;
+                    int count = threads.Count;
+                    for (int i = 0; i < count; i++)
+                    {
+                        ProcessThread pt = null;
+                        try { pt = threads[i]; }
+                        catch { continue; }
+                        if (pt == null) continue;
+
+                        int tid;
+                        try { tid = pt.Id; }
+                        catch { continue; }
+
+                        OsThreadSample sample;
+                        if (!dest.TryGetValue(tid, out sample)) continue;
+
+                        try
+                        {
+                            System.Diagnostics.ThreadState st = pt.ThreadState;
+                            sample.State = st.ToString();
+                            if (st == System.Diagnostics.ThreadState.Wait)
+                            {
+                                try { sample.WaitReason = pt.WaitReason.ToString(); }
+                                catch { sample.WaitReason = ""; }
+                            }
+                            dest[tid] = sample;
+                            managedStateHits++;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (proc != null)
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
+                }
+            }
+
+            if (win32Hits > 0 && managedStateHits > 0) methodUsed = "Toolhelp32+GetThreadTimes+ManagedState";
+            else if (win32Hits > 0) methodUsed = "Toolhelp32+GetThreadTimes";
+            else if (snapOk && totalCount > 0) methodUsed = "Toolhelp32";
             else methodUsed = "unavailable";
         }
 

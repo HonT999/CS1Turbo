@@ -59,9 +59,16 @@ namespace CS1Turbo.Optimizations
             public Vector3 RootParentPos;
             public Vector3 InstancePos;
             public float MatM00;
+            public float MatM01;
             public float MatM02;
             public float MatM03;
+            public float MatM10;
+            public float MatM11;
+            public float MatM12;
             public float MatM13;
+            public float MatM20;
+            public float MatM21;
+            public float MatM22;
             public float MatM23;
             public bool RequireHeightMap;
             public bool ColorizeEverything;
@@ -543,9 +550,16 @@ namespace CS1Turbo.Optimizations
                 _slots[slotIdx].InstancePos.y != instancePos.y ||
                 _slots[slotIdx].InstancePos.z != instancePos.z ||
                 _slots[slotIdx].MatM00 != mat.m00 ||
+                _slots[slotIdx].MatM01 != mat.m01 ||
                 _slots[slotIdx].MatM02 != mat.m02 ||
                 _slots[slotIdx].MatM03 != mat.m03 ||
+                _slots[slotIdx].MatM10 != mat.m10 ||
+                _slots[slotIdx].MatM11 != mat.m11 ||
+                _slots[slotIdx].MatM12 != mat.m12 ||
                 _slots[slotIdx].MatM13 != mat.m13 ||
+                _slots[slotIdx].MatM20 != mat.m20 ||
+                _slots[slotIdx].MatM21 != mat.m21 ||
+                _slots[slotIdx].MatM22 != mat.m22 ||
                 _slots[slotIdx].MatM23 != mat.m23 ||
                 _slots[slotIdx].RequireHeightMap != requireHeightMap ||
                 _slots[slotIdx].ColorizeEverything != colorizeEverything ||
@@ -725,9 +739,16 @@ namespace CS1Turbo.Optimizations
             _slots[slotIdx].RootParentPos = rootParentPos;
             _slots[slotIdx].InstancePos = instance.m_position;
             _slots[slotIdx].MatM00 = instance.m_dataMatrix1.m00;
+            _slots[slotIdx].MatM01 = instance.m_dataMatrix1.m01;
             _slots[slotIdx].MatM02 = instance.m_dataMatrix1.m02;
             _slots[slotIdx].MatM03 = instance.m_dataMatrix1.m03;
+            _slots[slotIdx].MatM10 = instance.m_dataMatrix1.m10;
+            _slots[slotIdx].MatM11 = instance.m_dataMatrix1.m11;
+            _slots[slotIdx].MatM12 = instance.m_dataMatrix1.m12;
             _slots[slotIdx].MatM13 = instance.m_dataMatrix1.m13;
+            _slots[slotIdx].MatM20 = instance.m_dataMatrix1.m20;
+            _slots[slotIdx].MatM21 = instance.m_dataMatrix1.m21;
+            _slots[slotIdx].MatM22 = instance.m_dataMatrix1.m22;
             _slots[slotIdx].MatM23 = instance.m_dataMatrix1.m23;
             _slots[slotIdx].RequireHeightMap = reqHeight;
             _slots[slotIdx].ColorizeEverything = info.m_colorizeEverything;
@@ -1006,9 +1027,16 @@ namespace CS1Turbo.Optimizations
             _slots[slotIdx].RootParentPos = rootParentPos;
             _slots[slotIdx].InstancePos = instancePos;
             _slots[slotIdx].MatM00 = mat.m00;
+            _slots[slotIdx].MatM01 = mat.m01;
             _slots[slotIdx].MatM02 = mat.m02;
             _slots[slotIdx].MatM03 = mat.m03;
+            _slots[slotIdx].MatM10 = mat.m10;
+            _slots[slotIdx].MatM11 = mat.m11;
+            _slots[slotIdx].MatM12 = mat.m12;
             _slots[slotIdx].MatM13 = mat.m13;
+            _slots[slotIdx].MatM20 = mat.m20;
+            _slots[slotIdx].MatM21 = mat.m21;
+            _slots[slotIdx].MatM22 = mat.m22;
             _slots[slotIdx].MatM23 = mat.m23;
             _slots[slotIdx].RequireHeightMap = requireHeightMap;
             _slots[slotIdx].ColorizeEverything = colorizeEverything;
