@@ -64,7 +64,7 @@ function Get-Allocs([Reflection.MethodInfo]$fn) {
 }
 $hotFlags = [Reflection.BindingFlags]'Public,NonPublic,Static'
 $hotNames = @(
-    'EnterZone', 'ExitZone', 'RecordLodCall', 'OnFrameStart',
+    'EnterZone', 'ExitZone', 'RecordLodCall', 'OnFrameStart', 'RecordFrameSpikeIfTop',
     'OnCameraPreCull', 'OnCameraPostRender',
     'Pre_RmLateUpdate', 'Fin_RmLateUpdate',
     'Pre_RgCam', 'Fin_RgCam', 'Pre_RgMask', 'Fin_RgMask', 'Pre_MegaRg', 'Fin_MegaRg',

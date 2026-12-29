@@ -76,6 +76,7 @@ namespace CS1Turbo.Diagnostics
         private const int MaxSamples = 4096;
         private const int MaxOtherCameras = 16;
         private const int SeenGenCapacity = 8192;
+        private const int MaxSpikes = 8;
 
         // Pre-allocated inclusive/exclusive timing stack (main thread only)
         private static readonly int[] _stackZone = new int[MaxDepth];
@@ -97,6 +98,26 @@ namespace CS1Turbo.Diagnostics
         private static readonly float[] _zoneExclSamples = new float[ZoneCount * MaxSamples];
         private static readonly float[] _frameWallSamples = new float[MaxSamples];
         private static readonly float[] _sortScratch = new float[MaxSamples];
+
+        // Top-N frame spike attribution & GC tracking (fixed pre-allocated primitive arrays, 0 hot-path alloc)
+        private static readonly int[] _spikeFrameIdx = new int[MaxSpikes];
+        private static readonly float[] _spikeWallMs = new float[MaxSpikes];
+        private static readonly int[] _spikeGc0Delta = new int[MaxSpikes];
+        private static readonly int[] _spikeGc2Delta = new int[MaxSpikes];
+        private static readonly int[] _spikeTopZoneId = new int[MaxSpikes];
+        private static readonly float[] _spikeTopZoneMs = new float[MaxSpikes];
+        private static readonly float[] _spikeSumZonesMs = new float[MaxSpikes];
+        private static int _spikeCount = 0;
+        private static int _startGc0 = 0;
+        private static int _startGc1 = 0;
+        private static int _startGc2 = 0;
+        private static int _lastFrameGc0 = 0;
+        private static int _lastFrameGc2 = 0;
+        private static long _startHeapBytes = 0;
+        private static long _startBpcHits = 0;
+        private static long _startBpcMisses = 0;
+        private static long _startBpcEvictions = 0;
+        private static long _startBpcMismatches = 0;
 
         // Frame gap decomposition (wall-clock ticks)
         private static long _lastUpdateTicks = 0;
@@ -932,13 +953,25 @@ namespace CS1Turbo.Diagnostics
                 }
 
                 // Commit finished frame
+                int curGc0 = GC.CollectionCount(0);
+                int curGc2 = GC.CollectionCount(2);
+                int dGc0 = curGc0 - _lastFrameGc0;
+                int dGc2 = curGc2 - _lastFrameGc2;
+                if (dGc0 < 0) dGc0 = 0;
+                if (dGc2 < 0) dGc2 = 0;
+                _lastFrameGc0 = curGc0;
+                _lastFrameGc2 = curGc2;
+
                 int sampleIdx = _capturedFrames;
+                double tickToMs = 1000.0 / Stopwatch.Frequency;
+                float wallMs = (float)((now - _curFrameStartTicks) * tickToMs);
                 if (sampleIdx < MaxSamples)
                 {
-                    float wallMs = (float)((now - _curFrameStartTicks) * 1000.0 / Stopwatch.Frequency);
                     _frameWallSamples[sampleIdx] = wallMs;
                 }
-                double tickToMs = 1000.0 / Stopwatch.Frequency;
+                long frameSumExclTicks = 0;
+                int bestZone = -1;
+                long bestZoneTicks = 0;
                 for (int z = 0; z < ZoneCount; z++)
                 {
                     long incl = _curFrameInclTicks[z];
@@ -948,11 +981,18 @@ namespace CS1Turbo.Diagnostics
                     _sumCalls[z] += _curFrameCalls[z];
                     if (incl > _maxFrameInclTicks[z]) _maxFrameInclTicks[z] = incl;
                     if (excl > _maxFrameExclTicks[z]) _maxFrameExclTicks[z] = excl;
+                    frameSumExclTicks += excl;
+                    if (excl > bestZoneTicks)
+                    {
+                        bestZoneTicks = excl;
+                        bestZone = z;
+                    }
                     if (sampleIdx < MaxSamples)
                     {
                         _zoneExclSamples[z * MaxSamples + sampleIdx] = (float)(excl * tickToMs);
                     }
                 }
+                RecordFrameSpikeIfTop(sampleIdx, wallMs, dGc0, dGc2, bestZone, (float)(bestZoneTicks * tickToMs), (float)(frameSumExclTicks * tickToMs));
                 _capturedFrames++;
                 Array.Clear(_curFrameInclTicks, 0, ZoneCount);
                 Array.Clear(_curFrameExclTicks, 0, ZoneCount);
@@ -1051,6 +1091,10 @@ namespace CS1Turbo.Diagnostics
                     string rawPath = cmd.Substring(12).Trim().Trim('"');
                     CaptureScreenshotPng(rawPath);
                 }
+                else if (cmd.StartsWith("SET_OPT "))
+                {
+                    ApplySetOptCommand(cmd.Substring(8).Trim());
+                }
                 else if (cmd.StartsWith("START "))
                 {
                     string label = SanitizeLabel(cmd.Substring(6).Trim());
@@ -1121,7 +1165,54 @@ namespace CS1Turbo.Diagnostics
             Array.Clear(_lodOverflowTotals, 0, LodCatCount);
             for (int c = 0; c < LodCatCount; c++) Array.Clear(_seenGen[c], 0, SeenGenCapacity);
             _frameGen = 1;
+            Array.Clear(_spikeFrameIdx, 0, MaxSpikes);
+            Array.Clear(_spikeWallMs, 0, MaxSpikes);
+            Array.Clear(_spikeGc0Delta, 0, MaxSpikes);
+            Array.Clear(_spikeGc2Delta, 0, MaxSpikes);
+            Array.Clear(_spikeTopZoneId, 0, MaxSpikes);
+            Array.Clear(_spikeTopZoneMs, 0, MaxSpikes);
+            Array.Clear(_spikeSumZonesMs, 0, MaxSpikes);
+            _spikeCount = 0;
+            _startGc0 = GC.CollectionCount(0);
+            _startGc1 = GC.CollectionCount(1);
+            _startGc2 = GC.CollectionCount(2);
+            _lastFrameGc0 = _startGc0;
+            _lastFrameGc2 = _startGc2;
+            _startHeapBytes = GC.GetTotalMemory(false);
+            _startBpcHits = BuildingPropsCache.CacheHits;
+            _startBpcMisses = BuildingPropsCache.CacheMisses;
+            _startBpcEvictions = BuildingPropsCache.Evictions;
+            _startBpcMismatches = BuildingPropsCache.FingerprintMismatches;
             _capturing = true;
+        }
+
+        // Zero-alloc fixed top-8 frame spike tracker (descending by wallMs)
+        private static void RecordFrameSpikeIfTop(int frameIdx, float wallMs, int dGc0, int dGc2, int topZoneId, float topZoneMs, float sumZonesMs)
+        {
+            if (wallMs <= 0f) return;
+            int count = _spikeCount;
+            if (count == MaxSpikes && wallMs <= _spikeWallMs[MaxSpikes - 1]) return;
+
+            int insertAt = count < MaxSpikes ? count : (MaxSpikes - 1);
+            while (insertAt > 0 && wallMs > _spikeWallMs[insertAt - 1])
+            {
+                _spikeFrameIdx[insertAt] = _spikeFrameIdx[insertAt - 1];
+                _spikeWallMs[insertAt] = _spikeWallMs[insertAt - 1];
+                _spikeGc0Delta[insertAt] = _spikeGc0Delta[insertAt - 1];
+                _spikeGc2Delta[insertAt] = _spikeGc2Delta[insertAt - 1];
+                _spikeTopZoneId[insertAt] = _spikeTopZoneId[insertAt - 1];
+                _spikeTopZoneMs[insertAt] = _spikeTopZoneMs[insertAt - 1];
+                _spikeSumZonesMs[insertAt] = _spikeSumZonesMs[insertAt - 1];
+                insertAt--;
+            }
+            _spikeFrameIdx[insertAt] = frameIdx;
+            _spikeWallMs[insertAt] = wallMs;
+            _spikeGc0Delta[insertAt] = dGc0;
+            _spikeGc2Delta[insertAt] = dGc2;
+            _spikeTopZoneId[insertAt] = topZoneId;
+            _spikeTopZoneMs[insertAt] = topZoneMs;
+            _spikeSumZonesMs[insertAt] = sumZonesMs;
+            if (count < MaxSpikes) _spikeCount = count + 1;
         }
 
         internal static void GetZoneSumsForTest(int zoneId, out long inclTicks, out long exclTicks, out long calls, out int stackDepth, out long mismatches)
@@ -1293,6 +1384,10 @@ namespace CS1Turbo.Diagnostics
 
             // One-shot prefab readability & shader census
             WritePrefabCensusJson(json, ci);
+
+            // GC collections, top-8 frame spikes, and BuildingPropsCache counters
+            WriteGcAndSpikesJson(json, ci);
+            WriteBuildingPropsCacheJson(json, ci);
 
             // Opt-in GPU Tree Instancer snapshot (0 hot-path allocs)
             WriteTreeInstancerJson(json, ci);
@@ -1488,6 +1583,115 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"props\": {\"loaded\":" + propTotal + ",\"with_mesh\":" + propMesh + ",\"readable_mesh\":" + propReadable + ",\"prop_default_shader\":" + propDefaultShader + ",\"decal_shader\":" + propDecalShader + "},");
             json.AppendLine("    \"trees\": {\"loaded\":" + treeTotal + ",\"with_mesh\":" + treeMesh + ",\"readable_mesh\":" + treeReadable + ",\"tree_default_shader\":" + treeDefaultShader + "}");
             json.AppendLine("  },");
+        }
+
+        private static void WriteGcAndSpikesJson(StringBuilder json, CultureInfo ci)
+        {
+            int endGc0 = GC.CollectionCount(0);
+            int endGc1 = GC.CollectionCount(1);
+            int endGc2 = GC.CollectionCount(2);
+            long endHeapBytes = GC.GetTotalMemory(false);
+            double heapStartMb = _startHeapBytes / (1024.0 * 1024.0);
+            double heapEndMb = endHeapBytes / (1024.0 * 1024.0);
+            json.AppendLine("  \"gc_collections\": {\"gen0_delta\":" + (endGc0 - _startGc0) +
+                ",\"gen1_delta\":" + (endGc1 - _startGc1) +
+                ",\"gen2_delta\":" + (endGc2 - _startGc2) +
+                ",\"heap_start_mb\":" + heapStartMb.ToString("F2", ci) +
+                ",\"heap_end_mb\":" + heapEndMb.ToString("F2", ci) + "},");
+            json.AppendLine("  \"top_frame_spikes\": [");
+            for (int i = 0; i < _spikeCount; i++)
+            {
+                int zid = _spikeTopZoneId[i];
+                string zName = (zid >= 0 && zid < ZoneCount) ? ZoneNames[zid] : "none";
+                float unaccounted = _spikeWallMs[i] - _spikeSumZonesMs[i];
+                string comma = (i < _spikeCount - 1) ? "," : "";
+                json.AppendLine("    {\"frame\":" + _spikeFrameIdx[i] +
+                    ",\"wall_ms\":" + _spikeWallMs[i].ToString("F3", ci) +
+                    ",\"gc0_delta\":" + _spikeGc0Delta[i] +
+                    ",\"gc2_delta\":" + _spikeGc2Delta[i] +
+                    ",\"top_zone\":\"" + zName + "\"" +
+                    ",\"top_zone_ms\":" + _spikeTopZoneMs[i].ToString("F3", ci) +
+                    ",\"sum_zones_ms\":" + _spikeSumZonesMs[i].ToString("F3", ci) +
+                    ",\"unaccounted_ms\":" + unaccounted.ToString("F3", ci) + "}" + comma);
+            }
+            json.AppendLine("  ],");
+        }
+
+        private static void WriteBuildingPropsCacheJson(StringBuilder json, CultureInfo ci)
+        {
+            long dHits = BuildingPropsCache.CacheHits - _startBpcHits;
+            long dMiss = BuildingPropsCache.CacheMisses - _startBpcMisses;
+            long dEvict = BuildingPropsCache.Evictions - _startBpcEvictions;
+            long dMis = BuildingPropsCache.FingerprintMismatches - _startBpcMismatches;
+            json.AppendLine("  \"building_props_cache\": {");
+            json.AppendLine("    \"enabled\": " + (BuildingPropsCache.IsRuntimeEnabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (BuildingPropsCache.IsPatched ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (BuildingPropsCache.IsTripped ? "true" : "false") + ",");
+            json.AppendLine("    \"hits_delta\": " + dHits + ",");
+            json.AppendLine("    \"misses_delta\": " + dMiss + ",");
+            json.AppendLine("    \"evictions_delta\": " + dEvict + ",");
+            json.AppendLine("    \"fingerprint_mismatches_delta\": " + dMis + ",");
+            json.AppendLine("    \"cached_buildings\": " + BuildingPropsCache.CachedBuildingCount + ",");
+            json.AppendLine("    \"cached_entries\": " + BuildingPropsCache.CachedEntryCount);
+            json.AppendLine("  },");
+        }
+
+        private static void ApplySetOptCommand(string args)
+        {
+            try
+            {
+                TurboConfig cfg = CS1TurboRuntime.Config;
+                if (cfg == null)
+                {
+                    WriteDone("ERROR SET_OPT config null");
+                    return;
+                }
+                int bpc = cfg.EnableBuildingPropsCache ? 1 : 0;
+                int ti = cfg.EnableTreeInstancer ? (cfg.EnableTreeInstancerLod ? 2 : 1) : 0;
+                int allSrc = cfg.EnableTreeInstancerAllSources ? 1 : 0;
+                string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    int eq = parts[i].IndexOf('=');
+                    if (eq <= 0 || eq >= parts[i].Length - 1) continue;
+                    string k = parts[i].Substring(0, eq).ToUpperInvariant();
+                    int v;
+                    if (!int.TryParse(parts[i].Substring(eq + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) continue;
+                    if (k == "BPC") bpc = (v != 0) ? 1 : 0;
+                    else if (k == "TI") ti = (v < 0) ? 0 : (v > 2 ? 2 : v);
+                    else if (k == "ALLSRC") allSrc = (v != 0) ? 1 : 0;
+                }
+
+                // In-memory only (never persists to CS1Turbo_Config.xml)
+                cfg.EnableBuildingPropsCache = (bpc != 0);
+                cfg.EnableTreeInstancer = (ti > 0);
+                cfg.EnableTreeInstancerLod = (ti >= 2);
+                cfg.EnableTreeInstancerAllSources = (ti > 0 && allSrc != 0);
+
+                if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
+                {
+                    if (cfg.EnableBuildingPropsCache && !BuildingPropsCache.IsPatched)
+                        BuildingPropsCache.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableTreeInstancer && !TreeInstancer.IsPatched)
+                        TreeInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                }
+                BuildingPropsCache.UpdateConfig(cfg);
+                TreeInstancer.UpdateConfig(cfg);
+
+                string status = "OPT_SET BPC=" + bpc +
+                    " TI=" + ti +
+                    " ALLSRC=" + allSrc +
+                    " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
+                    " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
+                    " TI_BACKEND=" + TreeInstancer.ActiveBackendName;
+                SafetyGuard.Log("RENDER_DIAG " + status);
+                WriteDone(status);
+            }
+            catch (Exception ex)
+            {
+                SafetyGuard.LogError("RENDER_DIAG.ApplySetOptCommand", ex);
+                WriteDone("ERROR SET_OPT " + ex.Message);
+            }
         }
 
         private static void WriteTreeInstancerJson(StringBuilder json, CultureInfo ci)

@@ -230,6 +230,14 @@ function Read-HwTailSummary([string]$path) {
             VramSharedMB = [math]::Round((Parse-Num $last[6]), 1)
         }
     }
+    if ($last.Count -ge 5) {
+        return [pscustomobject]@{
+            CpuPct       = [math]::Round((Parse-Num $last[0]), 1)
+            Gpu3dPct     = [math]::Round((Parse-Num $last[2]), 1)
+            VramDedMB    = [math]::Round((Parse-Num $last[3]), 1)
+            VramSharedMB = [math]::Round((Parse-Num $last[4]), 1)
+        }
+    }
     return [pscustomobject]@{ VramDedMB = -1; VramSharedMB = -1; Gpu3dPct = -1; CpuPct = -1 }
 }
 function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyMode, [switch]$AllSourcesMode) {
@@ -493,6 +501,17 @@ if ($SelfTest) {
     }
     if ((Get-TreeInstancerValidationErrors $djBadOn $djOff).Count -eq 0) { throw 'Fail-fast self-test failed: backend=None must be rejected' }
     if ((Get-TreeInstancerValidationErrors $djOn $djOff -AllSourcesMode).Count -eq 0) { throw 'Fail-fast self-test failed: -AllSourcesMode must reject missing/false all_sources_enabled' }
+    # 6. 5-column hw_telemetry.txt VRAM reader self-test (matches scripts/telemetry_collector.ps1)
+    $tmpHw = Join-Path $env:TEMP ("ti_hw_" + [guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        '14.5,62.0,67.2,3934.0,345.0' | Set-Content -LiteralPath $tmpHw -Encoding ASCII
+        $hw5 = Read-HwTailSummary $tmpHw
+        if ($hw5.VramDedMB -ne 3934.0 -or $hw5.VramSharedMB -ne 345.0 -or $hw5.Gpu3dPct -ne 67.2 -or $hw5.CpuPct -ne 14.5) {
+            throw "5-col Read-HwTailSummary self-test failed: $($hw5 | ConvertTo-Json -Compress)"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpHw) { Remove-Item -LiteralPath $tmpHw -Force -ErrorAction SilentlyContinue }
+    }
     Write-Host 'BenchTreeInstancer130 synthetic self-test: PASS'
     return
 }

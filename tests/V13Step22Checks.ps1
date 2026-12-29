@@ -571,7 +571,7 @@ $diagTiType = $diagAsm.GetType('CS1Turbo.Optimizations.TreeInstancer', $true)
 if ($null -eq $diagTiType.GetMethod('LogLodAtlasDiagnosticsOnce', $hotFlags)) {
     throw 'Missing LogLodAtlasDiagnosticsOnce in -RenderDiag DLL'
 }
-foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG', 'fallbacks_by_reason', 'camera_mismatch', 'near_staged_before_tree_mgr') {
+foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG', 'SET_OPT ', 'gc_collections', 'top_frame_spikes', 'building_props_cache', 'fallbacks_by_reason', 'camera_mismatch', 'near_staged_before_tree_mgr') {
     if (-not (Test-Utf16String $diagBytes $trig)) { throw "Missing RenderDiag trigger/telemetry $trig in -RenderDiag DLL" }
 }
 $diagRes = $diagAsm.GetManifestResourceStream($resName)
@@ -654,6 +654,22 @@ if (Test-Path -LiteralPath $badRunDir) {
     Write-Output "Bench fail-fast negative test (0502ec105cbb): PASS (exit=$($rBenchNeg.Code), marked INVALID)"
 } else {
     Write-Output 'Bench fail-fast negative test: SKIP (0502ec105cbb dir absent)'
+}
+
+$rCombSelf = Invoke-ScriptCapture @('-File', "$root\scripts\BenchCombined130.ps1", '-SelfTest')
+if ($rCombSelf.Code -ne 0) { throw "BenchCombined130 -SelfTest failed ($($rCombSelf.Code)): $($rCombSelf.Output)" }
+Write-Output 'BenchCombined130 synthetic self-test: PASS'
+
+$rCombPre = Invoke-ScriptCapture @('-File', "$root\scripts\BenchCombined130.ps1")
+if ($hostBusy) {
+    if ($rCombPre.Code -eq 0 -or $rCombPre.Output -notmatch 'Close Cities and Lossless Scaling') {
+        throw "BenchCombined130 preflight should block when host busy! exit=$($rCombPre.Code) out=$($rCombPre.Output)"
+    }
+    Write-Output 'BenchCombined130 preflight: PASS (correctly blocked while LosslessScaling/Cities running)'
+} elseif ($rCombPre.Code -ne 0) {
+    throw "BenchCombined130 preflight failed ($($rCombPre.Code)): $($rCombPre.Output)"
+} else {
+    Write-Output 'BenchCombined130 preflight: PASS'
 }
 
 Write-Host '=== V13Step22Checks: ALL PASS ===' -ForegroundColor Green
