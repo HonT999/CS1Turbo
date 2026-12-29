@@ -1,7 +1,7 @@
 # CS1 Turbo v1.3 — Step 3.4: `BuildingLodInstancer`
 
 **Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`)  
-**Status:** Steps **3.4a–3.4d COMPLETE**, live Smoke #1 (`640127fad023`) **VALID** + visual shader polish rebuilt & lab-verified — awaiting single-launch A/B benchmark (`BenchBuildingLodInstancer130.ps1`).  
+**Status:** Steps **3.4a–3.4d COMPLETE**, Smoke #1 (`640127fad023`) **VALID**, A/B #1 (`4fd1c156732c`, camera drifted in last 10 s) **VALID** + DXT1 5-bit night fix & `InitialPerPrefab=16` rebuilt & lab-verified — awaiting clean locked-camera A/B benchmark (`BenchBuildingLodInstancer130.ps1`).  
 **Default:** **OFF** (`EnableBuildingLodInstancer = false`), opt-in experimental toggle, reset on `ApplyProfile` / `ApplyVisualPreset` / `SafeMode` / `FullRollbackToVanilla`.
 
 ---
@@ -31,17 +31,17 @@
   - Emission: neon (`0.015..0.475`) scaled proportionally with `illum`; night windows (`>= 0.502`, excluding neutral `0.753 ± 0.008`) hashed by `floor(illum * 24 + 0.5)`, `floorIdx`, and `objectIndex.xy` (no diagonal pane slicing), multiplied by `productionState` (`objectIndex.w`) and `_CS1BldNightFactor`.
   - Skirt branch keeps `hasNormal = 0.0` to avoid `UnpackNormal` format mismatch on `_BuildingBaseNormal`.
 - **Shipped AssetBundle:** `assets/bundles/cs1turbo-buildings-win.bundle`
-  - Size: **`10,631 B`** (post Smoke #1 polish)
-  - SHA256: **`2A0D22849A91C41BC88D0548D9CACE93ECE108A20EC1708A21131D15F3C8865F`**
-  - Initial pre-polish bundle (`936b4f8`): `10,556 B`, SHA256 `DE9FDA6B258C4C63CC19537B161500F76B8CAA6D774741710D87F99775339F84`.
+  - Size: **`10,593 B`** (post A/B #1 DXT1 5-bit fix)
+  - SHA256: **`B96A3EA373E0E676F4E43ECD31283974CA7C39F1F06109A9497D579D4822131E`**
+  - Earlier bundles: `936b4f8` (`10,556 B`, `DE9FDA6B...`), `00b248d` (`10,631 B`, `2A0D2284...`).
   - Existing tree (`960799CD...`) and vehicle (`EA1FD6B0...`) bundles verified **unchanged**.
-- **RX 6500 XT Lab Results (post-polish, `unity-lab/Builds/Player/LabResults/lab_results.json`):**
+- **RX 6500 XT Lab Results (DXT1-safe, `unity-lab/Builds/Player/LabResults/lab_results.json`):**
   - `building_bundle_check = loadAll(1/1_found)`, **`building_bundle_ok = true`** (6/6 checks PASS): `shader_load`, `indirect_support`, `structured_buffer_bind` (`28.23%`), `skirt_stretch` (`1.35%`), `night_emission` (`2.01%`), `object_color_map_lookup` (`14.34%`).
-  - Visual inspection of `BuildingBundle_DeferredLightingHDR_Day.png` and `_Night.png`: richer shaded day faces, crisp solid un-sliced warm night windows, neutral `0.753` dark, proportional cool-white neon, stretched concrete skirts with matching shadows, burned/abandoned buildings properly darkened and unlit.
+  - Visual inspection of `BuildingBundle_DeferredLightingHDR_Day.png` and `_Night.png`: balanced shaded day faces, natural un-clipped solid warm night windows, neutral `0.753` dark, proportional cool-white neon, stretched concrete skirts with matching shadows, burned/abandoned buildings darkened and unlit.
   - Synthetic `1,024`-building benchmark (`building_bench`, DeferredLighting HDR):
-    - `Classic_DrawMesh`: `1,024` draws | `0.5436 ms` submit | `6.6071 ms` total
-    - `VanillaStyle_Batch8`: `128` draws | `0.1948 ms` submit | `6.5932 ms` total
-    - `BuildingLodIndirect`: **`1` draw** | **`0.0102 ms` submit (`53.3×` vs Classic, `19.1×` vs Batch8)** | `6.5236 ms` total *(synthetic full-screen HDR test; does NOT prove in-game CS1 FPS gains)*
+    - `Classic_DrawMesh`: `1,024` draws | `0.5432 ms` submit | `6.5863 ms` total
+    - `VanillaStyle_Batch8`: `128` draws | `0.2234 ms` submit | `6.5594 ms` total
+    - `BuildingLodIndirect`: **`1` draw** | **`0.0083 ms` submit (`65.4×` vs Classic, `26.9×` vs Batch8)** | `6.5694 ms` total *(synthetic full-screen HDR test; does NOT prove in-game CS1 FPS gains)*
   - Note: standalone `InstancingLab.exe` hit the known intermittent native DX11 teardown `exit=-1073741819` *after* flushing `lab_results.json` and both PNGs cleanly.
 
 ---
@@ -49,7 +49,7 @@
 ## 3.4c — Opt-In Implementation & Safeguards
 
 - `src/Optimizations/BuildingLodInstancer.cs` (C# 3.0 / `.NET 3.5`, zero hot-path allocations across all 10 hot methods):
-  - Pools: `MaxTrackedPrefabs = 512`, `MaxInstancesPerFrame = 16384`, `InitialPerPrefab = 32`, `MaxPerPrefab = 2048`, `MaxRetiredBuffers = 512`, `RetireDelayFrames = 8`, `InstanceDataStride = 96`, `VanillaBatchCap = 8`.
+  - Pools: `MaxTrackedPrefabs = 512`, `MaxInstancesPerFrame = 16384`, `InitialPerPrefab = 16` *(lowered from `32` after A/B #1 to reduce sparse-prefab PCIe upload volume)*, `MaxPerPrefab = 2048`, `MaxRetiredBuffers = 512`, `RetireDelayFrames = 8`, `InstanceDataStride = 96`, `VanillaBatchCap = 8`.
   - Embedded resource `CS1Turbo.Resources.cs1turbo-buildings-win.bundle` (+ sidecar fallback), loaded via `LoadAllAssets<Shader>()`.
   - Harmony hooks: `BuildingManager.EndRenderingImpl` (Prefix `Low` / Finalizer `High`) + `Building.RenderLod` (Prefix `High`).
   - Whole-batch fallback when any `m_lodStates[k].y < 999f`, `InfoMode != None`, camera mismatch, outside window, rejected prefab, or capacity exceeded; clears `m_lodCount/m_lodMin/m_lodMax` only after full batch staging.
@@ -73,9 +73,20 @@
   2. `DAY_LOD_ZONE Shaded 36.9 → 49.0 (+32.7%, Lit 118.5 → 121.3)`: attenuated `ShadeSH9` ambient to `0.58×` and `envRefl` `0.25 → 0.15` across `PREPASSFINAL`, `DEFERRED`, and `FORWARDBASE`.
   - Post-polish verification: `V13Step34Checks`, `V13Step33Checks`, `V123Checks` ALL PASS (`exit 0`).
 
-### Live Single-Launch A/B Benchmark (run NEXT, in elevated PowerShell)
+### Live A/B #1 Results (`4fd1c156732c`, 30 s 1× Dense Center, bundle `2A0D2284...`)
+- **Caveat:** Camera drifted during the last ~10 s (`20–30 s`). Both clean locked `0–20 s` and full `0–30 s` PresentMon windows are reported below:
+  - **Clean locked `0–20 s`:** `FPS 32.24 → 33.11 (+0.87 / +2.7%, noGC 32.49 → 33.11)`, `FT 31.02 → 30.20 ms`, `P99 56.91 → 52.16 ms (−8.3%)`, `GpuActive 18.82 → 18.58 ms (−0.24 ms)`.
+  - **Full `0–30 s` (unfiltered):** `FPS 32.68 → 33.56 (+0.88 / +2.7%, noGC 32.85 → 33.56)`, `FT 30.60 → 29.80 ms`, `P99 54.87 → 50.49 ms (−8.0%)`, `P99.9 183.15 → 58.69 ms` (`GcGen0 1 → 0`), `GpuActive 18.83 → 18.22 ms (−0.61 ms)`, `MainCpuExec 13.44 → 12.03 ms (−10.5%)`, **Unity RenderThread `4.698 → 3.703 ms (−21.2%)`**, `Camera.main 7.8832 → 7.1623 ms (−9.1%)`.
+  - **Submissions & instancing:** `bld_real_sub 399 → 304 (−23.8%)`, `total_real_submissions 1293 → 1191 (−102)`, `lod_instances=1053`, `lod_batches=99`, `overflows_eliminated=98`, `fallbacks=11` (`constr=4`, `rej=7`, `cap/exc/replay=0`), `reg=122`, `rej=10`.
+  - **VRAM:** `AdapterDed 3877.1 → 3877.7 MB`, `CitiesLocal 1878.1 → 1646.6 MB`, `CitiesEvicted 404.0 → 627.2 MB`, `CitiesShared 46.7 MB` flat, `CitiesCopyMax 0% → 2%`.
+- **Visual audit:**
+  - **Daytime parity PASS:** `DAY_LOD Shaded 42.3 → 43.9 (1.037×)`, `Lit 120.7 → 118.9 (0.985×)`. Ambient (`0.58×`) and `envRefl` (`0.15`) left untouched.
+  - **Night bug caught & fixed (`B96A3EA3...`):** `NIGHT_LOD Shaded 43.2 → 101.3 (2.346×)`, `Lit 123.3 → 138.6 (1.125×)`. Root cause verified in `BuildingManager.<InitRenderDataImpl>c__Iterator1` IL: `m_lodAciAtlas` is **`DXT1`** (5-bit Blue channel, step `0.0323`), so neutral `192/255 = 0.753` quantizes to `23/31` or **`24/31 = 0.7742` (`|Δ| = 0.0212 > 0.016`)**, lighting up neutral unlit walls. Fixed via `smoothstep(0.065, 0.14, abs(illum - 0.753))`, neon threshold `0.04`, floor `0.50`, multiplier `1.55`. Also lowered `InitialPerPrefab` `32 → 16`.
+  - Post-fix verification: `V13Step34Checks`, `V13Step33Checks`, `V123Checks` ALL PASS (`exit 0`).
+
+### Live Clean Locked-Camera A/B Benchmark (run NEXT, in elevated PowerShell)
 ```powershell
 Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchBuildingLodInstancer130.ps1 -Run -CaptureScreenshots
 ```
-Baseline = `BPC=1 TI=2 ALLSRC=1 SSC=0 NLC=1 NNO=1 VLI=1 BLI=0`; toggles only `BLI=1`. Reports both complete unfiltered metrics and GC-separated metrics (`FpsNoGc`, `GcGen0Delta`, `TopSpikeMs`) and captures post-polish frozen Day/Night screenshots.
+Baseline = `BPC=1 TI=2 ALLSRC=1 SSC=0 NLC=1 NNO=1 VLI=1 BLI=0`; toggles only `BLI=1`. Reports both complete unfiltered metrics and GC-separated metrics (`FpsNoGc`, `GcGen0Delta`, `TopSpikeMs`) and captures DXT1-safe frozen Day/Night screenshots.

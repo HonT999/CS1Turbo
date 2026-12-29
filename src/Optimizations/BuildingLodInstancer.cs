@@ -24,7 +24,7 @@ namespace CS1Turbo.Optimizations
         public const int MaxInstancesPerFrame = 16384;
         public const int MaxPerPrefab = 2048;
         public const int VanillaBatchCap = 8;
-        private const int InitialPerPrefab = 32;
+        private const int InitialPerPrefab = 16;
         private const int MaxRetiredBuffers = 512;
         private const int RetireDelayFrames = 8;
         private const int InstanceDataStride = 96; // 6 * Vector4 (row0, row1, row2, state, objectIndex, color)

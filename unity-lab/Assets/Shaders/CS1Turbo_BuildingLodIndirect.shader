@@ -151,14 +151,19 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
 
         half3 BuildingEmission(half3 texRgb, float illum, v2f i)
         {
-            // Neon/sign pixels remain on in daylight, scaled proportionally with illum.
-            if (illum > 0.015 && illum <= 0.475)
+            // Neon/sign pixels remain on in daylight, scaled proportionally above 1 DXT1 step (1/31 = 0.032).
+            if (illum > 0.04 && illum <= 0.475)
             {
-                float neon = saturate((illum - 0.015) / 0.460);
-                return texRgb * (neon * 2.2);
+                float neon = saturate((illum - 0.04) / 0.435);
+                return texRgb * (neon * 2.0);
             }
-            // 0.753 (192/255 in an 8-bit atlas) is neutral, never a lit window. Widen ±4/255 for DXT5 noise.
-            if (illum < 0.502 || abs(illum - 0.753) <= 0.016)
+            // m_lodAciAtlas is DXT1 (5-bit B, step 0.0323): neutral 192/255 (0.753) quantizes to 23/31 or 24/31 (0.7742).
+            // Use smooth distance from 0.753 so neutral unlit walls stay completely dark even under DXT1 noise.
+            if (illum < 0.502)
+                return half3(0, 0, 0);
+            float winDist = abs(illum - 0.753);
+            float winStrength = smoothstep(0.065, 0.14, winDist);
+            if (winStrength <= 0.001)
                 return half3(0, 0, 0);
             float upperHeight = max(0.1, _FloorParams.z);
             float floorIdx = (i.localPos.y < _FloorParams.y) ? 0.0 :
@@ -173,7 +178,7 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             half3 interior = half3(1.0, 0.78, 0.48);
             if (_HasBuildingGlobals > 0.5)
                 interior = tex2D(_BuildingLightColorPalette, float2(seed, 0.5)).rgb;
-            return max(texRgb, half3(0.60, 0.60, 0.60)) * interior * (on * 1.95);
+            return max(texRgb, half3(0.50, 0.50, 0.50)) * interior * (on * winStrength * 1.55);
         }
 
         struct BuildingSurface
