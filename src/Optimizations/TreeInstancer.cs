@@ -75,6 +75,12 @@ namespace CS1Turbo.Optimizations
             public int LodCapacity;
             public Bounds NearBounds;
             public Bounds LodBounds;
+            public float NearMinX;
+            public float NearMinY;
+            public float NearMinZ;
+            public float NearMaxX;
+            public float NearMaxY;
+            public float NearMaxZ;
             public int NearLayer;
             public int LodLayer;
             public float LodCenterOffsetY;
@@ -111,6 +117,7 @@ namespace CS1Turbo.Optimizations
         private static int _idMainTex;
         private static int _idXysMap;
         private static int _idXycaMap;
+        private static int _idHasXycaMap;
         private static int _idShadowAMap;
         private static int _idShadowMatrix;
         private static int _idTileRect;
@@ -206,6 +213,7 @@ namespace CS1Turbo.Optimizations
             _idMainTex = Shader.PropertyToID("_MainTex");
             _idXysMap = Shader.PropertyToID("_XYSMap");
             _idXycaMap = Shader.PropertyToID("_XYCAMap");
+            _idHasXycaMap = Shader.PropertyToID("_HasXycaMap");
             _idShadowAMap = Shader.PropertyToID("_ShadowAMap");
             _idShadowMatrix = Shader.PropertyToID("_ShadowMatrix");
             _idTileRect = Shader.PropertyToID("_TileRect");
@@ -604,6 +612,12 @@ namespace CS1Turbo.Optimizations
             {
                 _prefabs[i].NearCount = 0;
                 _prefabs[i].LodCount = 0;
+                _prefabs[i].NearMinX = 1e6f;
+                _prefabs[i].NearMinY = 1e6f;
+                _prefabs[i].NearMinZ = 1e6f;
+                _prefabs[i].NearMaxX = -1e6f;
+                _prefabs[i].NearMaxY = -1e6f;
+                _prefabs[i].NearMaxZ = -1e6f;
             }
         }
 
@@ -874,6 +888,12 @@ namespace CS1Turbo.Optimizations
                     _prefabs[slotIdx].NearRawBrightness[c] = brightness;
 
                 _prefabs[slotIdx].NearCount = c + 1;
+                if (position.x < _prefabs[slotIdx].NearMinX) _prefabs[slotIdx].NearMinX = position.x;
+                if (position.y < _prefabs[slotIdx].NearMinY) _prefabs[slotIdx].NearMinY = position.y;
+                if (position.z < _prefabs[slotIdx].NearMinZ) _prefabs[slotIdx].NearMinZ = position.z;
+                if (position.x > _prefabs[slotIdx].NearMaxX) _prefabs[slotIdx].NearMaxX = position.x;
+                if (position.y > _prefabs[slotIdx].NearMaxY) _prefabs[slotIdx].NearMaxY = position.y;
+                if (position.z > _prefabs[slotIdx].NearMaxZ) _prefabs[slotIdx].NearMaxZ = position.z;
                 _nearTotalThisFrame++;
                 return true;
             }
@@ -945,6 +965,20 @@ namespace CS1Turbo.Optimizations
                     _prefabs[i].NearArgs[1] = (uint)n;
                     argsBuf.SetData(_prefabs[i].NearArgs);
                     mat.SetBuffer(_idInstances, buf);
+                    Vector3 bMin;
+                    bMin.x = _prefabs[i].NearMinX - 50f;
+                    bMin.y = _prefabs[i].NearMinY - 50f;
+                    bMin.z = _prefabs[i].NearMinZ - 50f;
+                    Vector3 bMax;
+                    bMax.x = _prefabs[i].NearMaxX + 50f;
+                    bMax.y = _prefabs[i].NearMaxY + 50f;
+                    bMax.z = _prefabs[i].NearMaxZ + 50f;
+                    if (bMax.x < bMin.x || bMax.y < bMin.y || bMax.z < bMin.z)
+                    {
+                        bMin.x = -10000f; bMin.y = -2000f; bMin.z = -10000f;
+                        bMax.x = 10000f; bMax.y = 2000f; bMax.z = 10000f;
+                    }
+                    _prefabs[i].NearBounds.SetMinMax(bMin, bMax);
                     Graphics.DrawMeshInstancedIndirect(mesh, 0, mat, _prefabs[i].NearBounds, argsBuf, 0, null,
                         UnityEngine.Rendering.ShadowCastingMode.On, true, _prefabs[i].NearLayer);
                     batches++;
@@ -1212,6 +1246,23 @@ namespace CS1Turbo.Optimizations
             if (_coldLogCount < 8)
             {
                 _coldLogCount++;
+                string mainTexDesc = DescribeMaterialTex(info.m_material, _idMainTex);
+                string xycaTexDesc = DescribeMaterialTex(info.m_material, _idXycaMap);
+                bool hasCutoff = info.m_material.HasProperty(_idCutoff);
+                Color dc = info.m_defaultColor;
+                int tmLayer = TreeManager.exists ? TreeManager.instance.m_treeLayer : -1;
+                string camPath = "null";
+                int camMask = 0;
+                try
+                {
+                    Camera mc = Camera.main;
+                    if (mc != null)
+                    {
+                        camPath = mc.actualRenderingPath.ToString();
+                        camMask = mc.cullingMask;
+                    }
+                }
+                catch { }
                 SafetyGuard.Log("TreeInstancer prefab REGISTERED: name=" + (info.name ?? "<null>") +
                     ", shader=" + shaderName +
                     ", isReadable=" + isReadable +
@@ -1220,7 +1271,15 @@ namespace CS1Turbo.Optimizations
                     ", lodMesh=" + hasLodMesh +
                     ", lodIdxCount=" + lodIdxCount +
                     ", nearEligible=" + slot.NearEligible +
-                    ", lodEligible=" + slot.LodEligible);
+                    ", lodEligible=" + slot.LodEligible +
+                    ", mainTex=" + mainTexDesc +
+                    ", xycaTex=" + xycaTexDesc +
+                    ", hasCutoff=" + hasCutoff +
+                    ", defCol=(" + dc.r.ToString("F2") + "," + dc.g.ToString("F2") + "," + dc.b.ToString("F2") + ")" +
+                    ", prefabLayer=" + info.m_prefabDataLayer +
+                    ", treeMgrLayer=" + tmLayer +
+                    ", camPath=" + camPath +
+                    ", camMask=" + camMask);
             }
 
             _prefabs[slotIdx] = slot;
@@ -1228,10 +1287,34 @@ namespace CS1Turbo.Optimizations
             return slotIdx;
         }
 
+        private static string DescribeMaterialTex(Material mat, int propId)
+        {
+            try
+            {
+                if (mat == null || !mat.HasProperty(propId)) return "<no_prop>";
+                Texture t = mat.GetTexture(propId);
+                if (t == null) return "<null>";
+                Texture2D t2 = t as Texture2D;
+                if (t2 != null)
+                    return t2.name + "(" + t2.width + "x" + t2.height + "," + t2.format + ")";
+                return t.name + "(" + t.width + "x" + t.height + ")";
+            }
+            catch { return "<err>"; }
+        }
+
         private static void CopyNearProperties(Material dst, Material src)
         {
             if (src.HasProperty(_idMainTex)) dst.SetTexture(_idMainTex, src.GetTexture(_idMainTex));
-            if (src.HasProperty(_idXysMap)) dst.SetTexture(_idXysMap, src.GetTexture(_idXysMap));
+            Texture xyca = src.HasProperty(_idXycaMap) ? src.GetTexture(_idXycaMap) : null;
+            if (xyca != null)
+            {
+                dst.SetTexture(_idXycaMap, xyca);
+                dst.SetFloat(_idHasXycaMap, 1f);
+            }
+            else
+            {
+                dst.SetFloat(_idHasXycaMap, 0f);
+            }
             if (src.HasProperty(_idCutoff)) dst.SetFloat(_idCutoff, src.GetFloat(_idCutoff));
             else dst.SetFloat(_idCutoff, 0.5f);
             dst.SetFloat(_idShininess, 0.20f);

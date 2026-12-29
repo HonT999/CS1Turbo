@@ -134,6 +134,36 @@ function Format-FallbackBreakdown($ti) {
     $r = $ti.fallbacks_by_reason
     return ("$head reasons(outside_window=$($r.outside_window),lod_disabled=$($r.lod_disabled),prefab_rejected=$($r.prefab_rejected),not_eligible=$($r.not_eligible),capacity=$($r.capacity),info_mode=$($r.info_mode),null_arg=$($r.null_arg),exception=$($r.exception),flush_replay=$($r.flush_replay))")
 }
+function Measure-ViewportMeanDiff([string]$pathA, [string]$pathB) {
+    if (-not (Test-Path -LiteralPath $pathA) -or -not (Test-Path -LiteralPath $pathB)) { return -1.0 }
+    Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+    $bmpA = $null; $bmpB = $null
+    try {
+        $bmpA = [System.Drawing.Bitmap]::new($pathA)
+        $bmpB = [System.Drawing.Bitmap]::new($pathB)
+        $w = [Math]::Min($bmpA.Width, $bmpB.Width)
+        $h = [Math]::Min($bmpA.Height, $bmpB.Height)
+        if ($w -le 0 -or $h -le 0) { return -1.0 }
+        $useFull = ($w -lt 480 -or $h -lt 320)
+        $sum = 0.0; $cnt = 0L
+        $step = if ($useFull) { 1 } else { 4 }
+        for ($y = 0; $y -lt $h; $y += $step) {
+            if (-not $useFull -and ($y -lt 80 -or $y -gt ($h - 120))) { continue }
+            for ($x = 0; $x -lt $w; $x += $step) {
+                if (-not $useFull -and $x -lt 360 -and $y -lt 220) { continue }
+                $cA = $bmpA.GetPixel($x, $y)
+                $cB = $bmpB.GetPixel($x, $y)
+                $sum += ([Math]::Abs([int]$cA.R - [int]$cB.R) + [Math]::Abs([int]$cA.G - [int]$cB.G) + [Math]::Abs([int]$cA.B - [int]$cB.B)) / 3.0
+                $cnt++
+            }
+        }
+        if ($cnt -le 0) { return -1.0 }
+        return [Math]::Round($sum / $cnt, 2)
+    } finally {
+        if ($null -ne $bmpA) { $bmpA.Dispose() }
+        if ($null -ne $bmpB) { $bmpB.Dispose() }
+    }
+}
 function Send-Trigger([string]$command, [int]$timeoutSec = 15, [switch]$WaitDone) {
     if ($WaitDone -and (Test-Path -LiteralPath $doneFile)) {
         Remove-Item -LiteralPath $doneFile -Force -ErrorAction SilentlyContinue
@@ -263,6 +293,27 @@ if ($SelfTest) {
     $fbLine = Format-FallbackBreakdown $fbSample
     if ($fbLine -notmatch 'outside_window=100' -or $fbLine -notmatch 'lod_disabled=40' -or $fbLine -notmatch 'prefab_rejected=2' -or $fbLine -notmatch 'reg=3') {
         throw "SelfTest failed: Format-FallbackBreakdown output unexpected: $fbLine"
+    }
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $tmpA = Join-Path $env:TEMP ("ti_diffA_" + [guid]::NewGuid().ToString('N') + '.png')
+        $tmpB = Join-Path $env:TEMP ("ti_diffB_" + [guid]::NewGuid().ToString('N') + '.png')
+        $b1 = [System.Drawing.Bitmap]::new(16, 16)
+        $b2 = [System.Drawing.Bitmap]::new(16, 16)
+        for ($yy = 0; $yy -lt 16; $yy++) {
+            for ($xx = 0; $xx -lt 16; $xx++) {
+                $b1.SetPixel($xx, $yy, [System.Drawing.Color]::FromArgb(100, 100, 100))
+                $b2.SetPixel($xx, $yy, [System.Drawing.Color]::FromArgb(120, 120, 120))
+            }
+        }
+        $b1.Save($tmpA, [System.Drawing.Imaging.ImageFormat]::Png); $b1.Dispose()
+        $b2.Save($tmpB, [System.Drawing.Imaging.ImageFormat]::Png); $b2.Dispose()
+        $md = Measure-ViewportMeanDiff $tmpA $tmpB
+        Remove-Item -LiteralPath $tmpA, $tmpB -Force -ErrorAction SilentlyContinue
+        if ([Math]::Abs($md - 20.0) -gt 0.1) { throw "SelfTest failed: Measure-ViewportMeanDiff expected 20.0, got $md" }
+    } catch {
+        if ($_.Exception.Message -like 'SelfTest failed:*') { throw }
+        Write-Warning "Skipping GDI+ Measure-ViewportMeanDiff self-test: $($_.Exception.Message)"
     }
     Write-Host 'SmokeTreeInstancer130 synthetic self-test: PASS'
     return
@@ -420,15 +471,35 @@ try {
             $ti = $diagObjs['SMOKE_ON'].tree_instancer
             $fbSummary = Format-FallbackBreakdown $ti
             Write-Host $fbSummary -ForegroundColor Cyan
+            $valLines = New-Object 'System.Collections.Generic.List[string]'
             $vErrs = @(Get-TreeInstancerValidationErrors $diagObjs['SMOKE_ON'] $diagObjs['SMOKE_OFF'] -NearOnlyMode:$NearOnly)
             if ($vErrs.Count -gt 0) {
                 $validationFailed = $true
-                @("INVALID: " + ($vErrs -join '; '), $fbSummary) | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
+                $valLines.Add("INVALID: " + ($vErrs -join '; '))
                 Write-Host ("FAIL-FAST INVALID: " + ($vErrs -join '; ')) -ForegroundColor Red
             } else {
-                @('VALID', $fbSummary) | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
+                $valLines.Add('VALID')
                 Write-Host "SMOKE VALID: backend=$($ti.backend) near=$($ti.near_instances)($($ti.near_batches)) lod=$($ti.lod_instances)($($ti.lod_batches)) fallbacks=$($ti.vanilla_fallbacks)" -ForegroundColor Green
             }
+            $valLines.Add($fbSummary)
+            if ($CaptureScreenshots) {
+                try {
+                    $dDay = Measure-ViewportMeanDiff (Join-Path $dir 'SMOKE_OFF_day.png') (Join-Path $dir 'SMOKE_ON_day.png')
+                    $dNight = Measure-ViewportMeanDiff (Join-Path $dir 'SMOKE_OFF_night.png') (Join-Path $dir 'SMOKE_ON_night.png')
+                    if ($dDay -ge 0 -or $dNight -ge 0) {
+                        $vdLine = "VisualDiff(day=$dDay, night=$dNight)"
+                        $valLines.Add($vdLine)
+                        if ($dDay -gt 12.0) {
+                            Write-Host "WARNING: High daytime viewport diff — check screenshots for missing/invisible trees! $vdLine" -ForegroundColor Yellow
+                        } else {
+                            Write-Host $vdLine -ForegroundColor Cyan
+                        }
+                    }
+                } catch {
+                    Write-Warning "Could not compute viewport visual diff: $($_.Exception.Message)"
+                }
+            }
+            $valLines.ToArray() | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
         }
 
         [console]::Beep(1100, 180); [console]::Beep(700, 220)

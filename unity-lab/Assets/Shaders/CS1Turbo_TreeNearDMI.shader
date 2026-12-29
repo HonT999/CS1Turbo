@@ -1,12 +1,14 @@
 // Clean-room Unity 5.6.7f1 DX11 instanced tree shader (Near mesh, DrawMeshInstanced SM 3.5 fallback).
-// Upgraded Wave 4: _XYSMap normal/spec sampling, _DisableRuined hook, ShadeSH9 day/night ambient.
+// Fixed for CS1 _XYCAMap layout (RG=normal XY, B=inverted color mask, A=inverted cutout alpha)
+// plus Deferred G-Buffer pass and ShadeSH9 day/night ambient.
 // Uses Unity 5.6 1-argument UNITY_ACCESS_INSTANCED_PROP.
 Shader "CS1Turbo/TreeNearInstancedDMI"
 {
     Properties
     {
-        _MainTex ("Albedo (RGBA)", 2D) = "white" {}
-        _XYSMap ("XYS Map (Normal/Spec)", 2D) = "bump" {}
+        _MainTex ("Albedo (RGB)", 2D) = "white" {}
+        _XYCAMap ("XYCA Map (NormalXY/InvColorMask/InvAlpha)", 2D) = "black" {}
+        _HasXycaMap ("Has XYCA Map", Float) = 0
         _Color ("Color (rgb=tint, a=wind)", Color) = (1,1,1,0)
         _ObjectIndex ("Object Index", Vector) = (0,0,0,0)
         _DisableRuined ("Disable Ruined", Float) = 0
@@ -33,7 +35,8 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
-            sampler2D _XYSMap;
+            sampler2D _XYCAMap;
+            float _HasXycaMap;
             float _Cutoff;
             float _Shininess;
 
@@ -59,15 +62,16 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
-            float3 ApplyXysNormal(float3 geoN, float3 xys)
+            float3 ApplyXycaNormal(float3 geoN, float2 xy, float hasXyca)
             {
-                float2 nxy = xys.xy * 2.0 - 1.0;
+                if (hasXyca <= 0.5) return geoN;
+                float2 nxy = xy * 2.0 - 1.0;
                 float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
                 float3 up = abs(geoN.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
                 float3 tangent = normalize(cross(up, geoN));
                 float3 bitangent = cross(geoN, tangent);
                 float3 perturbed = tangent * nxy.x + bitangent * nxy.y + geoN * nz;
-                float isWhite = step(1.92, xys.r + xys.g);
+                float isWhite = step(1.92, xy.x + xy.y);
                 return normalize(lerp(perturbed, geoN, isWhite));
             }
 
@@ -91,12 +95,11 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
             fixed4 frag(v2f i) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(i);
-                fixed alpha = tex2D(_MainTex, i.uv).a;
+                fixed4 xyca = tex2D(_XYCAMap, i.uv);
+                fixed alpha = (_HasXycaMap > 0.5) ? (1.0 - xyca.a) : tex2D(_MainTex, i.uv).a;
                 clip(alpha - _Cutoff);
-                fixed3 xys = tex2D(_XYSMap, i.uv).rgb;
-                float3 wn = ApplyXysNormal(normalize(i.worldNormal), xys);
-                float specPower = saturate(lerp(_Shininess, xys.b, 0.5));
-                return fixed4(wn * 0.5 + 0.5, specPower);
+                float3 wn = ApplyXycaNormal(normalize(i.worldNormal), xyca.rg, _HasXycaMap);
+                return fixed4(wn * 0.5 + 0.5, saturate(_Shininess));
             }
             ENDCG
         }
@@ -116,7 +119,8 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
-            sampler2D _XYSMap;
+            sampler2D _XYCAMap;
+            float _HasXycaMap;
             sampler2D _LightBuffer;
             float _Cutoff;
 
@@ -169,22 +173,131 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
             {
                 UNITY_SETUP_INSTANCE_ID(i);
                 fixed4 tex = tex2D(_MainTex, i.uv);
-                clip(tex.a - _Cutoff);
-                fixed3 xys = tex2D(_XYSMap, i.uv).rgb;
+                fixed4 xyca = tex2D(_XYCAMap, i.uv);
+                fixed alpha = (_HasXycaMap > 0.5) ? (1.0 - xyca.a) : tex.a;
+                clip(alpha - _Cutoff);
+
                 fixed4 instCol = UNITY_ACCESS_INSTANCED_PROP(_Color);
                 float disableRuined = UNITY_ACCESS_INSTANCED_PROP(_DisableRuined);
+                float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.localY)), 1.0, saturate(disableRuined));
-                fixed3 albedo = tex.rgb * instCol.rgb * rootAO;
+                fixed3 albedo = tex.rgb * lerp(fixed3(1.0, 1.0, 1.0), instCol.rgb, colorMask) * rootAO;
                 half4 light = tex2Dproj(_LightBuffer, UNITY_PROJ_COORD(i.lightUV));
                 #if !defined(UNITY_HDR_ON)
                     light = -log2(max(light, 1e-5));
                 #endif
                 float3 wn = normalize(i.worldNormal);
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
-                half specScale = lerp(0.04, 0.14, xys.b);
-                fixed3 col = albedo * (light.rgb + ambient) + light.a * specScale;
+                fixed3 col = albedo * (light.rgb + ambient) + light.a * 0.05;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return fixed4(saturate(col), 1.0);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "DEFERRED"
+            Tags { "LightMode"="Deferred" }
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            #pragma multi_compile_instancing
+            #pragma multi_compile ___ UNITY_HDR_ON
+            #include "UnityCG.cginc"
+
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            sampler2D _XYCAMap;
+            float _HasXycaMap;
+            float _Cutoff;
+            float _Shininess;
+
+            UNITY_INSTANCING_CBUFFER_START(TreeProps)
+                UNITY_DEFINE_INSTANCED_PROP(fixed4, _Color)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _ObjectIndex)
+                UNITY_DEFINE_INSTANCED_PROP(float, _DisableRuined)
+            UNITY_INSTANCING_CBUFFER_END
+
+            struct appdata
+            {
+                float4 vertex : POSITION;
+                float3 normal : NORMAL;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct v2f
+            {
+                float4 pos : SV_POSITION;
+                float2 uv : TEXCOORD0;
+                float3 worldNormal : TEXCOORD1;
+                float localY : TEXCOORD2;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            float3 ApplyXycaNormal(float3 geoN, float2 xy, float hasXyca)
+            {
+                if (hasXyca <= 0.5) return geoN;
+                float2 nxy = xy * 2.0 - 1.0;
+                float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+                float3 up = abs(geoN.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                float3 tangent = normalize(cross(up, geoN));
+                float3 bitangent = cross(geoN, tangent);
+                float3 perturbed = tangent * nxy.x + bitangent * nxy.y + geoN * nz;
+                float isWhite = step(1.92, xy.x + xy.y);
+                return normalize(lerp(perturbed, geoN, isWhite));
+            }
+
+            v2f vert(appdata v)
+            {
+                v2f o;
+                UNITY_SETUP_INSTANCE_ID(v);
+                UNITY_TRANSFER_INSTANCE_ID(v, o);
+                fixed4 c = UNITY_ACCESS_INSTANCED_PROP(_Color);
+                float h = saturate(v.vertex.y * 0.12);
+                float3 origin = unity_ObjectToWorld._m03_m13_m23;
+                float phase = _Time.y * (1.2 + c.a * 1.8) + origin.x * 0.17 + origin.z * 0.13;
+                float sway = sin(phase) * c.a * h * h * 0.18;
+                float4 p = float4(v.vertex.x + sway, v.vertex.y, v.vertex.z + sway * 0.45, 1.0);
+                o.pos = UnityObjectToClipPos(p);
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.worldNormal = UnityObjectToWorldNormal(v.normal);
+                o.localY = max(0.0, v.vertex.y);
+                return o;
+            }
+
+            void frag(
+                v2f i,
+                out half4 outDiffuse : SV_Target0,
+                out half4 outSpecSmoothness : SV_Target1,
+                out half4 outNormal : SV_Target2,
+                out half4 outEmission : SV_Target3)
+            {
+                UNITY_SETUP_INSTANCE_ID(i);
+                fixed4 tex = tex2D(_MainTex, i.uv);
+                fixed4 xyca = tex2D(_XYCAMap, i.uv);
+                fixed alpha = (_HasXycaMap > 0.5) ? (1.0 - xyca.a) : tex.a;
+                clip(alpha - _Cutoff);
+
+                fixed4 instCol = UNITY_ACCESS_INSTANCED_PROP(_Color);
+                float disableRuined = UNITY_ACCESS_INSTANCED_PROP(_DisableRuined);
+                float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
+                float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.localY)), 1.0, saturate(disableRuined));
+                half3 albedo = tex.rgb * lerp(fixed3(1.0, 1.0, 1.0), instCol.rgb, colorMask) * rootAO;
+                float3 wn = ApplyXycaNormal(normalize(i.worldNormal), xyca.rg, _HasXycaMap);
+                half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
+
+                outDiffuse = half4(albedo, 1.0);
+                outSpecSmoothness = half4(0.04, 0.04, 0.04, saturate(_Shininess));
+                outNormal = half4(wn * 0.5 + 0.5, 1.0);
+                half3 em = albedo * ambient;
+                #ifndef UNITY_HDR_ON
+                    em = exp2(-em);
+                #endif
+                outEmission = half4(em, 1.0);
             }
             ENDCG
         }
@@ -207,6 +320,8 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            sampler2D _XYCAMap;
+            float _HasXycaMap;
             float _Cutoff;
 
             UNITY_INSTANCING_CBUFFER_START(TreeProps)
@@ -234,6 +349,19 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
+            float3 ApplyXycaNormal(float3 geoN, float2 xy, float hasXyca)
+            {
+                if (hasXyca <= 0.5) return geoN;
+                float2 nxy = xy * 2.0 - 1.0;
+                float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+                float3 up = abs(geoN.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                float3 tangent = normalize(cross(up, geoN));
+                float3 bitangent = cross(geoN, tangent);
+                float3 perturbed = tangent * nxy.x + bitangent * nxy.y + geoN * nz;
+                float isWhite = step(1.92, xy.x + xy.y);
+                return normalize(lerp(perturbed, geoN, isWhite));
+            }
+
             v2f vert(appdata v)
             {
                 v2f o;
@@ -258,12 +386,16 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
             {
                 UNITY_SETUP_INSTANCE_ID(i);
                 fixed4 tex = tex2D(_MainTex, i.uv);
-                clip(tex.a - _Cutoff);
+                fixed4 xyca = tex2D(_XYCAMap, i.uv);
+                fixed alpha = (_HasXycaMap > 0.5) ? (1.0 - xyca.a) : tex.a;
+                clip(alpha - _Cutoff);
+
                 fixed4 instCol = UNITY_ACCESS_INSTANCED_PROP(_Color);
                 float disableRuined = UNITY_ACCESS_INSTANCED_PROP(_DisableRuined);
+                float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(0.0, 1.5, i.localY)), 1.0, saturate(disableRuined));
-                fixed3 albedo = tex.rgb * instCol.rgb * rootAO;
-                float3 wn = normalize(i.worldNormal);
+                fixed3 albedo = tex.rgb * lerp(fixed3(1.0, 1.0, 1.0), instCol.rgb, colorMask) * rootAO;
+                float3 wn = ApplyXycaNormal(normalize(i.worldNormal), xyca.rg, _HasXycaMap);
                 float ndl = max(0.0, dot(wn, normalize(_WorldSpaceLightPos0.xyz)));
                 fixed shadow = SHADOW_ATTENUATION(i);
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
@@ -289,6 +421,8 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            sampler2D _XYCAMap;
+            float _HasXycaMap;
             float _Cutoff;
 
             UNITY_INSTANCING_CBUFFER_START(TreeProps)
@@ -330,7 +464,8 @@ Shader "CS1Turbo/TreeNearInstancedDMI"
             float4 frag(v2f i) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(i);
-                fixed alpha = tex2D(_MainTex, i.uv).a;
+                fixed4 xyca = tex2D(_XYCAMap, i.uv);
+                fixed alpha = (_HasXycaMap > 0.5) ? (1.0 - xyca.a) : tex2D(_MainTex, i.uv).a;
                 clip(alpha - _Cutoff);
                 SHADOW_CASTER_FRAGMENT(i)
             }

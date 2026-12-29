@@ -58,6 +58,9 @@ if ($tiSrc -notmatch 'LoadAllAssets<Shader>\(\)') {
 if ($tiSrc -match 'LoadAsset<Shader>\(\s*"CS1Turbo/') {
     throw 'TreeInstancer.cs still contains declaration-name LoadAsset<Shader>("CS1Turbo/...")!'
 }
+if ($tiSrc -notmatch '_XYCAMap' -or $tiSrc -notmatch '_HasXycaMap') {
+    throw 'TreeInstancer.cs must bind _XYCAMap and _HasXycaMap for CS1 tree cutout alpha!'
+}
 Write-Output "Release exclusion, bundle & LoadAllAssets: PASS ($resName = $bundleLen bytes, RenderDiagProfiler & triggers absent)"
 
 # 2. Config defaults, SafeMode / FullRollback / Vanilla, XML round-trip & BenchRequest overrides

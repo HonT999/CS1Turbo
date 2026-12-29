@@ -40,6 +40,23 @@ public class InstancingLabRunner : MonoBehaviour
         public Vector4 colorYaw;
     }
 
+    private struct CS1TreeInstanceData
+    {
+        public Vector4 posScale;
+        public Vector4 colorWind;
+        public Vector4 indexRuined;
+    }
+
+    private struct TreeRenderCheck
+    {
+        public string pathName;
+        public string modeName;
+        public bool supported;
+        public double visibleDiffPct;
+        public double shadowDiffPct;
+        public string pngFile;
+    }
+
     private struct LabCaseResult
     {
         public string pathName;
@@ -99,6 +116,23 @@ public class InstancingLabRunner : MonoBehaviour
     private string _bundleReport = "not_found";
     private bool _treeBundleLoadedOk = false;
     private string _treeBundleReport = "not_found";
+
+    // Live AssetBundle tree-shader verification (exact TreeInstancer LoadFromMemory + LoadAllAssets path)
+    private Shader _tbNearIndirectShader;
+    private Shader _tbNearDmiShader;
+    private Material _tbNearIndirectMat;
+    private Material _tbNearDmiMat;
+    private Texture2D _tbMainTexAlphaZero;
+    private Texture2D _tbXycaTex;
+    private ComputeBuffer _tbIndirectBuffer;
+    private ComputeBuffer _tbArgsBuffer;
+    private Matrix4x4[] _tbDmiMatrices;
+    private Vector4[] _tbDmiColors;
+    private Vector4[] _tbDmiObjIdx;
+    private float[] _tbDmiDisableRuined;
+    private MaterialPropertyBlock _tbDmiBlock;
+    private const int TreeTestCount = 64;
+    private readonly List<TreeRenderCheck> _treeChecks = new List<TreeRenderCheck>();
 
     private readonly List<LabCaseResult> _results = new List<LabCaseResult>();
 
@@ -246,7 +280,7 @@ public class InstancingLabRunner : MonoBehaviour
             string p = Path.GetFullPath(treeCandidates[i]);
             if (File.Exists(p))
             {
-                AssetBundle tb = AssetBundle.LoadFromFile(p);
+                AssetBundle tb = AssetBundle.LoadFromMemory(File.ReadAllBytes(p));
                 if (tb != null)
                 {
                     string[] allAssetNames = tb.GetAllAssetNames();
@@ -272,6 +306,8 @@ public class InstancingLabRunner : MonoBehaviour
                                 break;
                             }
                         }
+                        if (e == 0) _tbNearIndirectShader = found;
+                        if (e == 1) _tbNearDmiShader = found;
                         bool ok = found != null && found.isSupported;
                         if (ok) supported++;
                         UnityEngine.Debug.Log("CS1TurboLab LoadAllAssets<Shader>: " + expected[e] + " found=" + (found != null) + " isSupported=" + (found != null && found.isSupported));
@@ -358,6 +394,88 @@ public class InstancingLabRunner : MonoBehaviour
             _argsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
             _argsBuffer.SetData(args);
         }
+
+        BuildTreeBundleVerificationData();
+    }
+
+    private void BuildTreeBundleVerificationData()
+    {
+        if (_tbNearIndirectShader == null && _tbNearDmiShader == null) return;
+
+        // CS1-style texture pair: _MainTex has alpha=0 everywhere, while _XYCAMap encodes
+        // RG=neutral normal (128,128), B=0 (full color tint), A=inverted cutout alpha (0 opaque, 255 discard).
+        _tbMainTexAlphaZero = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+        _tbXycaTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+        Color32[] mPx = new Color32[64 * 64];
+        Color32[] xPx = new Color32[64 * 64];
+        for (int y = 0; y < 64; y++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                bool checker = ((x / 8) + (y / 8)) % 2 == 0;
+                mPx[y * 64 + x] = checker ? new Color32(72, 138, 52, 0) : new Color32(48, 102, 38, 0);
+                // Leave small cutout holes to verify inverted alpha clipping works too
+                bool cutHole = (x >= 4 && x < 10 && y >= 4 && y < 10);
+                xPx[y * 64 + x] = new Color32(128, 128, 0, cutHole ? (byte)255 : (byte)0);
+            }
+        }
+        _tbMainTexAlphaZero.SetPixels32(mPx);
+        _tbMainTexAlphaZero.Apply();
+        _tbXycaTex.SetPixels32(xPx);
+        _tbXycaTex.Apply();
+
+        CS1TreeInstanceData[] tData = new CS1TreeInstanceData[TreeTestCount];
+        _tbDmiMatrices = new Matrix4x4[TreeTestCount];
+        _tbDmiColors = new Vector4[TreeTestCount];
+        _tbDmiObjIdx = new Vector4[TreeTestCount];
+        _tbDmiDisableRuined = new float[TreeTestCount];
+
+        int cols = 8;
+        for (int i = 0; i < TreeTestCount; i++)
+        {
+            int cx = i % cols;
+            int cz = i / cols;
+            float px = (cx - 3.5f) * 6.5f;
+            float pz = (cz - 2.0f) * 6.5f;
+            float sc = 1.6f + (i % 3) * 0.25f;
+            tData[i].posScale = new Vector4(px, 0f, pz, sc);
+            tData[i].colorWind = new Vector4(0.95f, 1.0f, 0.90f, 0.15f);
+            tData[i].indexRuined = new Vector4(0f, 0f, 0f, 0f);
+            _tbDmiMatrices[i] = Matrix4x4.TRS(new Vector3(px, 0f, pz), Quaternion.identity, Vector3.one * sc);
+            _tbDmiColors[i] = tData[i].colorWind;
+            _tbDmiObjIdx[i] = Vector4.zero;
+            _tbDmiDisableRuined[i] = 0f;
+        }
+        _tbDmiBlock = new MaterialPropertyBlock();
+        _tbDmiBlock.SetVectorArray("_Color", _tbDmiColors);
+        _tbDmiBlock.SetVectorArray("_ObjectIndex", _tbDmiObjIdx);
+        _tbDmiBlock.SetFloatArray("_DisableRuined", _tbDmiDisableRuined);
+
+        if (_tbNearIndirectShader != null && _tbNearIndirectShader.isSupported &&
+            SystemInfo.supportsInstancing && SystemInfo.graphicsShaderLevel >= 45)
+        {
+            _tbNearIndirectMat = new Material(_tbNearIndirectShader);
+            _tbNearIndirectMat.SetTexture("_MainTex", _tbMainTexAlphaZero);
+            _tbNearIndirectMat.SetTexture("_XYCAMap", _tbXycaTex);
+            _tbNearIndirectMat.SetFloat("_HasXycaMap", 1f);
+            _tbNearIndirectMat.SetFloat("_Cutoff", 0.5f);
+            _tbNearIndirectMat.SetFloat("_Shininess", 0.20f);
+            _tbIndirectBuffer = new ComputeBuffer(TreeTestCount, 48);
+            _tbIndirectBuffer.SetData(tData);
+            _tbNearIndirectMat.SetBuffer("_CS1TreeInstances", _tbIndirectBuffer);
+            _tbArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+            _tbArgsBuffer.SetData(new uint[] { (uint)_singleMesh.GetIndexCount(0), (uint)TreeTestCount, (uint)_singleMesh.GetIndexStart(0), 0u, 0u });
+        }
+        if (_tbNearDmiShader != null && _tbNearDmiShader.isSupported && SystemInfo.supportsInstancing)
+        {
+            _tbNearDmiMat = new Material(_tbNearDmiShader);
+            _tbNearDmiMat.enableInstancing = true;
+            _tbNearDmiMat.SetTexture("_MainTex", _tbMainTexAlphaZero);
+            _tbNearDmiMat.SetTexture("_XYCAMap", _tbXycaTex);
+            _tbNearDmiMat.SetFloat("_HasXycaMap", 1f);
+            _tbNearDmiMat.SetFloat("_Cutoff", 0.5f);
+            _tbNearDmiMat.SetFloat("_Shininess", 0.20f);
+        }
     }
 
     private System.Collections.IEnumerator RunSuite()
@@ -428,7 +546,90 @@ public class InstancingLabRunner : MonoBehaviour
             }
         }
 
+        yield return StartCoroutine(RunTreeBundleRenderChecks());
         WriteJsonReport();
+    }
+
+    private System.Collections.IEnumerator RunTreeBundleRenderChecks()
+    {
+        RenderingPath[] paths = new RenderingPath[] { RenderingPath.DeferredLighting, RenderingPath.DeferredShading, RenderingPath.Forward };
+        for (int p = 0; p < paths.Length; p++)
+        {
+            RenderingPath rp = paths[p];
+            string pathName = rp.ToString();
+            _cam.renderingPath = rp;
+
+            // Ground-only reference (submit & render in SAME frame for camera=_cam; matching RunSuite)
+            for (int f = 0; f < 3; f++)
+            {
+                Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+                _cam.Render();
+            }
+            RenderTexture.active = _rt;
+            _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0);
+            _readTex.Apply();
+            RenderTexture.active = null;
+            Color32[] groundPx = _readTex.GetPixels32();
+
+            for (int mode = 0; mode < 2; mode++)
+            {
+                string modeName = (mode == 0) ? "TreeNearIndirect" : "TreeNearDMI";
+                bool sup = (mode == 0)
+                    ? (_tbNearIndirectMat != null && _tbIndirectBuffer != null && _tbArgsBuffer != null)
+                    : (_tbNearDmiMat != null && _tbDmiMatrices != null);
+                string pngFile = "TreeBundle_" + pathName + "_" + modeName + ".png";
+                TreeRenderCheck chk = new TreeRenderCheck();
+                chk.pathName = pathName;
+                chk.modeName = modeName;
+                chk.supported = sup;
+                chk.pngFile = pngFile;
+
+                if (sup)
+                {
+                    for (int f = 0; f < 3; f++)
+                    {
+                        Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+                        if (mode == 0)
+                        {
+                            _tbNearIndirectMat.SetBuffer("_CS1TreeInstances", _tbIndirectBuffer);
+                            Graphics.DrawMeshInstancedIndirect(_singleMesh, 0, _tbNearIndirectMat, _bigBounds, _tbArgsBuffer, 0, null, ShadowCastingMode.On, true, 0, _cam);
+                        }
+                        else
+                        {
+                            Graphics.DrawMeshInstanced(_singleMesh, 0, _tbNearDmiMat, _tbDmiMatrices, TreeTestCount, _tbDmiBlock, ShadowCastingMode.On, true, 0, _cam);
+                        }
+                        _cam.Render();
+                    }
+                    RenderTexture.active = _rt;
+                    _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0);
+                    _readTex.Apply();
+                    RenderTexture.active = null;
+                    File.WriteAllBytes(Path.Combine(_outDir, pngFile), _readTex.EncodeToPNG());
+
+                    Color32[] curPx = _readTex.GetPixels32();
+                    int changed = 0;
+                    int darkened = 0;
+                    for (int i = 0; i < groundPx.Length; i++)
+                    {
+                        int dr = Math.Abs(curPx[i].r - groundPx[i].r);
+                        int dg = Math.Abs(curPx[i].g - groundPx[i].g);
+                        int db = Math.Abs(curPx[i].b - groundPx[i].b);
+                        int maxD = Math.Max(dr, Math.Max(dg, db));
+                        if (maxD > 8) changed++;
+                        int lumG = (groundPx[i].r + groundPx[i].g + groundPx[i].b) / 3;
+                        int lumC = (curPx[i].r + curPx[i].g + curPx[i].b) / 3;
+                        // Ground shadow pixels are darker than ground-only without turning strongly green (tree foliage)
+                        if ((lumG - lumC) > 10 && curPx[i].g <= curPx[i].r + 12) darkened++;
+                    }
+                    chk.visibleDiffPct = 100.0 * changed / groundPx.Length;
+                    chk.shadowDiffPct = 100.0 * darkened / groundPx.Length;
+                    UnityEngine.Debug.Log(string.Format(CultureInfo.InvariantCulture,
+                        "CS1TurboLab TreeBundle {0} {1}: visible={2:F2}% shadow={3:F2}%", pathName, modeName, chk.visibleDiffPct, chk.shadowDiffPct));
+                }
+                _treeChecks.Add(chk);
+                yield return null;
+            }
+        }
     }
 
     private bool IsModeSupported(int mode)
@@ -552,6 +753,17 @@ public class InstancingLabRunner : MonoBehaviour
                 r.pngFile, comma));
         }
         sb.AppendLine("  ]");
+        sb.AppendLine(",");
+        sb.AppendLine("  \"tree_bundle_render_checks\": [");
+        for (int i = 0; i < _treeChecks.Count; i++)
+        {
+            TreeRenderCheck c = _treeChecks[i];
+            string comma = (i < _treeChecks.Count - 1) ? "," : "";
+            sb.AppendLine(string.Format(ci,
+                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"visible_diff_pct\":{3:F2},\"shadow_diff_pct\":{4:F2},\"png\":\"{5}\"}}{6}",
+                c.pathName, c.modeName, c.supported.ToString().ToLower(), c.visibleDiffPct, c.shadowDiffPct, c.pngFile, comma));
+        }
+        sb.AppendLine("  ]");
         sb.AppendLine("}");
         string outPath = Path.Combine(_outDir, "lab_results.json");
         File.WriteAllText(outPath, sb.ToString());
@@ -574,6 +786,13 @@ public class InstancingLabRunner : MonoBehaviour
             DestroyImmediate(_matIndirect);
             _matIndirect = null;
         }
+        if (_tbNearIndirectMat != null)
+        {
+            _tbNearIndirectMat.SetBuffer("_CS1TreeInstances", (ComputeBuffer)null);
+            DestroyImmediate(_tbNearIndirectMat);
+            _tbNearIndirectMat = null;
+        }
+        if (_tbNearDmiMat != null) { DestroyImmediate(_tbNearDmiMat); _tbNearDmiMat = null; }
         if (_matClassic != null) { DestroyImmediate(_matClassic); _matClassic = null; }
         if (_matBatch16 != null) { DestroyImmediate(_matBatch16); _matBatch16 = null; }
         if (_matInstanced != null) { DestroyImmediate(_matInstanced); _matInstanced = null; }
@@ -583,11 +802,15 @@ public class InstancingLabRunner : MonoBehaviour
         GL.Flush();
         if (_indirectBuffer != null) { _indirectBuffer.Release(); _indirectBuffer = null; }
         if (_argsBuffer != null) { _argsBuffer.Release(); _argsBuffer = null; }
+        if (_tbIndirectBuffer != null) { _tbIndirectBuffer.Release(); _tbIndirectBuffer = null; }
+        if (_tbArgsBuffer != null) { _tbArgsBuffer.Release(); _tbArgsBuffer = null; }
 
         // 4. Release RenderTexture, textures, and procedural meshes
         if (_rt != null) { _rt.Release(); DestroyImmediate(_rt); _rt = null; }
         if (_readTex != null) { DestroyImmediate(_readTex); _readTex = null; }
         if (_albedoTex != null) { DestroyImmediate(_albedoTex); _albedoTex = null; }
+        if (_tbMainTexAlphaZero != null) { DestroyImmediate(_tbMainTexAlphaZero); _tbMainTexAlphaZero = null; }
+        if (_tbXycaTex != null) { DestroyImmediate(_tbXycaTex); _tbXycaTex = null; }
         if (_singleMesh != null) { DestroyImmediate(_singleMesh); _singleMesh = null; }
         if (_batch16Mesh != null) { DestroyImmediate(_batch16Mesh); _batch16Mesh = null; }
         if (_groundMesh != null) { DestroyImmediate(_groundMesh); _groundMesh = null; }

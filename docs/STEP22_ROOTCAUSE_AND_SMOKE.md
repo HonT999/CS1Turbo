@@ -142,3 +142,27 @@ Uses separate locked pose file `CS1Turbo_DiagCamera_Forest.json` (leaves Dense C
 - **`RenderManager.LateUpdate` manager order (`draw_call_data_snapshot`):** `#4 NetManager`, `#5 BuildingManager`, `#11 TreeManager`.
 - **Single sink:** `NetLane.RenderInstance` and `BuildingAI.RenderProps` already call the shared 7-arg `TreeInstance.RenderInstance(...)`, so widening the capture window to `TreeManager.BeginRenderingImpl -> EndRenderingImpl` (behind a dedicated opt-in switch after Step 1 passes) requires **zero Harmony patches** into `BuildingAI` or `NetLane`.
 - **Camera / tool safety:** `TreeManager.OnPostRender` uses `Graphics.DrawMeshNow` (bypassing `TreeInstance.RenderInstance`), and `TreeTool`/`DefaultTool` run outside `BeginRenderingImpl -> EndRenderingImpl`.
+
+## 6. Live Forest `-NearOnly` Smoke `ee06e2e313b5` — Real Instancing Confirmed + `_XYCAMap` Visual Fix
+
+First live Forest `-NearOnly` smoke capture (`benchmarks/backup/TreeInstancerSmoke/ee06e2e313b5`, pose `CS1Turbo_DiagCamera_Forest.json`):
+- **GPU Instancing & Prefab Registration WORKED on RX 6500 XT:**
+  - `backend=Indirect`, `patched=true`, `enabled=true`, `flush_errors=0`, `tripped=false`.
+  - **`3/3` non-readable prefabs registered cleanly** (`isReadable=False`): `Alder01` (`idxCount=5049`), `Beech01low` (`idxCount=5970`), `Bush02` (`idxCount=1608`).
+  - **`108` near instances submitted in `2` Indirect draw calls** (`TreeManager.default`: `108 -> 2`, `real_submissions`: `140 -> 34`, `total_real_submissions`: `320 -> 215`).
+  - `fallbacks_by_reason`: `outside_window=0`, `lod_disabled=506` (`== vanilla_fallbacks`), all other buckets `0`.
+  - `SMOKE_OFF` (`1,621` fr): `9.659 ms/fr`, `Main 1.070 ms`; `SMOKE_ON` (`1,644` fr): `9.516 ms/fr`, `Main 0.675 ms`.
+  - `exit.txt`: `SMOKE_OFF exit -805306369`, `SMOKE_ON exit 1` (no `0xC0000005` crash on `SMOKE_ON`!).
+- **CRITICAL Visual Defect Caught by Screenshot Inspection (`SMOKE_ON_{day,night}.png`):**
+  - All `108` near trees **and their shadows** were **invisible** (only bare ground dirt spots remained), so **Step 2 (`BeginRenderingImpl -> EndRenderingImpl`) was intentionally held back**.
+  - **Root cause verified in CS1 `Assembly-CSharp.dll` & `sharedassets11/40.assets`:** Vanilla `Custom/Trees/Default` (`Alder01-Alder`, `Alder01-AlderWinter`, `Beech01low-Winter`, etc.) uses **`_XYCAMap`** (NOT `_XYSMap` / `_MainTex.a`), packed by `AssetImporterTextureLoader.BuildTexture` case 3 with **`ainvert=true`** (`RG`=normal XY, `B`=inverted color mask, **`A`=inverted cutout alpha** where `0.0` = opaque leaf and `1.0` = transparent discard). Our old shader clipped `tex2D(_MainTex).a - _Cutoff`, discarding every pixel!
+- **Fixes Applied (`v1.3-step22-xyca-fix-checkpoint`):**
+  1. Upgraded both `CS1Turbo_TreeNearIndirect.shader` and `CS1Turbo_TreeNearDMI.shader` to sample `_XYCAMap` (`_HasXycaMap` guard), clip `(1.0 - xyca.a) - _Cutoff`, apply `1.0 - xyca.b` color mask & `RG` normal perturbation, and added a full **`Deferred` G-Buffer pass** (`SV_Target0..3`).
+  2. Updated `TreeInstancer.cs`: copies `_XYCAMap` + sets `_HasXycaMap` in `CopyNearProperties`, tracks tight zero-alloc per-frame `NearMin/Max` bounds padded by `50f`, and expands cold-path registration log (`mainTex`, `xycaTex`, `hasCutoff`, `defCol`, layers, `camPath`, `camMask`).
+  3. Added automatic `VisualDiff(day=..., night=...)` viewport diff reporting (excluding HUD/UI) to `scripts/SmokeTreeInstancer130.ps1` (warns if `day > 12.0`).
+  4. Rebuilt `cs1turbo-trees-win.bundle` (`21,247 B`, SHA256 `061207EA…7ED26`, `0` errors/warnings) and verified **real lit pixels + cutout holes + shadows** in Unity `5.6.7f1` on RX 6500 XT with `_MainTex.a = 0` (`visible_diff_pct=28.63–28.64%`, `shadow_diff_pct=7.37–7.38%` across `DeferredLighting`, `DeferredShading`, and `Forward`).
+- **Next Live Command (re-uses saved `CS1Turbo_DiagCamera_Forest.json` automatically on F8):**
+  ```powershell
+  Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+  powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -PoseName Forest -CaptureScreenshots
+  ```

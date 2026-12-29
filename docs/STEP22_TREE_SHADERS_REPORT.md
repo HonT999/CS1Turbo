@@ -6,11 +6,11 @@
 | --- | --- |
 | Bundle Path (repo) | `assets/bundles/cs1turbo-trees-win.bundle` |
 | Bundle Path (lab build) | `unity-lab/Builds/Bundles/cs1turbo-trees-win.bundle` |
-| Byte Size | **`18,854` bytes** (upgraded from Wave 3 `14,690` bytes) |
-| SHA256 | `BEC4897F18A2BCC2102902F661C2B0A5E5E3037B1798DA5F1AE52CD76D527F90` |
+| Byte Size | **`21,247` bytes** (upgraded with `_XYCAMap` inverted alpha + `Deferred` pass; previously `18,854` B) |
+| SHA256 | `061207EA4AC8DD5F5264F6E48803B272D27B19787AFF75FEC6CE7D5E93C7ED26` |
 | Unity Version | `5.6.7f1 (e80cc3114ac1)`, Target `StandaloneWindows64` (DX11) |
 | Build Diagnostics | `0` C# errors, `0` shader errors, `0` shader warnings, `0` C# warnings |
-| Runtime RX 6500 XT Check | `tree_bundle_check: "loadAll(3/3_supported)"`, `tree_bundle_ok: true` |
+| Runtime RX 6500 XT Check | `tree_bundle_check: "loadAll(3/3_supported)"`, `tree_bundle_ok: true`; all 6 live render checks PASS (`visible_diff_pct = 28.63–28.64%`, `shadow_diff_pct = 7.37–7.38%` with `_MainTex.a = 0`) |
 | Variant Keep Material | `Assets/Generated/CS1Turbo_TreeDmiKeepVariant.mat` (`enableInstancing = true` for `CS1Turbo/TreeNearInstancedDMI`) |
 
 *No vanilla or third-party shader source was copied. All three shaders are clean-room Unity `5.6.7f1` implementations.*
@@ -56,9 +56,9 @@ Stride: **`48` bytes** (`3 × 16` B).
 
 | Shader Name | Asset Path in Bundle | Target / Backend | Passes | Wave 4 Sampling & Lighting |
 | --- | --- | --- | --- | --- |
-| `CS1Turbo/TreeNearInstancedIndirect` | `assets/shaders/cs1turbo_treenearindirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ForwardBase`, `ShadowCaster` | Samples `_MainTex` + `_XYSMap` (tangent-space normal perturbation with neutral/white guard + `.b` specular/smoothness), `indexRuined.w` ground-contact root AO modulation, **`ShadeSH9(half4(wn, 1.0))`** day/night ambient (replacing hardcoded `unity_AmbientSky.rgb * 0.35`), explicit world-space normal-offset shadow bias (`sqrt(max(0.0, 1.0 - shadowCos * shadowCos))`) + `UNITY_MATRIX_VP` in `SHADOWCASTER`. |
-| `CS1Turbo/TreeNearInstancedDMI` | `assets/shaders/cs1turbo_treeneardmi.shader` | SM `3.5` / `DrawMeshInstanced` (`#pragma multi_compile_instancing`, 1-arg `UNITY_ACCESS_INSTANCED_PROP`) | `PrePassBase`, `PrePassFinal`, `ForwardBase`, `ShadowCaster` | Samples `_MainTex` + `_XYSMap`, `_DisableRuined` root AO hook, **`ShadeSH9(half4(wn, 1.0))`** day/night ambient, fog, alpha cutout, wind sway. |
-| `CS1Turbo/TreeLodInstancedIndirect` | `assets/shaders/cs1turbo_treelodindirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ShadowCaster` | Camera-facing billboard expansion using `TEXCOORD1` (`m_renderUv0B..3B` corner offset) along `UNITY_MATRIX_V[0..1]`; samples `_MainTex`, `_XYCAMap` (view-space normal XY -> world normal, `.b` AO mask, `.a` cutout mask), `_ShadowAMap` (atlas shadow via `_ShadowMatrix` when valid, else atlas UV), safe `_TileRect` remap, `indexRuined.w` hook, **`ShadeSH9`** day/night ambient, light-facing billboard `SHADOWCASTER` with explicit world-space bias. |
+| `CS1Turbo/TreeNearInstancedIndirect` | `assets/shaders/cs1turbo_treenearindirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `Deferred`, `ForwardBase`, `ShadowCaster` | Samples `_MainTex` (RGB) + **`_XYCAMap`** (`RG`=normal XY, `B`=inverted color mask `1.0 - xyca.b`, **`A`=inverted cutout alpha `1.0 - xyca.a`** when `_HasXycaMap > 0.5`; falls back to `_MainTex.a` otherwise), `indexRuined.w` root AO hook, **`ShadeSH9(half4(wn, 1.0))`** day/night ambient, explicit world-space normal-offset shadow bias + `UNITY_MATRIX_VP` in `SHADOWCASTER`. |
+| `CS1Turbo/TreeNearInstancedDMI` | `assets/shaders/cs1turbo_treeneardmi.shader` | SM `3.5` / `DrawMeshInstanced` (`#pragma multi_compile_instancing`, 1-arg `UNITY_ACCESS_INSTANCED_PROP`) | `PrePassBase`, `PrePassFinal`, `Deferred`, `ForwardBase`, `ShadowCaster` | Same `_XYCAMap` inverted-alpha cutout, normal perturbation, inverted color mask, `_DisableRuined` root AO hook, **`ShadeSH9(half4(wn, 1.0))`** day/night ambient, fog, wind sway. |
+| `CS1Turbo/TreeLodInstancedIndirect` | `assets/shaders/cs1turbo_treelodindirect.shader` | SM `4.5` / `DrawMeshInstancedIndirect` | `PrePassBase`, `PrePassFinal`, `ShadowCaster` | Camera-facing billboard expansion using `TEXCOORD1` (`m_renderUv0B..3B` corner offset) along `UNITY_MATRIX_V[0..1]`; samples `_MainTex`, `_XYCAMap` (view-space normal XY -> world normal, `.b` AO mask, `.a` cutout mask — **note: verify `clip(0.5 - xyca.a)` vs `clip(xyca.a - _Cutoff)` before testing LOD**), `_ShadowAMap`, safe `_TileRect` remap, `indexRuined.w` hook, **`ShadeSH9`** ambient. |
 
 ## 4. `m_lodMesh1` vs `m_renderMaterial` / `m_lodMaterial` Honesty Assessment (Mono.Cecil Verified)
 
@@ -84,8 +84,23 @@ Inspected `TreeInfo::InitializePrefab`, `TreeInfo::GenerateLodMesh`, `TreeInfo::
 4. Call `.Release()` on all `ComputeBuffer`s and null out references (idempotent guard across `OnLevelUnloading` / `RemoveHarmony` / `OnDisable` / `OnDestroy` / `OnApplicationQuit`).
 5. Release/destroy any owned `RenderTexture`, `Texture2D`, or procedural `Mesh`.
 
-### Lab Run Status (`task-202`, RX 6500 XT DX11, `59s` total)
+### Live AssetBundle Tree Shader Render Proof (RX 6500 XT DX11, `_MainTex.a = 0` + CS1 `_XYCAMap`)
+
+Loaded `cs1turbo-trees-win.bundle` (`21,247 B`) via `AssetBundle.LoadFromMemory` -> `LoadAllAssets<Shader>()` -> `Unload(false)` (exact `TreeInstancer.cs` path) with 64 instances, `_MainTex.alpha = 0` everywhere, and `_XYCAMap` inverted cutout alpha (`0` opaque / `255` hole):
+
+| Rendering Path | Mode | Supported | `visible_diff_pct` | `shadow_diff_pct` |
+| --- | --- | :---: | ---: | ---: |
+| `DeferredLighting` | `TreeNearIndirect` | `True` | `28.63%` | `7.37%` |
+| `DeferredLighting` | `TreeNearDMI` | `True` | `28.64%` | `7.37%` |
+| `DeferredShading` | `TreeNearIndirect` | `True` | `28.64%` | `7.38%` |
+| `DeferredShading` | `TreeNearDMI` | `True` | `28.64%` | `7.38%` |
+| `Forward` | `TreeNearIndirect` | `True` | `28.64%` | `7.38%` |
+| `Forward` | `TreeNearDMI` | `True` | `28.64%` | `7.38%` |
+
+Visual inspection of rendered PNGs confirmed lit green proxy trees, cutout holes from `_XYCAMap.a`, and sharp ground shadows across all 3 rendering paths.
+
+### Lab Run Status (`task-741`, RX 6500 XT DX11)
 - `asset_bundle_check: "loaded(4/4_supported)"`, `asset_bundle_ok: true`
 - `tree_bundle_check: "loadAll(3/3_supported)"`, `tree_bundle_ok: true`
-- All 8 synthetic lab modes (`DeferredLighting` & `Forward`): `mean_abs_diff = 0.000`, `100.00%` within tol `6` (`DeferredLighting`: `Classic 7.2677 ms` -> `Batch16 1.0661 ms` -> `DMI 0.8577 ms` -> `Indirect 0.3355 ms`; `Forward`: `Classic 6.3966 ms` -> `Batch16 1.0700 ms` -> `DMI 0.9034 ms` -> `Indirect 0.3488 ms`).
-- **Known Unity `5.6.7f1` lab teardown crash:** `InstancingLab.exe` still exits with `0xC0000005` (`-1073741819`) *after* flushing `lab_results.json` and all 8 PNGs during native `Application.Quit()` teardown (previously logged at `InstancingLab.exe+0x010b8314`, unchanged; not retried further per Wave 4 instructions). Live CS1 unload/quit must be verified via `SmokeTreeInstancer130.ps1`'s `exit.txt`.
+- All 8 synthetic lab modes (`DeferredLighting` & `Forward`): `mean_abs_diff = 0.000`, `100.00%` within tol `6` (`DeferredLighting`: `Classic 7.4497 ms` -> `Batch16 1.2678 ms` -> `DMI 0.8691 ms` -> `Indirect 0.3153 ms`; `Forward`: `Classic 6.2535 ms` -> `Batch16 1.1935 ms` -> `DMI 0.9398 ms` -> `Indirect 0.4011 ms`).
+- **Known Unity `5.6.7f1` lab teardown crash:** `InstancingLab.exe` still exits with `0xC0000005` (`-1073741819`) *after* flushing `lab_results.json` and all PNGs during native `Application.Quit()` teardown. Live CS1 unload/quit is monitored via `SmokeTreeInstancer130.ps1`'s `exit.txt` (which recorded clean `SMOKE_ON exit 1` vs `SMOKE_OFF exit -805306369` in `ee06e2e313b5`).
