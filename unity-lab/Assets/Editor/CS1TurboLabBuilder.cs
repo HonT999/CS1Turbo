@@ -14,6 +14,7 @@ public static class CS1TurboLabBuilder
     private const string PlayerDir = "Builds/Player";
     private const string BundleName = "cs1turbo-lab-win.bundle";
     private const string TreeBundleName = "cs1turbo-trees-win.bundle";
+    private const string VehicleBundleName = "cs1turbo-vehicles-win.bundle";
     private const string DummyMatPath = "Assets/Generated/CS1Turbo_InstancedKeepVariant.mat";
     private const string DummyTreeMatPath = "Assets/Generated/CS1Turbo_TreeDmiKeepVariant.mat";
     private const string ScenePath = "Assets/Scenes/InstancingLab.unity";
@@ -106,7 +107,42 @@ public static class CS1TurboLabBuilder
         {
             File.Copy(srcTreeBundle, Path.Combine(PlayerDir, TreeBundleName), true);
         }
+        string srcVehicleBundle = Path.Combine(BundleDir, VehicleBundleName);
+        if (File.Exists(srcVehicleBundle))
+        {
+            File.Copy(srcVehicleBundle, Path.Combine(PlayerDir, VehicleBundleName), true);
+        }
         Debug.Log("CS1TurboLabBuilder: Built player " + opts.locationPathName);
+    }
+
+    [MenuItem("CS1Turbo Lab/Build Vehicle Bundle")]
+    public static void BuildVehicleBundle()
+    {
+        Directory.CreateDirectory(BundleDir);
+
+        Shader vehShader = Shader.Find("CS1Turbo/VehicleLodInstancedIndirect");
+        if (vehShader == null) throw new System.Exception("Shader CS1Turbo/VehicleLodInstancedIndirect not found!");
+
+        string[] assets = new string[]
+        {
+            "Assets/Shaders/CS1Turbo_VehicleLodIndirect.shader"
+        };
+
+        AssetBundleBuild[] builds = new AssetBundleBuild[1];
+        builds[0].assetBundleName = VehicleBundleName;
+        builds[0].assetNames = assets;
+
+        AssetBundleManifest manifest = BuildPipeline.BuildAssetBundles(
+            BundleDir,
+            builds,
+            BuildAssetBundleOptions.ForceRebuildAssetBundle,
+            BuildTarget.StandaloneWindows64);
+
+        string bundleOut = Path.Combine(BundleDir, VehicleBundleName);
+        if (manifest == null || !File.Exists(bundleOut))
+            throw new System.Exception("BuildVehicleBundle failed or missing output: " + bundleOut);
+
+        Debug.Log("CS1TurboLabBuilder: Built vehicle bundle " + bundleOut);
     }
 
     [MenuItem("CS1Turbo Lab/Build Tree Bundle")]
@@ -152,6 +188,7 @@ public static class CS1TurboLabBuilder
     {
         BuildAssetBundle();
         BuildTreeBundle();
+        BuildVehicleBundle();
         BuildLabPlayer();
     }
 }

@@ -61,6 +61,7 @@ Shader "CS1TurboLab/ClassicLit"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.5
+            #pragma multi_compile_prepassfinal
             #include "UnityCG.cginc"
 
             sampler2D _MainTex;

@@ -35,6 +35,7 @@ namespace CS1Turbo
         public int BuildingPropsCache = -1;
         public int TreeInstancer = -1; // -1 = keep config, 0 = off, 1 = near-only, 2 = near+LOD
         public int TreeInstancerAllSources = -1; // -1 = keep config, 0 = off, 1 = on
+        public int VehicleLodInstancer = -1; // -1 = keep config, 0 = off, 1 = on
 
         public void ApplyPhaseAOverrides(TurboConfig cfg)
         {
@@ -59,12 +60,13 @@ namespace CS1Turbo
                 cfg.EnableTreeInstancerLod = true;
             }
             if (TreeInstancerAllSources == 0 || TreeInstancerAllSources == 1) cfg.EnableTreeInstancerAllSources = TreeInstancerAllSources == 1;
+            if (VehicleLodInstancer == 0 || VehicleLodInstancer == 1) cfg.EnableVehicleLodInstancer = VehicleLodInstancer == 1;
         }
 
         public static void ApplyStartupOverrides(TurboConfig cfg)
         {
             BenchRequest req = TryLoad();
-            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1 && req.TreeInstancerAllSources == -1 && req.SelectiveShadowCaster == -1)) return;
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1 && req.TreeInstancerAllSources == -1 && req.VehicleLodInstancer == -1 && req.SelectiveShadowCaster == -1)) return;
             // Restart-required patches must see the scenario before installation.
             // Keep these overrides in memory; never save the benchmark config.
             cfg.Enabled = req.TurboEnabled;
@@ -107,6 +109,7 @@ namespace CS1Turbo
                 req.SelectiveShadowCaster = GetOptionalToggle(raw, "selectiveShadowCaster");
                 req.TreeInstancer = GetOptionalTriState(raw, "treeInstancer");
                 req.TreeInstancerAllSources = GetOptionalToggle(raw, "treeInstancerAllSources");
+                req.VehicleLodInstancer = GetOptionalToggle(raw, "vehicleLodInstancer");
                 return req;
             }
             catch (Exception ex)
@@ -258,6 +261,7 @@ namespace CS1Turbo
             TreeAtlasThrottle.UpdateConfig(cfg);
             CS1Turbo.Optimizations.BuildingPropsCache.UpdateConfig(cfg);
             CS1Turbo.Optimizations.TreeInstancer.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.VehicleLodInstancer.UpdateConfig(cfg);
             CS1Turbo.Optimizations.SelectiveShadowCaster.UpdateConfig(cfg);
             if (!req.TurboEnabled)
             {

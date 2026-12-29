@@ -47,6 +47,39 @@ public class InstancingLabRunner : MonoBehaviour
         public Vector4 indexRuined;
     }
 
+    private struct CS1VehicleLodInstanceData
+    {
+        public Vector4 row0;
+        public Vector4 row1;
+        public Vector4 row2;
+        public Vector4 lightState;
+        public Vector4 colorBlink;
+    }
+
+    private struct VehicleRenderCheck
+    {
+        public string pathName;
+        public string modeName;
+        public bool supported;
+        public double visibleDiffPct;
+        public double shadowDiffPct;
+        public double brightPxPct;
+        public double avgVehLum;
+        public double avgVehR;
+        public double avgVehG;
+        public double avgVehB;
+        public string pngFile;
+    }
+
+    private struct VehicleBenchRow
+    {
+        public string modeName;
+        public bool supported;
+        public int submittedDraws;
+        public double avgSubmitMs;
+        public double avgTotalMs;
+    }
+
     private struct TreeRenderCheck
     {
         public string pathName;
@@ -120,6 +153,8 @@ public class InstancingLabRunner : MonoBehaviour
     private string _bundleReport = "not_found";
     private bool _treeBundleLoadedOk = false;
     private string _treeBundleReport = "not_found";
+    private bool _vehicleBundleLoadedOk = false;
+    private string _vehicleBundleReport = "not_found";
 
     // Live AssetBundle tree-shader verification (exact TreeInstancer LoadFromMemory + LoadAllAssets path)
     private Shader _tbNearIndirectShader;
@@ -145,6 +180,31 @@ public class InstancingLabRunner : MonoBehaviour
     private MaterialPropertyBlock _tbDmiBlock;
     private const int TreeTestCount = 64;
     private readonly List<TreeRenderCheck> _treeChecks = new List<TreeRenderCheck>();
+
+    // Live AssetBundle vehicle-LOD verification (exact VehicleLodInstancer LoadFromMemory + LoadAllAssets path)
+    private Shader _vbIndirectShader;
+    private Material _vbDefaultMat;
+    private Material _vbTrainMat;
+    private Texture2D _vbMainTex;
+    private Texture2D _vbXysTex;
+    private Texture2D _vbAciTex;
+    private Mesh _vbMesh;
+    private Mesh _vbBatch16Mesh;
+    private ComputeBuffer _vbDefaultBuf;
+    private ComputeBuffer _vbDefaultArgs;
+    private ComputeBuffer _vbTrainBuf;
+    private ComputeBuffer _vbTrainArgs;
+    private ComputeBuffer _vbBenchBuf;
+    private ComputeBuffer _vbBenchArgs;
+    private Matrix4x4[] _vbBenchMatrices;
+    private Vector4[] _vbBenchColors;
+    private Vector3[] _vbBenchPositions;
+    private float[] _vbBenchYaws;
+    private float[] _vbBenchScales;
+    private const int VehicleTestCount = 12;
+    private const int VehicleBenchCount = 1024;
+    private readonly List<VehicleRenderCheck> _vehicleChecks = new List<VehicleRenderCheck>();
+    private readonly List<VehicleBenchRow> _vehicleBench = new List<VehicleBenchRow>();
 
     private readonly List<LabCaseResult> _results = new List<LabCaseResult>();
 
@@ -337,6 +397,48 @@ public class InstancingLabRunner : MonoBehaviour
             }
         }
         UnityEngine.Debug.Log("CS1TurboLab tree bundle check: " + _treeBundleReport);
+
+        string[] vehCandidates = new string[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "cs1turbo-vehicles-win.bundle"),
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), ".."), Path.Combine("Bundles", "cs1turbo-vehicles-win.bundle")),
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), "Builds"), Path.Combine("Bundles", "cs1turbo-vehicles-win.bundle"))
+        };
+        for (int i = 0; i < vehCandidates.Length; i++)
+        {
+            string p = Path.GetFullPath(vehCandidates[i]);
+            if (File.Exists(p))
+            {
+                AssetBundle vb = AssetBundle.LoadFromMemory(File.ReadAllBytes(p));
+                if (vb != null)
+                {
+                    string[] allAssetNames = vb.GetAllAssetNames();
+                    UnityEngine.Debug.Log("CS1TurboLab vehicle bundle assets (" + allAssetNames.Length + "): " + string.Join(", ", allAssetNames));
+                    Shader[] allShaders = vb.LoadAllAssets<Shader>();
+                    Shader found = null;
+                    for (int s = 0; s < allShaders.Length; s++)
+                    {
+                        if (allShaders[s] != null && allShaders[s].name == "CS1Turbo/VehicleLodInstancedIndirect")
+                        {
+                            found = allShaders[s];
+                            break;
+                        }
+                    }
+                    _vbIndirectShader = found;
+                    bool ok = (found != null && found.isSupported);
+                    _vehicleBundleLoadedOk = ok;
+                    _vehicleBundleReport = ok ? "loadAll(1/1_supported)" : ("loadAll(0/1_found=" + (found != null) + ")");
+                    UnityEngine.Debug.Log("CS1TurboLab LoadAllAssets<Shader>: CS1Turbo/VehicleLodInstancedIndirect found=" + (found != null) + " isSupported=" + ok);
+                    vb.Unload(false);
+                }
+                else
+                {
+                    _vehicleBundleReport = "load_failed";
+                }
+                break;
+            }
+        }
+        UnityEngine.Debug.Log("CS1TurboLab vehicle bundle check: " + _vehicleBundleReport);
     }
 
     private void BuildData()
@@ -409,6 +511,247 @@ public class InstancingLabRunner : MonoBehaviour
         }
 
         BuildTreeBundleVerificationData();
+        BuildVehicleBundleVerificationData();
+    }
+
+    private void BuildVehicleBundleVerificationData()
+    {
+        if (_vbIndirectShader == null || !_vbIndirectShader.isSupported) return;
+        if (!SystemInfo.supportsInstancing || !SystemInfo.supportsComputeShaders || SystemInfo.graphicsShaderLevel < 45) return;
+
+        // Build clean-room vehicle box mesh (+Z front, -Z rear, -X left, +X right) with UV quadrants:
+        //   Bottom-left  (u 0..0.5, v 0..0.5): body (ACI: R=255, G=0 full tint, B=128 neutral)
+        //   Bottom-right (u 0.5..1, v 0..0.5): glass / roof (ACI: R=255, G=255 untinted, B=128 neutral, XYS.b=32 glossy)
+        //   Top-left     (u 0..0.5, v 0.5..1): head/tail/brake lamps (ACI: R=255, G=255, B=255 illum=1.0)
+        //   Top-right    (u 0.5..1, v 0.5..1): blinker / siren / train window (ACI: R=255, G=255, B=0 illum=0.0)
+        _vbMesh = BuildVehicleProxyMesh();
+        _vbBatch16Mesh = BuildCombined16Mesh(_vbMesh);
+
+        _vbMainTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+        _vbXysTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+        _vbAciTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+        Color32[] mPx = new Color32[64 * 64];
+        Color32[] xPx = new Color32[64 * 64];
+        Color32[] aPx = new Color32[64 * 64];
+        for (int y = 0; y < 64; y++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                bool right = (x >= 32);
+                bool top = (y >= 32);
+                if (!top && !right)
+                {
+                    mPx[y * 64 + x] = new Color32(220, 220, 220, 255);
+                    xPx[y * 64 + x] = new Color32(128, 128, 192, 255); // semi-matte body (inv spec)
+                    aPx[y * 64 + x] = new Color32(255, 0, 128, 255);   // full color mask, neutral illum
+                }
+                else if (!top && right)
+                {
+                    mPx[y * 64 + x] = new Color32(55, 65, 78, 255);
+                    xPx[y * 64 + x] = new Color32(128, 128, 28, 255);  // glossy glass/roof (inv spec)
+                    aPx[y * 64 + x] = new Color32(255, 255, 128, 255); // untinted, neutral illum
+                }
+                else if (top && !right)
+                {
+                    mPx[y * 64 + x] = new Color32(235, 232, 220, 255);
+                    xPx[y * 64 + x] = new Color32(128, 128, 64, 255);
+                    aPx[y * 64 + x] = new Color32(255, 255, 255, 255); // head/tail/brake (illum=1.0)
+                }
+                else
+                {
+                    mPx[y * 64 + x] = new Color32(210, 195, 150, 255);
+                    xPx[y * 64 + x] = new Color32(128, 128, 64, 255);
+                    aPx[y * 64 + x] = new Color32(255, 255, 0, 255);   // blinker / siren / train window (illum=0.0)
+                }
+            }
+        }
+        _vbMainTex.SetPixels32(mPx); _vbMainTex.Apply();
+        _vbXysTex.SetPixels32(xPx); _vbXysTex.Apply();
+        _vbAciTex.SetPixels32(aPx); _vbAciTex.Apply();
+
+        // 12 showcase vehicles: moving head+tail, braking, left blinker, right blinker, siren, parked, inverted (-1,1,-1)
+        CS1VehicleLodInstanceData[] vDef = new CS1VehicleLodInstanceData[VehicleTestCount];
+        CS1VehicleLodInstanceData[] vTrn = new CS1VehicleLodInstanceData[VehicleTestCount];
+        Color[] palette = new Color[]
+        {
+            new Color(0.85f, 0.20f, 0.18f, 1f),
+            new Color(0.16f, 0.48f, 0.86f, 1f),
+            new Color(0.95f, 0.78f, 0.18f, 1f),
+            new Color(0.22f, 0.72f, 0.36f, 1f),
+            new Color(0.92f, 0.92f, 0.94f, 1f),
+            new Color(0.55f, 0.25f, 0.75f, 1f)
+        };
+        for (int i = 0; i < VehicleTestCount; i++)
+        {
+            int col = i % 4;
+            int row = i / 4;
+            float px = (col - 1.5f) * 11.5f;
+            float pz = (row - 0.5f) * 13.5f;
+            float yaw = (row == 0) ? 20f : ((row == 1) ? 160f : 90f);
+            bool inverted = (i == 9 || i == 10);
+            Vector3 sc = inverted ? new Vector3(-1f, 1f, -1f) : Vector3.one;
+            Matrix4x4 m = Matrix4x4.TRS(new Vector3(px, 0f, pz), Quaternion.Euler(0f, yaw, 0f), sc * 2.1f);
+            Color cLin = palette[i % palette.Length].linear;
+
+            Vector4 ls;
+            float blink = 0f;
+            switch (i)
+            {
+                case 0: ls = new Vector4(5f, 0.5f, 0f, 0f); break;  // driving (head + tail)
+                case 1: ls = new Vector4(5f, 5.0f, 0f, 0f); break;  // braking
+                case 2: ls = new Vector4(5f, 0.5f, 5f, 0f); break;  // left blinker
+                case 3: ls = new Vector4(5f, 0.5f, 0f, 5f); break;  // right blinker
+                case 4: ls = new Vector4(5f, 0.5f, 0f, 0f); blink = 10f; break; // emergency siren
+                case 5: ls = new Vector4(0f, 0.0f, 0f, 0f); break;  // parked (dark)
+                default: ls = inverted ? new Vector4(0.5f, 5f, 0f, 0f) : new Vector4(5f, 0.5f, 0f, 0f); break;
+            }
+            vDef[i].row0 = m.GetRow(0);
+            vDef[i].row1 = m.GetRow(1);
+            vDef[i].row2 = m.GetRow(2);
+            vDef[i].lightState = ls;
+            vDef[i].colorBlink = new Vector4(cLin.r, cLin.g, cLin.b, blink);
+
+            Vector4 tls = inverted ? new Vector4(0f, 5f, 0f, 0f) : new Vector4(5f, 0f, 0f, 0f);
+            vTrn[i].row0 = m.GetRow(0);
+            vTrn[i].row1 = m.GetRow(1);
+            vTrn[i].row2 = m.GetRow(2);
+            vTrn[i].lightState = tls;
+            vTrn[i].colorBlink = new Vector4(cLin.r, cLin.g, cLin.b, 0f);
+        }
+
+        _vbDefaultMat = new Material(_vbIndirectShader);
+        _vbDefaultMat.SetTexture("_MainTex", _vbMainTex);
+        _vbDefaultMat.SetTexture("_XYSMap", _vbXysTex);
+        _vbDefaultMat.SetFloat("_HasXysMap", 1f);
+        _vbDefaultMat.SetTexture("_ACIMap", _vbAciTex);
+        _vbDefaultMat.SetFloat("_HasAciMap", 1f);
+        _vbDefaultMat.SetFloat("_IsTrainShader", 0f);
+
+        _vbTrainMat = new Material(_vbIndirectShader);
+        _vbTrainMat.SetTexture("_MainTex", _vbMainTex);
+        _vbTrainMat.SetTexture("_XYSMap", _vbXysTex);
+        _vbTrainMat.SetFloat("_HasXysMap", 1f);
+        _vbTrainMat.SetTexture("_ACIMap", _vbAciTex);
+        _vbTrainMat.SetFloat("_HasAciMap", 1f);
+        _vbTrainMat.SetFloat("_IsTrainShader", 1f);
+
+        _vbDefaultBuf = new ComputeBuffer(VehicleTestCount, 80);
+        _vbDefaultBuf.SetData(vDef);
+        _vbDefaultMat.SetBuffer("_CS1VehicleLodInstances", _vbDefaultBuf);
+        _vbDefaultArgs = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+        _vbDefaultArgs.SetData(new uint[] { (uint)_vbMesh.GetIndexCount(0), (uint)VehicleTestCount, (uint)_vbMesh.GetIndexStart(0), 0u, 0u });
+
+        _vbTrainBuf = new ComputeBuffer(VehicleTestCount, 80);
+        _vbTrainBuf.SetData(vTrn);
+        _vbTrainMat.SetBuffer("_CS1VehicleLodInstances", _vbTrainBuf);
+        _vbTrainArgs = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+        _vbTrainArgs.SetData(new uint[] { (uint)_vbMesh.GetIndexCount(0), (uint)VehicleTestCount, (uint)_vbMesh.GetIndexStart(0), 0u, 0u });
+
+        // 1024-vehicle throughput bench data
+        CS1VehicleLodInstanceData[] vBench = new CS1VehicleLodInstanceData[VehicleBenchCount];
+        _vbBenchMatrices = new Matrix4x4[VehicleBenchCount];
+        _vbBenchColors = new Vector4[VehicleBenchCount];
+        _vbBenchPositions = new Vector3[VehicleBenchCount];
+        _vbBenchYaws = new float[VehicleBenchCount];
+        _vbBenchScales = new float[VehicleBenchCount];
+        System.Random vrng = new System.Random(330);
+        for (int i = 0; i < VehicleBenchCount; i++)
+        {
+            int cx = i % 32;
+            int cz = i / 32;
+            float px = (cx - 15.5f) * 3.8f;
+            float pz = (cz - 10.0f) * 3.8f;
+            float yaw = (float)(vrng.NextDouble() * Math.PI * 2.0);
+            float sc = 0.9f + (float)vrng.NextDouble() * 0.3f;
+            Matrix4x4 m = Matrix4x4.TRS(new Vector3(px, 0f, pz), Quaternion.Euler(0f, yaw * Mathf.Rad2Deg, 0f), Vector3.one * sc);
+            Color c = Color.HSVToRGB((float)vrng.NextDouble(), 0.65f, 0.9f).linear;
+            _vbBenchPositions[i] = new Vector3(px, 0f, pz);
+            _vbBenchYaws[i] = yaw;
+            _vbBenchScales[i] = sc;
+            _vbBenchMatrices[i] = m;
+            _vbBenchColors[i] = new Vector4(c.r, c.g, c.b, 0f);
+            vBench[i].row0 = m.GetRow(0);
+            vBench[i].row1 = m.GetRow(1);
+            vBench[i].row2 = m.GetRow(2);
+            vBench[i].lightState = new Vector4(5f, (i % 4 == 0) ? 5f : 0.5f, (i % 7 == 0) ? 5f : 0f, 0f);
+            vBench[i].colorBlink = _vbBenchColors[i];
+        }
+        _vbBenchBuf = new ComputeBuffer(VehicleBenchCount, 80);
+        _vbBenchBuf.SetData(vBench);
+        _vbBenchArgs = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+        _vbBenchArgs.SetData(new uint[] { (uint)_vbMesh.GetIndexCount(0), (uint)VehicleBenchCount, (uint)_vbMesh.GetIndexStart(0), 0u, 0u });
+    }
+
+    private static void AddVehicleQuad(
+        List<Vector3> verts, List<Vector3> norms, List<Vector4> tangs, List<Vector2> uvs, List<int> tris,
+        Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 n, Rect uv)
+    {
+        int b = verts.Count;
+        Vector3 t = (p1 - p0).normalized;
+        Vector4 tan = new Vector4(t.x, t.y, t.z, 1f);
+        verts.Add(p0); verts.Add(p1); verts.Add(p2); verts.Add(p3);
+        norms.Add(n); norms.Add(n); norms.Add(n); norms.Add(n);
+        tangs.Add(tan); tangs.Add(tan); tangs.Add(tan); tangs.Add(tan);
+        uvs.Add(new Vector2(uv.xMin, uv.yMin));
+        uvs.Add(new Vector2(uv.xMax, uv.yMin));
+        uvs.Add(new Vector2(uv.xMax, uv.yMax));
+        uvs.Add(new Vector2(uv.xMin, uv.yMax));
+        Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+        if (Vector3.Dot(cross, n) >= 0f)
+        {
+            tris.Add(b); tris.Add(b + 1); tris.Add(b + 2);
+            tris.Add(b); tris.Add(b + 2); tris.Add(b + 3);
+        }
+        else
+        {
+            tris.Add(b); tris.Add(b + 2); tris.Add(b + 1);
+            tris.Add(b); tris.Add(b + 3); tris.Add(b + 2);
+        }
+    }
+
+    private static Mesh BuildVehicleProxyMesh()
+    {
+        // Compact 1.8 x 1.5 x 4.4 m box with per-face normals, tangents, and CS1-style UV islands
+        List<Vector3> verts = new List<Vector3>();
+        List<Vector3> norms = new List<Vector3>();
+        List<Vector4> tangs = new List<Vector4>();
+        List<Vector2> uvs = new List<Vector2>();
+        List<int> tris = new List<int>();
+
+        float hx = 0.9f, hy = 1.5f, hz = 2.2f;
+        Rect rBody = new Rect(0.05f, 0.05f, 0.40f, 0.40f);
+        Rect rGlass = new Rect(0.55f, 0.05f, 0.40f, 0.40f);
+        Rect rHeadTail = new Rect(0.05f, 0.55f, 0.40f, 0.40f);
+        Rect rBlinkWin = new Rect(0.55f, 0.55f, 0.40f, 0.40f);
+
+        // Main body faces
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-hx, 0f, hz), new Vector3(hx, 0f, hz), new Vector3(hx, hy, hz), new Vector3(-hx, hy, hz), Vector3.forward, rBody);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(hx, 0f, -hz), new Vector3(-hx, 0f, -hz), new Vector3(-hx, hy, -hz), new Vector3(hx, hy, -hz), Vector3.back, rBody);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-hx, 0f, -hz), new Vector3(-hx, 0f, hz), new Vector3(-hx, hy, hz), new Vector3(-hx, hy, -hz), Vector3.left, rBody);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(hx, 0f, hz), new Vector3(hx, 0f, -hz), new Vector3(hx, hy, -hz), new Vector3(hx, hy, hz), Vector3.right, rBody);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-hx, hy, hz), new Vector3(hx, hy, hz), new Vector3(hx, hy, -hz), new Vector3(-hx, hy, -hz), Vector3.up, rGlass);
+
+        // Front headlights (+Z, head/tail UV)
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-0.78f, 0.35f, hz + 0.02f), new Vector3(-0.36f, 0.35f, hz + 0.02f), new Vector3(-0.36f, 0.72f, hz + 0.02f), new Vector3(-0.78f, 0.72f, hz + 0.02f), Vector3.forward, rHeadTail);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(0.36f, 0.35f, hz + 0.02f), new Vector3(0.78f, 0.35f, hz + 0.02f), new Vector3(0.78f, 0.72f, hz + 0.02f), new Vector3(0.36f, 0.72f, hz + 0.02f), Vector3.forward, rHeadTail);
+        // Rear taillights / brakelights (-Z, head/tail UV)
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(0.36f, 0.35f, -hz - 0.02f), new Vector3(0.78f, 0.35f, -hz - 0.02f), new Vector3(0.78f, 0.72f, -hz - 0.02f), new Vector3(0.36f, 0.72f, -hz - 0.02f), Vector3.back, rHeadTail);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-0.78f, 0.35f, -hz - 0.02f), new Vector3(-0.36f, 0.35f, -hz - 0.02f), new Vector3(-0.36f, 0.72f, -hz - 0.02f), new Vector3(-0.78f, 0.72f, -hz - 0.02f), Vector3.back, rHeadTail);
+        // Left & right side blinkers / train windows (illum=0 UV)
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-hx - 0.02f, 0.85f, -1.5f), new Vector3(-hx - 0.02f, 0.85f, 1.5f), new Vector3(-hx - 0.02f, 1.35f, 1.5f), new Vector3(-hx - 0.02f, 1.35f, -1.5f), Vector3.left, rBlinkWin);
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(hx + 0.02f, 0.85f, 1.5f), new Vector3(hx + 0.02f, 0.85f, -1.5f), new Vector3(hx + 0.02f, 1.35f, -1.5f), new Vector3(hx + 0.02f, 1.35f, 1.5f), Vector3.right, rBlinkWin);
+        // Roof blinker/siren bar
+        AddVehicleQuad(verts, norms, tangs, uvs, tris, new Vector3(-0.65f, hy + 0.02f, 0.25f), new Vector3(0.65f, hy + 0.02f, 0.25f), new Vector3(0.65f, hy + 0.02f, -0.25f), new Vector3(-0.65f, hy + 0.02f, -0.25f), Vector3.up, rBlinkWin);
+
+        Mesh m = new Mesh();
+        m.name = "CS1TurboLab_VehicleProxy";
+        m.SetVertices(verts);
+        m.SetNormals(norms);
+        m.SetTangents(tangs);
+        m.SetUVs(0, uvs);
+        m.SetTriangles(tris, 0);
+        m.RecalculateBounds();
+        return m;
     }
 
     private void BuildTreeBundleVerificationData()
@@ -674,7 +1017,221 @@ public class InstancingLabRunner : MonoBehaviour
         }
 
         yield return StartCoroutine(RunTreeBundleRenderChecks());
+        yield return StartCoroutine(RunVehicleBundleRenderChecks());
         WriteJsonReport();
+    }
+
+    private System.Collections.IEnumerator RunVehicleBundleRenderChecks()
+    {
+        bool savedHdr = _cam.allowHDR;
+        float savedSunInt = _sun.intensity;
+        Color savedAmb = RenderSettings.ambientLight;
+        Vector3 savedPos = _cam.transform.position;
+        Quaternion savedRot = _cam.transform.rotation;
+
+        // Showcase vehicles facing camera (-Z) so headlights, brakelights, blinkers, siren, parked & train windows are all clearly visible
+        _cam.transform.position = new Vector3(0f, 22f, -34f);
+        _cam.transform.LookAt(new Vector3(0f, 1.2f, 6f));
+
+        string[] cfgNames = new string[]
+        {
+            "DeferredLighting_Day",
+            "DeferredLightingHDR_Day",
+            "DeferredLightingHDR_Night",
+            "DeferredShading_Day",
+            "Forward_Day"
+        };
+        RenderingPath[] cfgPaths = new RenderingPath[]
+        {
+            RenderingPath.DeferredLighting,
+            RenderingPath.DeferredLighting,
+            RenderingPath.DeferredLighting,
+            RenderingPath.DeferredShading,
+            RenderingPath.Forward
+        };
+        bool[] cfgHdr = new bool[] { false, true, true, false, false };
+        float[] cfgSun = new float[] { 1.15f, 1.15f, 0.04f, 1.15f, 1.15f };
+        float[] cfgNight = new float[] { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+        Color[] cfgAmb = new Color[]
+        {
+            savedAmb,
+            new Color(0.32f, 0.36f, 0.42f, 1f),
+            new Color(0.03f, 0.04f, 0.06f, 1f),
+            savedAmb,
+            savedAmb
+        };
+
+        for (int p = 0; p < cfgNames.Length; p++)
+        {
+            string pathName = cfgNames[p];
+            _cam.renderingPath = cfgPaths[p];
+            _cam.allowHDR = cfgHdr[p];
+            _sun.intensity = cfgSun[p];
+            RenderSettings.ambientLight = cfgAmb[p];
+            Shader.SetGlobalFloat("_CS1VehNightFactor", cfgNight[p]);
+
+            for (int f = 0; f < 3; f++)
+            {
+                Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+                _cam.Render();
+            }
+            RenderTexture.active = _rt;
+            _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0);
+            _readTex.Apply();
+            RenderTexture.active = null;
+            Color32[] groundPx = _readTex.GetPixels32();
+
+            for (int mIdx = 0; mIdx < 2; mIdx++)
+            {
+                string modeName = (mIdx == 0) ? "VehicleDefault" : "VehicleTrain";
+                Material mat = (mIdx == 0) ? _vbDefaultMat : _vbTrainMat;
+                ComputeBuffer buf = (mIdx == 0) ? _vbDefaultBuf : _vbTrainBuf;
+                ComputeBuffer argsBuf = (mIdx == 0) ? _vbDefaultArgs : _vbTrainArgs;
+                bool sup = (mat != null && _vbMesh != null && buf != null && argsBuf != null);
+                string pngFile = "VehicleBundle_" + pathName + "_" + modeName + ".png";
+                VehicleRenderCheck chk = new VehicleRenderCheck();
+                chk.pathName = pathName;
+                chk.modeName = modeName;
+                chk.supported = sup;
+                chk.pngFile = pngFile;
+
+                if (sup)
+                {
+                    for (int f = 0; f < 3; f++)
+                    {
+                        Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+                        mat.SetBuffer("_CS1VehicleLodInstances", buf);
+                        Graphics.DrawMeshInstancedIndirect(_vbMesh, 0, mat, _bigBounds, argsBuf, 0, null, ShadowCastingMode.On, true, 0, _cam);
+                        _cam.Render();
+                    }
+                    RenderTexture.active = _rt;
+                    _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0);
+                    _readTex.Apply();
+                    RenderTexture.active = null;
+                    File.WriteAllBytes(Path.Combine(_outDir, pngFile), _readTex.EncodeToPNG());
+
+                    Color32[] curPx = _readTex.GetPixels32();
+                    int changed = 0, darkened = 0, bright = 0, vPxCnt = 0;
+                    double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+                    for (int i = 0; i < groundPx.Length; i++)
+                    {
+                        int dr = Math.Abs(curPx[i].r - groundPx[i].r);
+                        int dg = Math.Abs(curPx[i].g - groundPx[i].g);
+                        int db = Math.Abs(curPx[i].b - groundPx[i].b);
+                        int maxD = Math.Max(dr, Math.Max(dg, db));
+                        int lumG = (groundPx[i].r + groundPx[i].g + groundPx[i].b) / 3;
+                        int lumC = (curPx[i].r + curPx[i].g + curPx[i].b) / 3;
+                        bool isDarkShadow = (lumG - lumC) > 10 && curPx[i].r <= groundPx[i].r && curPx[i].b <= groundPx[i].b;
+                        if (maxD > 8)
+                        {
+                            changed++;
+                            if (!isDarkShadow)
+                            {
+                                sumR += curPx[i].r; sumG += curPx[i].g; sumB += curPx[i].b;
+                                vPxCnt++;
+                                if (lumC >= 180) bright++;
+                            }
+                        }
+                        if (isDarkShadow) darkened++;
+                    }
+                    chk.visibleDiffPct = 100.0 * changed / groundPx.Length;
+                    chk.shadowDiffPct = 100.0 * darkened / groundPx.Length;
+                    chk.brightPxPct = 100.0 * bright / groundPx.Length;
+                    if (vPxCnt > 0)
+                    {
+                        chk.avgVehR = sumR / vPxCnt;
+                        chk.avgVehG = sumG / vPxCnt;
+                        chk.avgVehB = sumB / vPxCnt;
+                        chk.avgVehLum = (chk.avgVehR + chk.avgVehG + chk.avgVehB) / 3.0;
+                    }
+                    UnityEngine.Debug.Log(string.Format(CultureInfo.InvariantCulture,
+                        "CS1TurboLab VehicleBundle {0} {1}: visible={2:F2}% shadow={3:F2}% bright={4:F2}% rgb=({5:F1},{6:F1},{7:F1}) lum={8:F1}",
+                        pathName, modeName, chk.visibleDiffPct, chk.shadowDiffPct, chk.brightPxPct, chk.avgVehR, chk.avgVehG, chk.avgVehB, chk.avgVehLum));
+                }
+                _vehicleChecks.Add(chk);
+                yield return null;
+            }
+        }
+
+        // Synthetic 1024-vehicle throughput bench (DeferredLighting)
+        _cam.transform.position = savedPos;
+        _cam.transform.rotation = savedRot;
+        _cam.renderingPath = RenderingPath.DeferredLighting;
+        _cam.allowHDR = false;
+        _sun.intensity = savedSunInt;
+        RenderSettings.ambientLight = savedAmb;
+        Shader.SetGlobalFloat("_CS1VehNightFactor", 0.0f);
+
+        if (_vbDefaultMat != null && _vbMesh != null && _vbBatch16Mesh != null && _vbBenchBuf != null && _vbBenchArgs != null)
+        {
+            string[] bModes = new string[] { "Classic_DrawMesh", "VanillaStyle_Batch16", "VehicleLodIndirect" };
+            for (int bm = 0; bm < bModes.Length; bm++)
+            {
+                int draws = 0;
+                for (int f = 0; f < 30; f++) { draws = SubmitVehicleBench(bm); _cam.Render(); }
+                Stopwatch swSub = new Stopwatch();
+                Stopwatch swTot = new Stopwatch();
+                for (int f = 0; f < 60; f++)
+                {
+                    swTot.Start(); swSub.Start();
+                    draws = SubmitVehicleBench(bm);
+                    swSub.Stop();
+                    _cam.Render();
+                    swTot.Stop();
+                }
+                VehicleBenchRow row = new VehicleBenchRow();
+                row.modeName = bModes[bm];
+                row.supported = true;
+                row.submittedDraws = draws;
+                row.avgSubmitMs = (swSub.ElapsedTicks * 1000.0 / Stopwatch.Frequency) / 60.0;
+                row.avgTotalMs = (swTot.ElapsedTicks * 1000.0 / Stopwatch.Frequency) / 60.0;
+                _vehicleBench.Add(row);
+                yield return null;
+            }
+        }
+    }
+
+    private int SubmitVehicleBench(int mode)
+    {
+        int draws = 0;
+        Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+        draws++;
+        if (mode == 0)
+        {
+            for (int i = 0; i < VehicleBenchCount; i++)
+            {
+                _tmpMpb.Clear();
+                _tmpMpb.SetVector("_Color", _vbBenchColors[i]);
+                Graphics.DrawMesh(_vbMesh, _vbBenchMatrices[i], _matClassic, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+                draws++;
+            }
+        }
+        else if (mode == 1)
+        {
+            for (int baseIdx = 0; baseIdx < VehicleBenchCount; baseIdx += BatchCap16)
+            {
+                for (int k = 0; k < BatchCap16; k++)
+                {
+                    int idx = baseIdx + k;
+                    _b16Loc[k] = new Vector4(_vbBenchPositions[idx].x, _vbBenchPositions[idx].y, _vbBenchPositions[idx].z, _vbBenchYaws[idx]);
+                    _b16Scl[k] = new Vector4(_vbBenchScales[idx], 0f, 0f, 0f);
+                    _b16Col[k] = _vbBenchColors[idx];
+                }
+                _tmpMpb.Clear();
+                _tmpMpb.SetVectorArray("_BatchLocations", _b16Loc);
+                _tmpMpb.SetVectorArray("_BatchScales", _b16Scl);
+                _tmpMpb.SetVectorArray("_BatchColors", _b16Col);
+                Graphics.DrawMesh(_vbBatch16Mesh, Matrix4x4.identity, _matBatch16, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+                draws++;
+            }
+        }
+        else
+        {
+            _vbDefaultMat.SetBuffer("_CS1VehicleLodInstances", _vbBenchBuf);
+            Graphics.DrawMeshInstancedIndirect(_vbMesh, 0, _vbDefaultMat, _bigBounds, _vbBenchArgs, 0, null, ShadowCastingMode.On, true, 0, _cam);
+            draws++;
+        }
+        return draws;
     }
 
     private System.Collections.IEnumerator RunTreeBundleRenderChecks()
@@ -928,6 +1485,8 @@ public class InstancingLabRunner : MonoBehaviour
         sb.AppendLine("  \"asset_bundle_ok\": " + _bundleLoadedOk.ToString().ToLower() + ",");
         sb.AppendLine("  \"tree_bundle_check\": \"" + _treeBundleReport + "\",");
         sb.AppendLine("  \"tree_bundle_ok\": " + _treeBundleLoadedOk.ToString().ToLower() + ",");
+        sb.AppendLine("  \"vehicle_bundle_check\": \"" + _vehicleBundleReport + "\",");
+        sb.AppendLine("  \"vehicle_bundle_ok\": " + _vehicleBundleLoadedOk.ToString().ToLower() + ",");
         sb.AppendLine("  \"disclaimer\": \"Isolated synthetic scene only; does NOT prove in-game CS1 FPS gains.\",");
         sb.AppendLine("  \"results\": [");
         for (int i = 0; i < _results.Count; i++)
@@ -951,6 +1510,27 @@ public class InstancingLabRunner : MonoBehaviour
                 "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"visible_diff_pct\":{3:F2},\"shadow_diff_pct\":{4:F2},\"avg_tree_lum\":{5:F1},\"avg_tree_r\":{6:F1},\"avg_tree_g\":{7:F1},\"avg_tree_b\":{8:F1},\"png\":\"{9}\"}}{10}",
                 c.pathName, c.modeName, c.supported.ToString().ToLower(), c.visibleDiffPct, c.shadowDiffPct,
                 c.avgTreeLum, c.avgTreeR, c.avgTreeG, c.avgTreeB, c.pngFile, comma));
+        }
+        sb.AppendLine("  ],");
+        sb.AppendLine("  \"vehicle_checks\": [");
+        for (int i = 0; i < _vehicleChecks.Count; i++)
+        {
+            VehicleRenderCheck c = _vehicleChecks[i];
+            string comma = (i < _vehicleChecks.Count - 1) ? "," : "";
+            sb.AppendLine(string.Format(ci,
+                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"visible_diff_pct\":{3:F2},\"shadow_diff_pct\":{4:F2},\"bright_pct\":{5:F2},\"avg_veh_lum\":{6:F1},\"avg_veh_r\":{7:F1},\"avg_veh_g\":{8:F1},\"avg_veh_b\":{9:F1},\"png\":\"{10}\"}}{11}",
+                c.pathName, c.modeName, c.supported.ToString().ToLower(), c.visibleDiffPct, c.shadowDiffPct, c.brightPxPct,
+                c.avgVehLum, c.avgVehR, c.avgVehG, c.avgVehB, c.pngFile, comma));
+        }
+        sb.AppendLine("  ],");
+        sb.AppendLine("  \"vehicle_bench\": [");
+        for (int i = 0; i < _vehicleBench.Count; i++)
+        {
+            VehicleBenchRow r = _vehicleBench[i];
+            string comma = (i < _vehicleBench.Count - 1) ? "," : "";
+            sb.AppendLine(string.Format(ci,
+                "    {{\"mode\":\"{0}\",\"supported\":{1},\"submitted_draws\":{2},\"avg_submit_ms\":{3:F4},\"avg_total_ms\":{4:F4}}}{5}",
+                r.modeName, r.supported.ToString().ToLower(), r.submittedDraws, r.avgSubmitMs, r.avgTotalMs, comma));
         }
         sb.AppendLine("  ]");
         sb.AppendLine("}");
@@ -987,6 +1567,18 @@ public class InstancingLabRunner : MonoBehaviour
             DestroyImmediate(_tbLodIndirectMat);
             _tbLodIndirectMat = null;
         }
+        if (_vbDefaultMat != null)
+        {
+            _vbDefaultMat.SetBuffer("_CS1VehicleLodInstances", (ComputeBuffer)null);
+            DestroyImmediate(_vbDefaultMat);
+            _vbDefaultMat = null;
+        }
+        if (_vbTrainMat != null)
+        {
+            _vbTrainMat.SetBuffer("_CS1VehicleLodInstances", (ComputeBuffer)null);
+            DestroyImmediate(_vbTrainMat);
+            _vbTrainMat = null;
+        }
         if (_tbNearDmiMat != null) { DestroyImmediate(_tbNearDmiMat); _tbNearDmiMat = null; }
         if (_matClassic != null) { DestroyImmediate(_matClassic); _matClassic = null; }
         if (_matBatch16 != null) { DestroyImmediate(_matBatch16); _matBatch16 = null; }
@@ -1001,6 +1593,12 @@ public class InstancingLabRunner : MonoBehaviour
         if (_tbArgsBuffer != null) { _tbArgsBuffer.Release(); _tbArgsBuffer = null; }
         if (_tbLodIndirectBuffer != null) { _tbLodIndirectBuffer.Release(); _tbLodIndirectBuffer = null; }
         if (_tbLodArgsBuffer != null) { _tbLodArgsBuffer.Release(); _tbLodArgsBuffer = null; }
+        if (_vbDefaultBuf != null) { _vbDefaultBuf.Release(); _vbDefaultBuf = null; }
+        if (_vbDefaultArgs != null) { _vbDefaultArgs.Release(); _vbDefaultArgs = null; }
+        if (_vbTrainBuf != null) { _vbTrainBuf.Release(); _vbTrainBuf = null; }
+        if (_vbTrainArgs != null) { _vbTrainArgs.Release(); _vbTrainArgs = null; }
+        if (_vbBenchBuf != null) { _vbBenchBuf.Release(); _vbBenchBuf = null; }
+        if (_vbBenchArgs != null) { _vbBenchArgs.Release(); _vbBenchArgs = null; }
 
         // 4. Release RenderTexture, textures, and procedural meshes
         if (_rt != null) { _rt.Release(); DestroyImmediate(_rt); _rt = null; }
@@ -1012,6 +1610,11 @@ public class InstancingLabRunner : MonoBehaviour
         if (_tbLodXycaTex != null) { DestroyImmediate(_tbLodXycaTex); _tbLodXycaTex = null; }
         if (_tbLodShadowTex != null) { DestroyImmediate(_tbLodShadowTex); _tbLodShadowTex = null; }
         if (_tbLodMesh != null) { DestroyImmediate(_tbLodMesh); _tbLodMesh = null; }
+        if (_vbMainTex != null) { DestroyImmediate(_vbMainTex); _vbMainTex = null; }
+        if (_vbXysTex != null) { DestroyImmediate(_vbXysTex); _vbXysTex = null; }
+        if (_vbAciTex != null) { DestroyImmediate(_vbAciTex); _vbAciTex = null; }
+        if (_vbMesh != null) { DestroyImmediate(_vbMesh); _vbMesh = null; }
+        if (_vbBatch16Mesh != null) { DestroyImmediate(_vbBatch16Mesh); _vbBatch16Mesh = null; }
         if (_singleMesh != null) { DestroyImmediate(_singleMesh); _singleMesh = null; }
         if (_batch16Mesh != null) { DestroyImmediate(_batch16Mesh); _batch16Mesh = null; }
         if (_groundMesh != null) { DestroyImmediate(_groundMesh); _groundMesh = null; }

@@ -88,6 +88,12 @@ namespace CS1Turbo
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
+            grp.AddCheckbox("GPU Vehicle LOD Instancer [Experimental] (restart)", cfg.EnableVehicleLodInstancer, delegate(bool val)
+            {
+                cfg.EnableVehicleLodInstancer = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
                 cfg.ShowOverlay = val;
@@ -183,7 +189,7 @@ namespace CS1Turbo
             bool changed = cfg.EnableUiGcReduction || cfg.EnableFastFrustumCull ||
                 cfg.EnableTreeAtlasThrottle || cfg.EnableBuildingPropsCache ||
                 cfg.EnableNetLaneCache || cfg.EnableNetNameOverlayCull ||
-                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
+                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableVehicleLodInstancer || cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
             cfg.EnableTreeAtlasThrottle = false;
@@ -193,6 +199,7 @@ namespace CS1Turbo
             cfg.EnableNetNameOverlayCull = false;
             cfg.EnableTreeInstancer = false;
             cfg.EnableTreeInstancerAllSources = false;
+            cfg.EnableVehicleLodInstancer = false;
             cfg.EnableDynamicResolution = false;
             return changed;
         }
@@ -244,6 +251,8 @@ namespace CS1Turbo
                     SelectiveShadowCaster.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer patches");
                     TreeInstancer.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(2048, Config.Enabled && Config.EnableVehicleLodInstancer, "Activating experimental GPU Vehicle LOD Instancer patches");
+                    VehicleLodInstancer.InstallPatches(HarmonyInstance, Config);
                 }
                 else SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
 #if RENDER_DIAG
@@ -279,6 +288,7 @@ namespace CS1Turbo
             NetNameOverlayCull.ResetPatchState();
             SelectiveShadowCaster.ResetPatchState();
             TreeInstancer.ResetPatchState();
+            VehicleLodInstancer.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
 #endif
@@ -353,6 +363,7 @@ namespace CS1Turbo
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
             SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
+            SafetyGuard.RunSafe("Restore.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachCameraCallbacks();
@@ -395,6 +406,8 @@ namespace CS1Turbo
             SelectiveShadowCaster.ResetSessionCache();
             TreeInstancer.UpdateConfig(Config);
             TreeInstancer.ReleaseAllBuffers();
+            VehicleLodInstancer.UpdateConfig(Config);
+            VehicleLodInstancer.ReleaseAllBuffers();
             _activeRiskyOptimizations = 0;
             Config.Save();
             SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
@@ -411,6 +424,7 @@ namespace CS1Turbo
             RecordActivation(512, Config.Enabled && Config.EnableNetLaneCache, "Activating experimental Net Lane Cache");
             RecordActivation(1024, Config.Enabled && Config.EnableNetNameOverlayCull, "Activating experimental Net Street-Name Overlay Cull");
             RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer");
+            RecordActivation(2048, Config.Enabled && Config.EnableVehicleLodInstancer, "Activating experimental GPU Vehicle LOD Instancer");
             RecordActivation(256, Config.Enabled && Config.EnableSelectiveShadowCaster, "Activating experimental Selective Shadow Caster");
             RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
             RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
@@ -431,6 +445,7 @@ namespace CS1Turbo
             NetNameOverlayCull.UpdateConfig(Config);
             SelectiveShadowCaster.UpdateConfig(Config);
             TreeInstancer.UpdateConfig(Config);
+            VehicleLodInstancer.UpdateConfig(Config);
             if (GpuOpt != null)
             {
                 if (SafeModeActive) GpuOpt.RestoreVanilla();
@@ -509,6 +524,7 @@ namespace CS1Turbo
         private void OnApplicationQuit()
         {
             SafetyGuard.RunSafe("Quit.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
+            SafetyGuard.RunSafe("Quit.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.EndSessionCleanly();
         }
     }

@@ -194,6 +194,8 @@ namespace CS1Turbo.UI
                 b = GUILayout.Toggle(cfg.EnableTreeInstancerLod, "  Include Tree LOD Billboards (restart)");
                 if (b != cfg.EnableTreeInstancerLod) { cfg.EnableTreeInstancerLod = b; phaseAChanged = true; }
             }
+            b = GUILayout.Toggle(cfg.EnableVehicleLodInstancer, "GPU Vehicle LOD Instancer [Experimental] (restart)");
+            if (b != cfg.EnableVehicleLodInstancer) { cfg.EnableVehicleLodInstancer = b; phaseAChanged = true; }
             if (phaseAChanged)
             {
                 cfg.Save();

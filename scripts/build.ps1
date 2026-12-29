@@ -60,6 +60,11 @@ if (Test-Path -LiteralPath $treeBundle) {
     $args += "/resource:$treeBundle,CS1Turbo.Resources.cs1turbo-trees-win.bundle"
     Write-Output "Embedding tree shader bundle: $treeBundle ($((Get-Item -LiteralPath $treeBundle).Length) bytes)"
 }
+$vehicleBundle = Join-Path $proj 'assets\bundles\cs1turbo-vehicles-win.bundle'
+if (Test-Path -LiteralPath $vehicleBundle) {
+    $args += "/resource:$vehicleBundle,CS1Turbo.Resources.cs1turbo-vehicles-win.bundle"
+    Write-Output "Embedding vehicle shader bundle: $vehicleBundle ($((Get-Item -LiteralPath $vehicleBundle).Length) bytes)"
+}
 foreach ($r in $refs) { $args += "/reference:$r" }
 foreach ($s in $sources) { $args += $s }
 
