@@ -17,6 +17,7 @@ namespace CS1Turbo
     [Serializable]
     public class TurboConfig
     {
+        public int ConfigVersion = 4;
         public bool Enabled = true;
         public bool SafeMode = false;
         public TurboProfile Profile = TurboProfile.Balanced;
@@ -62,6 +63,10 @@ namespace CS1Turbo
         public bool CompatDynamicResolution = false;
         public bool CompatMoreFps = false;
         public bool CompatMcsb = false;
+        public bool CompatVisibilityControl = false;
+        public bool CompatPropControl = false;
+        public bool CompatRenderIt = false;
+        public bool CompatLightAndShade = false;
 
         // Phase A opt-ins and Safe Mode are preserved across profiles except Vanilla.
         public bool EnableUiGcReduction = false;
@@ -70,6 +75,7 @@ namespace CS1Turbo
         public float BuildingLodMultiplier = 0.85f;
         public float TreeLodMultiplier = 0.78f;
         public float PropLodMultiplier = 0.65f;
+        public float PropMaxDistanceMultiplier = 1.0f;
         public float VehicleLodMultiplier = 0.75f;
         public float UnityLodBias = 1.4f;
         public bool EnablePostFxTrim = true;
@@ -86,6 +92,9 @@ namespace CS1Turbo
         public float FarClipDistance = 6000f;
         public float TreeCullDistance = 1800f;
         public int PixelLightCount = 2;
+        public bool EnablePixelLightTuning = true;
+        public bool DisableRealtimeReflectionProbes = true;
+        public bool DisableSoftVegetation = true;
         public bool CapShadowResolutionHigh = true;
         public bool EnableVramSaver = true;
 

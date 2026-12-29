@@ -24,6 +24,7 @@ namespace CS1Turbo.Optimizations
         private bool _appliedFog = false;
         private bool _appliedShadowBloom = false;
         private float _refreshTimer = 0f;
+        private TurboConfig _lastCfg;
 
         // Cached DayNightProperties
         private float _origExposure;
@@ -77,6 +78,7 @@ namespace CS1Turbo.Optimizations
             _appliedLighting = false;
             _appliedFog = false;
             _appliedShadowBloom = false;
+            _lastCfg = null;
             _hasDnp = false;
             _hasSunLight = false;
             _sunLight = null;
@@ -163,18 +165,29 @@ namespace CS1Turbo.Optimizations
             });
         }
 
+        private static bool IsExternallyOwned(TurboConfig cfg)
+        {
+            return cfg != null && CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsThemeMixerCompatActive(cfg);
+        }
+
         public void Apply(TurboConfig cfg)
         {
-            bool themeCompat = CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsThemeMixerCompatActive(cfg);
-            bool wantAny = cfg.Enabled
-                && !themeCompat
-                && cfg.VisualPreset != VisualPreset.Vanilla
-                && (cfg.EnableRealisticLighting || cfg.EnableCleanFog || cfg.EnableShadowBloomPolish);
+            if (cfg == null) return;
+            _lastCfg = cfg;
 
-            if (!wantAny)
+            if (IsExternallyOwned(cfg))
             {
-                if (_appliedLighting || _appliedFog || _appliedShadowBloom)
-                    RestoreVanilla();
+                // Release ownership without overwriting the external mod's live values.
+                _appliedLighting = false;
+                _appliedFog = false;
+                _appliedShadowBloom = false;
+                return;
+            }
+
+            if (!cfg.Enabled || cfg.VisualPreset == VisualPreset.Vanilla
+                || !(cfg.EnableRealisticLighting || cfg.EnableCleanFog || cfg.EnableShadowBloomPolish))
+            {
+                RestoreVanilla(cfg);
                 return;
             }
 
@@ -289,7 +302,15 @@ namespace CS1Turbo.Optimizations
 
         public void UpdatePeriodic(float dt, TurboConfig cfg)
         {
-            if (CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsThemeMixerCompatActive(cfg)) return;
+            if (cfg == null) return;
+            _lastCfg = cfg;
+            if (IsExternallyOwned(cfg))
+            {
+                _appliedLighting = false;
+                _appliedFog = false;
+                _appliedShadowBloom = false;
+                return;
+            }
             if (!cfg.Enabled || cfg.VisualPreset == VisualPreset.Vanilla || !cfg.EnableShadowBloomPolish) return;
             _refreshTimer += dt;
             if (_refreshTimer < 0.5f) return; // 2 Hz guard against CS1 day/night loop overwriting shadowStrength/bloom
@@ -365,6 +386,18 @@ namespace CS1Turbo.Optimizations
 
         public void RestoreVanilla()
         {
+            RestoreVanilla(_lastCfg);
+        }
+
+        public void RestoreVanilla(TurboConfig cfg)
+        {
+            if (IsExternallyOwned(cfg))
+            {
+                _appliedLighting = false;
+                _appliedFog = false;
+                _appliedShadowBloom = false;
+                return;
+            }
             if (!_captured) return;
             if (_appliedLighting)
             {
