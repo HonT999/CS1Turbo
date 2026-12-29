@@ -75,6 +75,7 @@ namespace CS1Turbo
         public bool EnableTreeInstancerAllSources = false;
         public bool EnableTreeInstancerLod = true;
         public bool EnableVehicleLodInstancer = false;
+        public bool EnableBuildingLodInstancer = false;
         public float BuildingLodMultiplier = 0.85f;
         public float TreeLodMultiplier = 0.78f;
         public float PropLodMultiplier = 0.65f;
@@ -232,6 +233,7 @@ namespace CS1Turbo
             EnableNetLaneCache = false;
             EnableNetNameOverlayCull = false;
             EnableVehicleLodInstancer = false;
+            EnableBuildingLodInstancer = false;
             if (preset == VisualPreset.Vanilla)
             {
                 EnableRealisticLighting = false;
@@ -291,6 +293,7 @@ namespace CS1Turbo
             EnableNetLaneCache = false;
             EnableNetNameOverlayCull = false;
             EnableVehicleLodInstancer = false;
+            EnableBuildingLodInstancer = false;
             if (profile == TurboProfile.Vanilla)
             {
                 Enabled = false;

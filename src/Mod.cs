@@ -94,6 +94,12 @@ namespace CS1Turbo
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
+            grp.AddCheckbox("GPU Building LOD Instancer [Experimental] (restart)", cfg.EnableBuildingLodInstancer, delegate(bool val)
+            {
+                cfg.EnableBuildingLodInstancer = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
                 cfg.ShowOverlay = val;
@@ -189,7 +195,7 @@ namespace CS1Turbo
             bool changed = cfg.EnableUiGcReduction || cfg.EnableFastFrustumCull ||
                 cfg.EnableTreeAtlasThrottle || cfg.EnableBuildingPropsCache ||
                 cfg.EnableNetLaneCache || cfg.EnableNetNameOverlayCull ||
-                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableVehicleLodInstancer || cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
+                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableVehicleLodInstancer || cfg.EnableBuildingLodInstancer || cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
             cfg.EnableTreeAtlasThrottle = false;
@@ -200,6 +206,7 @@ namespace CS1Turbo
             cfg.EnableTreeInstancer = false;
             cfg.EnableTreeInstancerAllSources = false;
             cfg.EnableVehicleLodInstancer = false;
+            cfg.EnableBuildingLodInstancer = false;
             cfg.EnableDynamicResolution = false;
             return changed;
         }
@@ -253,6 +260,8 @@ namespace CS1Turbo
                     TreeInstancer.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(2048, Config.Enabled && Config.EnableVehicleLodInstancer, "Activating experimental GPU Vehicle LOD Instancer patches");
                     VehicleLodInstancer.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(4096, Config.Enabled && Config.EnableBuildingLodInstancer, "Activating experimental GPU Building LOD Instancer patches");
+                    BuildingLodInstancer.InstallPatches(HarmonyInstance, Config);
                 }
                 else SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
 #if RENDER_DIAG
@@ -289,6 +298,7 @@ namespace CS1Turbo
             SelectiveShadowCaster.ResetPatchState();
             TreeInstancer.ResetPatchState();
             VehicleLodInstancer.ResetPatchState();
+            BuildingLodInstancer.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
 #endif
@@ -341,6 +351,7 @@ namespace CS1Turbo
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
             SafetyGuard.RunSafe("Load.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
+            SafetyGuard.RunSafe("Load.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
             if (Config.Enabled && Config.EnableSelectiveShadowCaster && !SafeModeActive) SelectiveShadowCaster.RefreshPrefabCache();
             CpuOpt.OnSceneTransitionGc(Config);
             ApplyAll();
@@ -365,6 +376,7 @@ namespace CS1Turbo
             SelectiveShadowCaster.ResetSessionCache();
             SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
+            SafetyGuard.RunSafe("Restore.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachCameraCallbacks();
@@ -409,6 +421,8 @@ namespace CS1Turbo
             TreeInstancer.ReleaseAllBuffers();
             VehicleLodInstancer.UpdateConfig(Config);
             VehicleLodInstancer.ReleaseAllBuffers();
+            BuildingLodInstancer.UpdateConfig(Config);
+            BuildingLodInstancer.ReleaseAllBuffers();
             _activeRiskyOptimizations = 0;
             Config.Save();
             SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
@@ -426,6 +440,7 @@ namespace CS1Turbo
             RecordActivation(1024, Config.Enabled && Config.EnableNetNameOverlayCull, "Activating experimental Net Street-Name Overlay Cull");
             RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer");
             RecordActivation(2048, Config.Enabled && Config.EnableVehicleLodInstancer, "Activating experimental GPU Vehicle LOD Instancer");
+            RecordActivation(4096, Config.Enabled && Config.EnableBuildingLodInstancer, "Activating experimental GPU Building LOD Instancer");
             RecordActivation(256, Config.Enabled && Config.EnableSelectiveShadowCaster, "Activating experimental Selective Shadow Caster");
             RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
             RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
@@ -447,6 +462,7 @@ namespace CS1Turbo
             SelectiveShadowCaster.UpdateConfig(Config);
             TreeInstancer.UpdateConfig(Config);
             VehicleLodInstancer.UpdateConfig(Config);
+            BuildingLodInstancer.UpdateConfig(Config);
             if (GpuOpt != null)
             {
                 if (SafeModeActive) GpuOpt.RestoreVanilla();
@@ -526,6 +542,7 @@ namespace CS1Turbo
         {
             SafetyGuard.RunSafe("Quit.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Quit.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
+            SafetyGuard.RunSafe("Quit.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.EndSessionCleanly();
         }
     }

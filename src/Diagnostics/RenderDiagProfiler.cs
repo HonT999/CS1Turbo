@@ -1724,6 +1724,8 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine(",");
             WriteVehicleLodInstancerJson(json, ci);
             json.AppendLine(",");
+            WriteBuildingLodInstancerJson(json, ci);
+            json.AppendLine(",");
             WriteNetOptJson(json, ci);
             WriteSelectiveShadowCasterJson(json, ci);
 
@@ -2158,6 +2160,7 @@ namespace CS1Turbo.Diagnostics
                 int nlc = cfg.EnableNetLaneCache ? 1 : 0;
                 int nno = cfg.EnableNetNameOverlayCull ? 1 : 0;
                 int vli = cfg.EnableVehicleLodInstancer ? 1 : 0;
+                int bli = cfg.EnableBuildingLodInstancer ? 1 : 0;
                 string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -2173,6 +2176,7 @@ namespace CS1Turbo.Diagnostics
                     else if (k == "NLC") nlc = (v != 0) ? 1 : 0;
                     else if (k == "NNO") nno = (v != 0) ? 1 : 0;
                     else if (k == "VLI") vli = (v != 0) ? 1 : 0;
+                    else if (k == "BLI") bli = (v != 0) ? 1 : 0;
                 }
 
                 // In-memory only (never persists to CS1Turbo_Config.xml)
@@ -2184,6 +2188,7 @@ namespace CS1Turbo.Diagnostics
                 cfg.EnableNetLaneCache = (nlc != 0);
                 cfg.EnableNetNameOverlayCull = (nno != 0);
                 cfg.EnableVehicleLodInstancer = (vli != 0);
+                cfg.EnableBuildingLodInstancer = (bli != 0);
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
@@ -2199,6 +2204,8 @@ namespace CS1Turbo.Diagnostics
                         NetNameOverlayCull.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableVehicleLodInstancer && !VehicleLodInstancer.IsPatched)
                         VehicleLodInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableBuildingLodInstancer && !BuildingLodInstancer.IsPatched)
+                        BuildingLodInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                 }
                 BuildingPropsCache.UpdateConfig(cfg);
                 TreeInstancer.UpdateConfig(cfg);
@@ -2206,6 +2213,7 @@ namespace CS1Turbo.Diagnostics
                 NetLaneCache.UpdateConfig(cfg);
                 NetNameOverlayCull.UpdateConfig(cfg);
                 VehicleLodInstancer.UpdateConfig(cfg);
+                BuildingLodInstancer.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
@@ -2214,14 +2222,17 @@ namespace CS1Turbo.Diagnostics
                     " NLC=" + nlc +
                     " NNO=" + nno +
                     " VLI=" + vli +
+                    " BLI=" + bli +
                     " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
                     " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
                     " SSC_PATCHED=" + (SelectiveShadowCaster.IsPatched ? "1" : "0") +
                     " NLC_PATCHED=" + (NetLaneCache.IsPatched ? "1" : "0") +
                     " NNO_PATCHED=" + (NetNameOverlayCull.IsPatched ? "1" : "0") +
                     " VLI_PATCHED=" + (VehicleLodInstancer.IsPatched ? "1" : "0") +
+                    " BLI_PATCHED=" + (BuildingLodInstancer.IsPatched ? "1" : "0") +
                     " TI_BACKEND=" + TreeInstancer.ActiveBackendName +
-                    " VLI_BACKEND=" + VehicleLodInstancer.ActiveBackendName;
+                    " VLI_BACKEND=" + VehicleLodInstancer.ActiveBackendName +
+                    " BLI_BACKEND=" + BuildingLodInstancer.ActiveBackendName;
                 SafetyGuard.Log("RENDER_DIAG " + status);
                 WriteDone(status);
             }
@@ -2285,6 +2296,68 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("      \"camera_mismatch\": " + fbCamMis + ",");
             json.AppendLine("      \"info_mode\": " + fbInfoMode + ",");
             json.AppendLine("      \"four_color_lod\": " + fbFourColor + ",");
+            json.AppendLine("      \"prefab_rejected\": " + fbPrefabRej + ",");
+            json.AppendLine("      \"capacity\": " + fbCap + ",");
+            json.AppendLine("      \"exception\": " + fbExc + ",");
+            json.AppendLine("      \"flush_replay\": " + fbReplay);
+            json.AppendLine("    },");
+            json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false"));
+            json.AppendLine("  }");
+        }
+
+        private static void WriteBuildingLodInstancerJson(StringBuilder json, CultureInfo ci)
+        {
+            bool enabled, patched, bundleOk, tripped;
+            string backend, loadError;
+            int bundleAssetsCount, lodBatches, lodInsts;
+            long interceptedCalls, overflowsElim, fallbacks, flushErrors;
+            BuildingLodInstancer.GetExtendedStatsSnapshot(
+                out enabled, out patched, out backend,
+                out bundleOk, out bundleAssetsCount, out loadError,
+                out lodBatches, out lodInsts, out interceptedCalls, out overflowsElim,
+                out fallbacks, out flushErrors, out tripped);
+
+            int bldRealSubmissions = -1;
+            try
+            {
+                if (BuildingManager.exists)
+                {
+                    DrawCallData bd = BuildingManager.instance.m_drawCallData;
+                    bldRealSubmissions = bd.m_defaultCalls + bd.m_lodCalls + bd.m_overlayCalls;
+                }
+            }
+            catch { }
+
+            long fbOutside, fbNullArg, fbCamMis, fbInfoMode, fbConstructing, fbPrefabRej, fbCap, fbExc, fbReplay;
+            int regPrefabs, rejPrefabs;
+            BuildingLodInstancer.GetFallbackTelemetrySnapshot(
+                out fbOutside, out fbNullArg, out fbCamMis, out fbInfoMode, out fbConstructing,
+                out fbPrefabRej, out fbCap, out fbExc, out fbReplay,
+                out regPrefabs, out rejPrefabs);
+
+            string safeErr = (loadError ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+            json.AppendLine("  \"building_lod_instancer\": {");
+            json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
+            json.AppendLine("    \"backend\": \"" + (backend ?? "None").Replace("\"", "'") + "\",");
+            json.AppendLine("    \"bundle_ok\": " + (bundleOk ? "true" : "false") + ",");
+            json.AppendLine("    \"bundle_assets_count\": " + bundleAssetsCount + ",");
+            json.AppendLine("    \"load_error\": \"" + safeErr + "\",");
+            json.AppendLine("    \"lod_batches\": " + lodBatches + ",");
+            json.AppendLine("    \"lod_instances\": " + lodInsts + ",");
+            json.AppendLine("    \"intercepted_calls\": " + interceptedCalls + ",");
+            json.AppendLine("    \"overflows_eliminated\": " + overflowsElim + ",");
+            json.AppendLine("    \"vanilla_fallbacks\": " + fallbacks + ",");
+            json.AppendLine("    \"flush_errors\": " + flushErrors + ",");
+            json.AppendLine("    \"building_real_submissions\": " + bldRealSubmissions + ",");
+            json.AppendLine("    \"registered_prefabs\": " + regPrefabs + ",");
+            json.AppendLine("    \"rejected_prefabs\": " + rejPrefabs + ",");
+            json.AppendLine("    \"fallbacks_by_reason\": {");
+            json.AppendLine("      \"outside_window\": " + fbOutside + ",");
+            json.AppendLine("      \"null_arg\": " + fbNullArg + ",");
+            json.AppendLine("      \"camera_mismatch\": " + fbCamMis + ",");
+            json.AppendLine("      \"info_mode\": " + fbInfoMode + ",");
+            json.AppendLine("      \"constructing\": " + fbConstructing + ",");
             json.AppendLine("      \"prefab_rejected\": " + fbPrefabRej + ",");
             json.AppendLine("      \"capacity\": " + fbCap + ",");
             json.AppendLine("      \"exception\": " + fbExc + ",");

@@ -71,6 +71,25 @@ public class InstancingLabRunner : MonoBehaviour
         public string pngFile;
     }
 
+    // Six float4 fields, byte offsets 0/16/32/48/64/80, exact DX11 stride 96.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 4)]
+    private struct BuildingLodInstance
+    {
+        public Vector4 m0;
+        public Vector4 m1;
+        public Vector4 m2;
+        public Vector4 state;
+        public Vector4 objectIndex;
+        public Vector4 color;
+    }
+
+    private struct BuildingRenderCheck
+    {
+        public string name;
+        public bool passed;
+        public double changedPct;
+    }
+
     private struct VehicleBenchRow
     {
         public string modeName;
@@ -205,6 +224,32 @@ public class InstancingLabRunner : MonoBehaviour
     private const int VehicleBenchCount = 1024;
     private readonly List<VehicleRenderCheck> _vehicleChecks = new List<VehicleRenderCheck>();
     private readonly List<VehicleBenchRow> _vehicleBench = new List<VehicleBenchRow>();
+
+    private const int BuildingTestCount = 8;
+    private const int BuildingBenchCount = 1024;
+    private const int BuildingBatchCap = 8;
+    private bool _buildingBundleLoadedOk;
+    private bool _buildingBundleOk;
+    private string _buildingBundleReport = "not_found";
+    private Shader _bbIndirectShader;
+    private Material _bbMat;
+    private Material _bbClassicMat;
+    private Material _bbBatchMat;
+    private Mesh _bbMesh;
+    private Mesh _bbBatch8Mesh;
+    private Texture2D _bbMainTex;
+    private Texture2D _bbXysTex;
+    private Texture2D _bbAciTex;
+    private Texture2D _bbObjectColorTex;
+    private ComputeBuffer _bbBuffer;
+    private ComputeBuffer _bbArgs;
+    private ComputeBuffer _bbBenchBuffer;
+    private ComputeBuffer _bbBenchArgs;
+    private BuildingLodInstance[] _bbData;
+    private Matrix4x4[] _bbBenchMatrices;
+    private Vector4[] _bbBenchColors;
+    private readonly List<BuildingRenderCheck> _buildingChecks = new List<BuildingRenderCheck>();
+    private readonly List<VehicleBenchRow> _buildingBench = new List<VehicleBenchRow>();
 
     private readonly List<LabCaseResult> _results = new List<LabCaseResult>();
 
@@ -439,6 +484,42 @@ public class InstancingLabRunner : MonoBehaviour
             }
         }
         UnityEngine.Debug.Log("CS1TurboLab vehicle bundle check: " + _vehicleBundleReport);
+        TryVerifyBuildingBundle();
+    }
+
+    private void TryVerifyBuildingBundle()
+    {
+        string[] candidates = new string[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "cs1turbo-buildings-win.bundle"),
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), ".."), Path.Combine("Bundles", "cs1turbo-buildings-win.bundle")),
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), "Builds"), Path.Combine("Bundles", "cs1turbo-buildings-win.bundle"))
+        };
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            string path = Path.GetFullPath(candidates[i]);
+            if (!File.Exists(path)) continue;
+            AssetBundle bundle = null;
+            try
+            {
+                bundle = AssetBundle.LoadFromMemory(File.ReadAllBytes(path));
+                if (bundle == null) { _buildingBundleReport = "load_failed"; break; }
+                Shader[] shaders = bundle.LoadAllAssets<Shader>();
+                for (int s = 0; s < shaders.Length; s++)
+                    if (shaders[s] != null && shaders[s].name == "CS1Turbo/BuildingLodInstancedIndirect")
+                    { _bbIndirectShader = shaders[s]; break; }
+                _buildingBundleLoadedOk = _bbIndirectShader != null;
+                _buildingBundleReport = _buildingBundleLoadedOk ? "loadAll(1/1_found)" : "loadAll(0/1_found)";
+            }
+            catch (Exception ex)
+            {
+                _buildingBundleReport = "load_exception";
+                UnityEngine.Debug.LogError("CS1TurboLab building bundle: " + ex);
+            }
+            finally { if (bundle != null) bundle.Unload(false); }
+            break;
+        }
+        UnityEngine.Debug.Log("CS1TurboLab building bundle check: " + _buildingBundleReport);
     }
 
     private void BuildData()
@@ -512,6 +593,132 @@ public class InstancingLabRunner : MonoBehaviour
 
         BuildTreeBundleVerificationData();
         BuildVehicleBundleVerificationData();
+        try { BuildBuildingBundleVerificationData(); }
+        catch (Exception ex)
+        {
+            _buildingBundleReport = "setup_exception";
+            UnityEngine.Debug.LogError("CS1TurboLab building setup: " + ex);
+        }
+    }
+
+    private void BuildBuildingBundleVerificationData()
+    {
+        if (_bbIndirectShader == null || !_bbIndirectShader.isSupported || !SystemInfo.supportsInstancing ||
+            !SystemInfo.supportsComputeShaders || SystemInfo.graphicsShaderLevel < 45) return;
+        if (System.Runtime.InteropServices.Marshal.SizeOf(typeof(BuildingLodInstance)) != 96)
+            throw new Exception("BuildingLodInstance must have a 96-byte stride.");
+
+        _bbMesh = BuildBuildingProxyMesh();
+        _bbBatch8Mesh = BuildCombinedMesh(_bbMesh, BuildingBatchCap);
+        _bbMainTex = new Texture2D(80, 64, TextureFormat.RGBA32, false);
+        // ACI/XYS are data, including the neutral 192/255 illumination code.
+        _bbXysTex = new Texture2D(80, 64, TextureFormat.RGBA32, false, true);
+        _bbAciTex = new Texture2D(80, 64, TextureFormat.RGBA32, false, true);
+        Color32[] main = new Color32[80 * 64];
+        Color32[] xys = new Color32[80 * 64];
+        Color32[] aci = new Color32[80 * 64];
+        byte[] illumination = new byte[] { 0, 64, 192, 158, 224 }; // 0, .25, .753, .62, .88
+        for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 80; x++)
+            {
+                int idx = y * 80 + x;
+                bool window = (x % 16 > 3 && x % 16 < 13 && y % 16 > 3 && y % 16 < 13);
+                main[idx] = window ? new Color32(130, 142, 154, 255) : new Color32(210, 205, 190, 255);
+                xys[idx] = new Color32(128, 128, window ? (byte)80 : (byte)220, 255);
+                aci[idx] = new Color32(0, window ? (byte)255 : (byte)0, window ? illumination[x / 16] : (byte)0, 255);
+            }
+        _bbMainTex.SetPixels32(main); _bbMainTex.Apply();
+        _bbXysTex.SetPixels32(xys); _bbXysTex.Apply();
+        _bbAciTex.SetPixels32(aci); _bbAciTex.Apply();
+        _bbMainTex.wrapMode = TextureWrapMode.Clamp;
+        _bbXysTex.wrapMode = TextureWrapMode.Clamp; _bbXysTex.filterMode = FilterMode.Point;
+        _bbAciTex.wrapMode = TextureWrapMode.Clamp; _bbAciTex.filterMode = FilterMode.Point;
+        _bbObjectColorTex = new Texture2D(4, 4, TextureFormat.RGBA32, false, false);
+        _bbObjectColorTex.filterMode = FilterMode.Point;
+        _bbObjectColorTex.wrapMode = TextureWrapMode.Clamp;
+        Color[] objectColors = new Color[16];
+        for (int i = 0; i < objectColors.Length; i++) objectColors[i] = Color.HSVToRGB(i / 16f, 0.65f, 0.9f);
+        _bbObjectColorTex.SetPixels(objectColors); _bbObjectColorTex.Apply();
+        // Bind via global texture matching CS1 RenderManager.Awake (must NOT be shadowed by shader Properties).
+        Shader.SetGlobalTexture("_ObjectColorMap", _bbObjectColorTex);
+
+        _bbMat = new Material(_bbIndirectShader);
+        _bbMat.SetTexture("_MainTex", _bbMainTex);
+        _bbMat.SetTexture("_XYSMap", _bbXysTex); _bbMat.SetFloat("_HasXysMap", 1f);
+        _bbMat.SetTexture("_ACIMap", _bbAciTex); _bbMat.SetFloat("_HasAciMap", 1f);
+        _bbMat.SetFloat("_HasObjectColorMap", 1f);
+        _bbMat.SetFloat("_HasBuildingBase", 0f); _bbMat.SetFloat("_HasBuildingGlobals", 0f);
+        _bbMat.SetVector("_FloorParams", new Vector4(0f, 2f, 2f, 0f));
+        _bbClassicMat = new Material(_matClassic);
+        _bbClassicMat.SetTexture("_MainTex", _bbMainTex);
+        _bbBatchMat = new Material(_matBatch16);
+        _bbBatchMat.SetTexture("_MainTex", _bbMainTex);
+
+        _bbData = new BuildingLodInstance[BuildingTestCount];
+        for (int i = 0; i < BuildingTestCount; i++)
+        {
+            // Elevation exposes the entire skirt above the ground for the stretch comparison.
+            Matrix4x4 m = Matrix4x4.TRS(new Vector3((i % 4 - 1.5f) * 6f, 3f, 1f + (i / 4) * 9f), Quaternion.identity, Vector3.one);
+            _bbData[i].m0 = m.GetRow(0); _bbData[i].m1 = m.GetRow(1); _bbData[i].m2 = m.GetRow(2);
+            _bbData[i].state = new Vector4(i == 6 ? 0.8f : 0f, 0f, i == 7 ? 1f : 0f, 1f + (i % 3));
+            _bbData[i].objectIndex = new Vector4(((i % 4) + 0.5f) / 4f, ((i / 4) + 0.5f) / 4f, 1f, i == 7 ? 0f : 1f);
+            _bbData[i].color = Vector4.one;
+        }
+        _bbBuffer = new ComputeBuffer(BuildingTestCount, 96);
+        _bbBuffer.SetData(_bbData);
+        _bbMat.SetBuffer("_CS1BuildingLodInstances", _bbBuffer);
+        _bbArgs = CreateBuildingArgs(BuildingTestCount);
+
+        BuildingLodInstance[] bench = new BuildingLodInstance[BuildingBenchCount];
+        _bbBenchMatrices = new Matrix4x4[BuildingBenchCount];
+        _bbBenchColors = new Vector4[BuildingBenchCount];
+        for (int i = 0; i < BuildingBenchCount; i++)
+        {
+            Vector3 position = new Vector3((i % 32 - 15.5f) * 5f, 0f, (i / 32 - 10f) * 5f);
+            Matrix4x4 m = Matrix4x4.TRS(position, Quaternion.identity, Vector3.one * 0.65f);
+            _bbBenchMatrices[i] = m;
+            Color c = objectColors[i % 16];
+            _bbBenchColors[i] = new Vector4(c.r, c.g, c.b, 1f);
+            bench[i].m0 = m.GetRow(0); bench[i].m1 = m.GetRow(1); bench[i].m2 = m.GetRow(2);
+            bench[i].state = new Vector4(0f, 0f, 0f, 1f);
+            bench[i].objectIndex = new Vector4((i % 4 + 0.5f) / 4f, ((i / 4) % 4 + 0.5f) / 4f, 1f, 1f);
+            bench[i].color = _bbBenchColors[i];
+        }
+        _bbBenchBuffer = new ComputeBuffer(BuildingBenchCount, 96);
+        _bbBenchBuffer.SetData(bench);
+        _bbBenchArgs = CreateBuildingArgs(BuildingBenchCount);
+    }
+
+    private ComputeBuffer CreateBuildingArgs(int count)
+    {
+        ComputeBuffer args = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+        args.SetData(new uint[] { (uint)_bbMesh.GetIndexCount(0), (uint)count, (uint)_bbMesh.GetIndexStart(0), 0u, 0u });
+        return args;
+    }
+
+    private static Mesh BuildBuildingProxyMesh()
+    {
+        List<Vector3> verts = new List<Vector3>();
+        List<Vector3> normals = new List<Vector3>();
+        List<Vector4> tangents = new List<Vector4>();
+        List<Vector2> uv = new List<Vector2>();
+        List<int> triangles = new List<int>();
+        Vector3[] corners = new Vector3[] { new Vector3(-2f, 0f, -2f), new Vector3(-2f, 0f, 2f), new Vector3(2f, 0f, 2f), new Vector3(2f, 0f, -2f) };
+        Vector3[] faceNormals = new Vector3[] { Vector3.left, Vector3.forward, Vector3.right, Vector3.back };
+        Rect atlas = new Rect(0.01f, 0.01f, 0.98f, 0.98f);
+        for (int face = 0; face < 4; face++)
+        {
+            Vector3 a = corners[face], b = corners[(face + 1) % 4];
+            AddVehicleQuad(verts, normals, tangents, uv, triangles, a, b, b + Vector3.up * 8f, a + Vector3.up * 8f, faceNormals[face], atlas);
+            // InitMeshData convention, top y=0/uv.y=0 and bottom y=-1/uv.y=-.125.
+            AddVehicleQuad(verts, normals, tangents, uv, triangles, a - Vector3.up, b - Vector3.up, b, a, faceNormals[face], new Rect(0f, -0.125f, 1f, 0.125f));
+        }
+        AddVehicleQuad(verts, normals, tangents, uv, triangles, corners[1] + Vector3.up * 8f, corners[2] + Vector3.up * 8f,
+            corners[3] + Vector3.up * 8f, corners[0] + Vector3.up * 8f, Vector3.up, atlas);
+        Mesh mesh = new Mesh(); mesh.name = "CS1TurboLab_BuildingLodProxy";
+        mesh.vertices = verts.ToArray(); mesh.normals = normals.ToArray(); mesh.tangents = tangents.ToArray();
+        mesh.uv = uv.ToArray(); mesh.triangles = triangles.ToArray(); mesh.RecalculateBounds();
+        return mesh;
     }
 
     private void BuildVehicleBundleVerificationData()
@@ -1018,7 +1225,198 @@ public class InstancingLabRunner : MonoBehaviour
 
         yield return StartCoroutine(RunTreeBundleRenderChecks());
         yield return StartCoroutine(RunVehicleBundleRenderChecks());
+        yield return StartCoroutine(RunBuildingBundleRenderChecks());
         WriteJsonReport();
+    }
+
+    private void AddBuildingCheck(string name, bool passed, double changedPct)
+    {
+        BuildingRenderCheck check = new BuildingRenderCheck();
+        check.name = name; check.passed = passed; check.changedPct = changedPct;
+        _buildingChecks.Add(check);
+    }
+
+    private static double BuildingPixelChange(Color32[] a, Color32[] b, bool brighterOnly)
+    {
+        if (a == null || b == null || a.Length != b.Length) return 0.0;
+        int changed = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            int dr = b[i].r - a[i].r, dg = b[i].g - a[i].g, db = b[i].b - a[i].b;
+            if (brighterOnly ? (dr + dg + db > 24) : (Math.Max(Math.Abs(dr), Math.Max(Math.Abs(dg), Math.Abs(db))) > 8)) changed++;
+        }
+        return 100.0 * changed / a.Length;
+    }
+
+    private void RenderBuildingCheckFrame(int stage)
+    {
+        // Controls hold camera, lights, material and geometry constant except for the tested input.
+        bool nightLighting = stage >= 4;
+        _sun.intensity = nightLighting ? 0.04f : 1.15f;
+        RenderSettings.ambientLight = nightLighting ? new Color(0.03f, 0.04f, 0.06f, 1f) : new Color(0.32f, 0.36f, 0.42f, 1f);
+        Shader.SetGlobalFloat("_CS1BldNightFactor", stage == 5 ? 1f : 0f);
+        _bbMat.SetFloat("_HasObjectColorMap", stage == 3 ? 0f : 1f);
+        BuildingLodInstance[] data = (BuildingLodInstance[])_bbData.Clone();
+        if (stage == 2)
+            for (int i = 0; i < data.Length; i++) data[i].state.w = 1f;
+        _bbBuffer.SetData(data);
+        _bbMat.SetBuffer("_CS1BuildingLodInstances", _bbBuffer);
+        Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+        if (stage != 0)
+            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, _bbMat, _bigBounds, _bbArgs, 0, null, ShadowCastingMode.On, true, 0, _cam);
+        _cam.Render();
+        RenderTexture.active = _rt;
+        _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0); _readTex.Apply();
+        RenderTexture.active = null;
+    }
+
+    private System.Collections.IEnumerator RunBuildingBundleRenderChecks()
+    {
+        AddBuildingCheck("shader_load", _buildingBundleLoadedOk, 0.0);
+        bool supported = _bbIndirectShader != null && _bbIndirectShader.isSupported && SystemInfo.supportsInstancing &&
+            SystemInfo.supportsComputeShaders && SystemInfo.graphicsShaderLevel >= 45;
+        AddBuildingCheck("indirect_support", supported, 0.0);
+        bool ready = supported && _bbMat != null && _bbMesh != null && _bbBuffer != null && _bbArgs != null &&
+            _bbBenchBuffer != null && _bbBenchArgs != null && _bbBatch8Mesh != null;
+        bool savedHdr = _cam.allowHDR;
+        RenderingPath savedPath = _cam.renderingPath;
+        float savedSun = _sun.intensity;
+        Color savedAmbient = RenderSettings.ambientLight;
+        Vector3 savedPosition = _cam.transform.position;
+        Quaternion savedRotation = _cam.transform.rotation;
+        float savedNight = Shader.GetGlobalFloat("_CS1BldNightFactor");
+        _cam.transform.position = new Vector3(0f, 22f, -34f);
+        _cam.transform.LookAt(new Vector3(0f, 1.2f, 6f));
+        _cam.renderingPath = RenderingPath.DeferredLighting;
+        _cam.allowHDR = true;
+        Color32[][] pixels = new Color32[6][];
+        if (ready)
+        {
+            for (int stage = 0; stage < pixels.Length; stage++)
+            {
+                for (int frame = 0; frame < 3; frame++)
+                {
+                    // Yield between submissions so DrawMesh queues cannot leak across controls.
+                    try
+                    {
+                        RenderBuildingCheckFrame(stage);
+                        if (frame == 2)
+                        {
+                            pixels[stage] = _readTex.GetPixels32();
+                            if (stage == 1 || stage == 5)
+                            {
+                                string file = "BuildingBundle_DeferredLightingHDR_" + (stage == 1 ? "Day" : "Night") + ".png";
+                                File.WriteAllBytes(Path.Combine(_outDir, file), _readTex.EncodeToPNG());
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        ready = false;
+                        UnityEngine.Debug.LogError("CS1TurboLab building render: " + ex);
+                    }
+                    yield return null;
+                    if (!ready) break;
+                }
+                if (!ready) break;
+            }
+        }
+        double bufferDiff = BuildingPixelChange(pixels[0], pixels[1], false);
+        double skirtDiff = BuildingPixelChange(pixels[1], pixels[2], false);
+        double colorDiff = BuildingPixelChange(pixels[1], pixels[3], false);
+        // Compare identical night lighting with only the night-factor uniform changed.
+        double nightDiff = BuildingPixelChange(pixels[4], pixels[5], true);
+        AddBuildingCheck("structured_buffer_bind", ready && bufferDiff > 0.1, bufferDiff);
+        AddBuildingCheck("skirt_stretch", ready && skirtDiff > 0.02, skirtDiff);
+        AddBuildingCheck("night_emission", ready && nightDiff > 0.02, nightDiff);
+        AddBuildingCheck("object_color_map_lookup", ready && colorDiff > 0.1, colorDiff);
+        _buildingBundleOk = _buildingChecks.Count == 6;
+        for (int i = 0; i < _buildingChecks.Count; i++) _buildingBundleOk &= _buildingChecks[i].passed;
+
+        _cam.transform.position = savedPosition; _cam.transform.rotation = savedRotation;
+        _cam.allowHDR = false;
+        _sun.intensity = savedSun; RenderSettings.ambientLight = savedAmbient;
+        Shader.SetGlobalFloat("_CS1BldNightFactor", 0f);
+        if (_bbMat != null) _bbMat.SetFloat("_HasObjectColorMap", 0f);
+        string[] names = new string[] { "Classic_DrawMesh", "VanillaStyle_Batch8", "BuildingLodIndirect" };
+        for (int mode = 0; mode < names.Length; mode++)
+        {
+            VehicleBenchRow row = new VehicleBenchRow(); row.modeName = names[mode];
+            row.supported = ready && _bbClassicMat != null && _bbClassicMat.shader.isSupported &&
+                _bbBatchMat != null && _bbBatchMat.shader.isSupported;
+            if (row.supported)
+            {
+                Stopwatch submit = new Stopwatch(), total = new Stopwatch();
+                for (int f = 0; f < 90; f++)
+                {
+                    bool measure = f >= 30;
+                    bool frameOk = true;
+                    try
+                    {
+                        if (measure) { total.Start(); submit.Start(); }
+                        row.submittedDraws = SubmitBuildingBench(mode);
+                        if (measure) submit.Stop();
+                        _cam.Render();
+                        if (measure) total.Stop();
+                    }
+                    catch (Exception ex)
+                    {
+                        submit.Stop(); total.Stop(); frameOk = false; row.supported = false;
+                        UnityEngine.Debug.LogError("CS1TurboLab building bench: " + ex);
+                    }
+                    yield return null;
+                    if (!frameOk) break;
+                }
+                if (row.supported)
+                {
+                    row.avgSubmitMs = submit.ElapsedTicks * 1000.0 / Stopwatch.Frequency / 60.0;
+                    row.avgTotalMs = total.ElapsedTicks * 1000.0 / Stopwatch.Frequency / 60.0;
+                }
+            }
+            _buildingBench.Add(row);
+        }
+        if (_bbMat != null)
+        {
+            _bbMat.SetFloat("_HasObjectColorMap", 1f);
+            _bbMat.SetBuffer("_CS1BuildingLodInstances", _bbBuffer);
+        }
+        _cam.allowHDR = savedHdr; _cam.renderingPath = savedPath;
+        Shader.SetGlobalFloat("_CS1BldNightFactor", savedNight);
+    }
+
+    private int SubmitBuildingBench(int mode)
+    {
+        // Counts exclude the common ground draw. Baselines share mesh/atlas/transforms/colors.
+        // They use the lab's existing lighting shaders, so this measures submission throughput.
+        Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+        if (mode == 0)
+        {
+            for (int i = 0; i < BuildingBenchCount; i++)
+            {
+                _tmpMpb.Clear(); _tmpMpb.SetVector("_Color", _bbBenchColors[i]);
+                Graphics.DrawMesh(_bbMesh, _bbBenchMatrices[i], _bbClassicMat, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+            }
+            return BuildingBenchCount;
+        }
+        if (mode == 1)
+        {
+            for (int start = 0; start < BuildingBenchCount; start += BuildingBatchCap)
+            {
+                for (int k = 0; k < BuildingBatchCap; k++)
+                {
+                    Vector4 position = _bbBenchMatrices[start + k].GetColumn(3);
+                    _b16Loc[k] = new Vector4(position.x, position.y, position.z, 0f);
+                    _b16Scl[k] = new Vector4(0.65f, 0f, 0f, 0f); _b16Col[k] = _bbBenchColors[start + k];
+                }
+                _tmpMpb.Clear(); _tmpMpb.SetVectorArray("_BatchLocations", _b16Loc);
+                _tmpMpb.SetVectorArray("_BatchScales", _b16Scl); _tmpMpb.SetVectorArray("_BatchColors", _b16Col);
+                Graphics.DrawMesh(_bbBatch8Mesh, Matrix4x4.identity, _bbBatchMat, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+            }
+            return BuildingBenchCount / BuildingBatchCap;
+        }
+        _bbMat.SetBuffer("_CS1BuildingLodInstances", _bbBenchBuffer);
+        Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, _bbMat, _bigBounds, _bbBenchArgs, 0, null, ShadowCastingMode.On, true, 0, _cam);
+        return 1;
     }
 
     private System.Collections.IEnumerator RunVehicleBundleRenderChecks()
@@ -1487,6 +1885,8 @@ public class InstancingLabRunner : MonoBehaviour
         sb.AppendLine("  \"tree_bundle_ok\": " + _treeBundleLoadedOk.ToString().ToLower() + ",");
         sb.AppendLine("  \"vehicle_bundle_check\": \"" + _vehicleBundleReport + "\",");
         sb.AppendLine("  \"vehicle_bundle_ok\": " + _vehicleBundleLoadedOk.ToString().ToLower() + ",");
+        sb.AppendLine("  \"building_bundle_check\": \"" + _buildingBundleReport + "\",");
+        sb.AppendLine("  \"building_bundle_ok\": " + _buildingBundleOk.ToString().ToLower() + ",");
         sb.AppendLine("  \"disclaimer\": \"Isolated synthetic scene only; does NOT prove in-game CS1 FPS gains.\",");
         sb.AppendLine("  \"results\": [");
         for (int i = 0; i < _results.Count; i++)
@@ -1528,6 +1928,26 @@ public class InstancingLabRunner : MonoBehaviour
         {
             VehicleBenchRow r = _vehicleBench[i];
             string comma = (i < _vehicleBench.Count - 1) ? "," : "";
+            sb.AppendLine(string.Format(ci,
+                "    {{\"mode\":\"{0}\",\"supported\":{1},\"submitted_draws\":{2},\"avg_submit_ms\":{3:F4},\"avg_total_ms\":{4:F4}}}{5}",
+                r.modeName, r.supported.ToString().ToLower(), r.submittedDraws, r.avgSubmitMs, r.avgTotalMs, comma));
+        }
+        sb.AppendLine("  ],");
+        sb.AppendLine("  \"building_checks\": [");
+        for (int i = 0; i < _buildingChecks.Count; i++)
+        {
+            BuildingRenderCheck c = _buildingChecks[i];
+            string comma = (i < _buildingChecks.Count - 1) ? "," : "";
+            sb.AppendLine(string.Format(ci,
+                "    {{\"name\":\"{0}\",\"supported\":{1},\"changed_pct\":{2:F4}}}{3}",
+                c.name, c.passed.ToString().ToLower(), c.changedPct, comma));
+        }
+        sb.AppendLine("  ],");
+        sb.AppendLine("  \"building_bench\": [");
+        for (int i = 0; i < _buildingBench.Count; i++)
+        {
+            VehicleBenchRow r = _buildingBench[i];
+            string comma = (i < _buildingBench.Count - 1) ? "," : "";
             sb.AppendLine(string.Format(ci,
                 "    {{\"mode\":\"{0}\",\"supported\":{1},\"submitted_draws\":{2},\"avg_submit_ms\":{3:F4},\"avg_total_ms\":{4:F4}}}{5}",
                 r.modeName, r.supported.ToString().ToLower(), r.submittedDraws, r.avgSubmitMs, r.avgTotalMs, comma));
@@ -1579,6 +1999,15 @@ public class InstancingLabRunner : MonoBehaviour
             DestroyImmediate(_vbTrainMat);
             _vbTrainMat = null;
         }
+        if (_bbMat != null)
+        {
+            _bbMat.SetBuffer("_CS1BuildingLodInstances", (ComputeBuffer)null);
+            DestroyImmediate(_bbMat);
+            _bbMat = null;
+        }
+        if (_bbClassicMat != null) { DestroyImmediate(_bbClassicMat); _bbClassicMat = null; }
+        if (_bbBatchMat != null) { DestroyImmediate(_bbBatchMat); _bbBatchMat = null; }
+        Shader.SetGlobalTexture("_ObjectColorMap", (Texture)null);
         if (_tbNearDmiMat != null) { DestroyImmediate(_tbNearDmiMat); _tbNearDmiMat = null; }
         if (_matClassic != null) { DestroyImmediate(_matClassic); _matClassic = null; }
         if (_matBatch16 != null) { DestroyImmediate(_matBatch16); _matBatch16 = null; }
@@ -1599,6 +2028,10 @@ public class InstancingLabRunner : MonoBehaviour
         if (_vbTrainArgs != null) { _vbTrainArgs.Release(); _vbTrainArgs = null; }
         if (_vbBenchBuf != null) { _vbBenchBuf.Release(); _vbBenchBuf = null; }
         if (_vbBenchArgs != null) { _vbBenchArgs.Release(); _vbBenchArgs = null; }
+        if (_bbBuffer != null) { _bbBuffer.Release(); _bbBuffer = null; }
+        if (_bbArgs != null) { _bbArgs.Release(); _bbArgs = null; }
+        if (_bbBenchBuffer != null) { _bbBenchBuffer.Release(); _bbBenchBuffer = null; }
+        if (_bbBenchArgs != null) { _bbBenchArgs.Release(); _bbBenchArgs = null; }
 
         // 4. Release RenderTexture, textures, and procedural meshes
         if (_rt != null) { _rt.Release(); DestroyImmediate(_rt); _rt = null; }
@@ -1615,6 +2048,12 @@ public class InstancingLabRunner : MonoBehaviour
         if (_vbAciTex != null) { DestroyImmediate(_vbAciTex); _vbAciTex = null; }
         if (_vbMesh != null) { DestroyImmediate(_vbMesh); _vbMesh = null; }
         if (_vbBatch16Mesh != null) { DestroyImmediate(_vbBatch16Mesh); _vbBatch16Mesh = null; }
+        if (_bbMainTex != null) { DestroyImmediate(_bbMainTex); _bbMainTex = null; }
+        if (_bbXysTex != null) { DestroyImmediate(_bbXysTex); _bbXysTex = null; }
+        if (_bbAciTex != null) { DestroyImmediate(_bbAciTex); _bbAciTex = null; }
+        if (_bbObjectColorTex != null) { DestroyImmediate(_bbObjectColorTex); _bbObjectColorTex = null; }
+        if (_bbMesh != null) { DestroyImmediate(_bbMesh); _bbMesh = null; }
+        if (_bbBatch8Mesh != null) { DestroyImmediate(_bbBatch8Mesh); _bbBatch8Mesh = null; }
         if (_singleMesh != null) { DestroyImmediate(_singleMesh); _singleMesh = null; }
         if (_batch16Mesh != null) { DestroyImmediate(_batch16Mesh); _batch16Mesh = null; }
         if (_groundMesh != null) { DestroyImmediate(_groundMesh); _groundMesh = null; }
@@ -1726,6 +2165,48 @@ public class InstancingLabRunner : MonoBehaviour
         }
         Mesh m = new Mesh();
         m.name = "CS1TurboLab_ProxyBatch16";
+        m.vertices = v;
+        m.normals = n;
+        m.uv = u;
+        m.colors = c;
+        m.triangles = t;
+        m.bounds = new Bounds(new Vector3(0f, 4f, 8f), new Vector3(220f, 40f, 220f));
+        return m;
+    }
+
+    private static Mesh BuildCombinedMesh(Mesh src, int copies)
+    {
+        Vector3[] sv = src.vertices;
+        Vector3[] sn = src.normals;
+        Vector2[] su = src.uv;
+        int[] st = src.triangles;
+
+        Vector3[] v = new Vector3[sv.Length * copies];
+        Vector3[] n = new Vector3[sn.Length * copies];
+        Vector2[] u = new Vector2[su.Length * copies];
+        Color[] c = new Color[sv.Length * copies];
+        int[] t = new int[st.Length * copies];
+        float denom = copies > 1 ? (copies - 1f) : 1f;
+
+        for (int k = 0; k < copies; k++)
+        {
+            int vo = k * sv.Length;
+            int to = k * st.Length;
+            float alphaIdx = k / denom;
+            for (int i = 0; i < sv.Length; i++)
+            {
+                v[vo + i] = sv[i];
+                n[vo + i] = sn[i];
+                u[vo + i] = su[i];
+                c[vo + i] = new Color(1f, 1f, 1f, alphaIdx);
+            }
+            for (int i = 0; i < st.Length; i++)
+            {
+                t[to + i] = st[i] + vo;
+            }
+        }
+        Mesh m = new Mesh();
+        m.name = "CS1TurboLab_ProxyBatch" + copies;
         m.vertices = v;
         m.normals = n;
         m.uv = u;
