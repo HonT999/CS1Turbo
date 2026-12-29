@@ -37,3 +37,47 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchSha
 ```
 
 *(Append `-IncludeOutskirts` to also measure Outskirts in the same launch.)*
+
+## 4. Verified Live Single-Launch A/B Results (`9baf2b5f2a77`)
+
+- **Run:** `benchmarks/backup/ShadowCasterAB/9baf2b5f2a77` — Dense Center (`10s` warmup + `45s` active `1×` capture, `MaximumQuality + CrispNordic`, LS OFF, RX 6500 XT 4 GB), frozen-tick (`5493040`) Day/Night screenshots, status **`VALID`**.
+- **Teardown note:** `Cities exit -1073741819` occurred **after** clean `[CS1Turbo] Mod disabled.` and `PatchLoader disabled` (unrelated `MoveIt.MoveItLoader.UninstallMod` NRE logged during unload alongside Unity 5.6 native DX11 teardown).
+
+| Metric | `TI+BPC` (`DC_BASE`) | `TI+BPC+SSC` (`DC_SSC`) | Delta | Pct |
+| --- | ---: | ---: | ---: | ---: |
+| **FPS** | 34.55 | **35.06** | +0.51 | +1.5% |
+| FPS (GC-free `< 90 ms`) | 34.64 | **35.30** | +0.66 | +1.9% |
+| `FrameTimeMs` | 28.94 | **28.52** | −0.42 | −1.5% |
+| FrameTime P50 | 27.88 | **27.24** | −0.64 | −2.3% |
+| **`GpuActiveMs`** | 19.55 | **18.88** | **−0.67** | **−3.4%** |
+| `GpuActiveMs` P50 | 18.66 | **18.03** | −0.63 | −3.4% |
+| `P99ms` | 44.30 | **41.87** | −2.43 | −5.5% |
+| `P99ms` (GC-free `< 90 ms`) | 43.99 | **41.53** | −2.46 | −5.6% |
+| `Over33` | 195 | **177** | −18 | −9.2% |
+| `Low1` / `Low01` (FPS) | 18.93 / 10.16 | 15.70 / 5.51 | −3.23 / −4.65 | GC spikes |
+| `P999ms` | 49.55 | 136.25 | +86.70 | GC spikes |
+| `GcGen0Delta` (STW spikes) | 1 (`147.2 ms`) | 2 (`227.0 + 136.3 ms`) | +1 | Boehm GC |
+| `MainCpuCyclesM` | 101.62 | **99.45** | −2.17 | −2.1% |
+| `OsNonMainCpuMs` | 25.69 | **24.04** | −1.65 | −6.4% |
+| `SscTotalSkipped` (`0` errors) | 0 | **344,497** | +344,497 | — |
+| `SscPropLodSkipped` | 0 | 200,535 (`66.7%`) | +200,535 | — |
+| `SscCitizenLodSkipped` | 0 | 143,962 (`99.8%`) | +143,962 | — |
+| `SscNearFlatSkipped` | 0 | 0 | 0 | — |
+| `HwVramDedAvgMB` *(reprocessed)* | 3911.1 | 3913.8 | +2.7 | +0.1% |
+| `HwVramSharedAvgMB` *(reprocessed)* | 693.1 | 695.4 | +2.3 | +0.3% |
+| `HwGpu3dAvgPct` | 67.3% | 67.3% | 0.0 | 0.0% |
+
+### Telemetry Artifacts Verified & Explained
+
+1. **`Low1 / Low01 / P999ms` drop:** 1:1 caused by Mono Boehm GC stop-the-world pauses (`1` × `147.2 ms` in `DC_BASE` vs `2` × `227.0 ms` + `136.3 ms` in `DC_SSC`). `SelectiveShadowCaster` itself has `0` hot-path allocations.
+2. **`TreeRealSubmissions 150 -> 15`:** NOT a `TreeInstancer` regression. Both arms ran identical `Indirect` instancing (`6 near + 9 lod`, `0` fallbacks, `0.20` atlas updates/frame); the single-frame snapshot at the end of `DC_BASE` happened to land on a 1-in-5 `TreeManager` billboard-atlas refresh frame (`+135` atlas draws).
+3. **Initial console `HwVramDedAvgMB = 24682.2`:** Caused by PowerShell `[double]"3917,4"` interpreting Czech decimal commas as thousands separators after `Import-Csv`. Fixed in `Summarize-HwSamples` via `Parse-Num` (with Czech-comma regression test in `-SelfTest`) and verified by offline `-ReprocessDir` (`3911.1 -> 3913.8 MB`).
+
+### Visual Verification (Frozen Tick `5493040`)
+
+- **`VisualDiff(day=1.5989, night=0.5210)`** (3D-only excluding UI: day `1.9273`, night `0.5826`).
+- Spatial diff grid confirmed foreground near shadows (buildings, trees, vehicles, near props) are 100% preserved; foreground variance comes from 0.6 s tree wind sway (`~50/50` brighter/darker), while distant prop/citizen shadow softening affects only `~0.3–0.5%` of mid/far pixels.
+
+### Verdict
+
+**HOLD / KEEP EXPERIMENTAL OPT-IN ONLY (default `false`, do NOT integrate into standard build).** The optimization is safe, zero-alloc, and visually clean (`-0.67 ms` GPU Active, `-2.43 ms` P99, `+1.5–1.9%` FPS), but falls short of the **`GpuActive < 18.0 ms`** target and does not justify enabling by default.

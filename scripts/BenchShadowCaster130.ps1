@@ -128,9 +128,9 @@ function Summarize-HwSamples($samples) {
     if ($arr.Count -eq 0) {
         return [pscustomobject]@{ Samples = 0; VramDedAvgMB = -1; VramDedMaxMB = -1; VramSharedAvgMB = -1; Gpu3dAvgPct = -1 }
     }
-    $ded = @($arr | ForEach-Object { [double]$_.VramDedMB })
-    $shd = @($arr | ForEach-Object { [double]$_.VramSharedMB })
-    $gpu = @($arr | ForEach-Object { [double]$_.Gpu3dPct })
+    $ded = @($arr | ForEach-Object { Parse-Num $_.VramDedMB })
+    $shd = @($arr | ForEach-Object { Parse-Num $_.VramSharedMB })
+    $gpu = @($arr | ForEach-Object { Parse-Num $_.Gpu3dPct })
     [pscustomobject]@{
         Samples         = $ded.Count
         VramDedAvgMB    = [math]::Round(($ded | Measure-Object -Average).Average, 1)
@@ -577,6 +577,13 @@ if ($SelfTest) {
     $hwPop = Summarize-HwSamples $hwList
     if ($hwPop.Samples -ne 2 -or $hwPop.VramDedAvgMB -ne 3935.0) {
         throw 'Populated List[object] Summarize-HwSamples self-test failed.'
+    }
+    $hwCz = Summarize-HwSamples @(
+        [pscustomobject]@{ VramDedMB = '3917,4'; VramSharedMB = '693,9'; Gpu3dPct = '71' },
+        [pscustomobject]@{ VramDedMB = '3907';   VramSharedMB = '693,9'; Gpu3dPct = '68' }
+    )
+    if ($hwCz.Samples -ne 2 -or $hwCz.VramDedAvgMB -ne 3912.2 -or $hwCz.VramSharedAvgMB -ne 693.9 -or $hwCz.Gpu3dAvgPct -ne 69.5) {
+        throw "Czech-comma CSV Summarize-HwSamples self-test failed: $($hwCz | ConvertTo-Json -Compress)"
     }
     Add-Type -AssemblyName System.Drawing
     $tmpA = Join-Path $env:TEMP ('ssc_mad_a_' + [guid]::NewGuid().ToString('N') + '.png')
