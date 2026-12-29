@@ -135,6 +135,13 @@ namespace CS1Turbo.Optimizations
         private static int _lodTotalThisFrame = 0;
         private static RenderManager.CameraInfo _lastCameraInfo;
 
+        // Bounded cold-path prefab rejection cache & registration telemetry
+        private static readonly TreeInfo[] _rejectedPrefabs = new TreeInfo[MaxTrackedPrefabs];
+        private static int _rejectedPrefabCount = 0;
+        private static int _nearEligiblePrefabCount = 0;
+        private static int _lodEligiblePrefabCount = 0;
+        private static int _coldLogCount = 0;
+
         // Stats (read by diagnostics / tests)
         private static int _nearBatchesLastFrame = 0;
         private static int _lodBatchesLastFrame = 0;
@@ -146,6 +153,27 @@ namespace CS1Turbo.Optimizations
         private static long _lodInstancesTotal = 0;
         private static long _vanillaFallbacksTotal = 0;
         private static long _flushErrors = 0;
+
+        // Per-reason fallback counters (0 hot-path alloc; sum(in-window reasons) == _vanillaFallbacksLastFrame)
+        private static long _fbOutsideWindowAccum = 0;
+        private static long _fbOutsideWindowFrame = 0;
+        private static long _fbOutsideWindowLast = 0;
+        private static long _fbNullArgCur = 0;
+        private static long _fbNullArgLast = 0;
+        private static long _fbInfoModeCur = 0;
+        private static long _fbInfoModeLast = 0;
+        private static long _fbPrefabRejectedCur = 0;
+        private static long _fbPrefabRejectedLast = 0;
+        private static long _fbLodDisabledCur = 0;
+        private static long _fbLodDisabledLast = 0;
+        private static long _fbNotEligibleCur = 0;
+        private static long _fbNotEligibleLast = 0;
+        private static long _fbCapacityCur = 0;
+        private static long _fbCapacityLast = 0;
+        private static long _fbExceptionCur = 0;
+        private static long _fbExceptionLast = 0;
+        private static long _fbFlushReplayCur = 0;
+        private static long _fbFlushReplayLast = 0;
 
         public static bool IsPatched { get { return _isPatched; } }
         public static bool IsRuntimeEnabled { get { return _runtimeEnabled; } }
@@ -472,6 +500,11 @@ namespace CS1Turbo.Optimizations
 
             Array.Clear(_prefabs, 0, MaxTrackedPrefabs);
             _prefabCount = 0;
+            Array.Clear(_rejectedPrefabs, 0, MaxTrackedPrefabs);
+            _rejectedPrefabCount = 0;
+            _nearEligiblePrefabCount = 0;
+            _lodEligiblePrefabCount = 0;
+            _coldLogCount = 0;
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _nearBatchesLastFrame = 0;
@@ -479,6 +512,26 @@ namespace CS1Turbo.Optimizations
             _nearInstancesLastFrame = 0;
             _lodInstancesLastFrame = 0;
             _vanillaFallbacksCurFrame = 0;
+            _vanillaFallbacksLastFrame = 0;
+            _fbOutsideWindowAccum = 0;
+            _fbOutsideWindowFrame = 0;
+            _fbOutsideWindowLast = 0;
+            _fbNullArgCur = 0;
+            _fbNullArgLast = 0;
+            _fbInfoModeCur = 0;
+            _fbInfoModeLast = 0;
+            _fbPrefabRejectedCur = 0;
+            _fbPrefabRejectedLast = 0;
+            _fbLodDisabledCur = 0;
+            _fbLodDisabledLast = 0;
+            _fbNotEligibleCur = 0;
+            _fbNotEligibleLast = 0;
+            _fbCapacityCur = 0;
+            _fbCapacityLast = 0;
+            _fbExceptionCur = 0;
+            _fbExceptionLast = 0;
+            _fbFlushReplayCur = 0;
+            _fbFlushReplayLast = 0;
         }
 
         // Kept non-inlined so offline CLR4 unit tests with hadGpu==false never JIT Unity ECalls.
@@ -536,6 +589,16 @@ namespace CS1Turbo.Optimizations
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _vanillaFallbacksCurFrame = 0;
+            _fbOutsideWindowFrame = _fbOutsideWindowAccum;
+            _fbOutsideWindowAccum = 0;
+            _fbNullArgCur = 0;
+            _fbInfoModeCur = 0;
+            _fbPrefabRejectedCur = 0;
+            _fbLodDisabledCur = 0;
+            _fbNotEligibleCur = 0;
+            _fbCapacityCur = 0;
+            _fbExceptionCur = 0;
+            _fbFlushReplayCur = 0;
             int cnt = _prefabCount;
             for (int i = 0; i < cnt; i++)
             {
@@ -596,6 +659,15 @@ namespace CS1Turbo.Optimizations
             _nearInstancesLastFrame = nearInsts;
             _lodInstancesLastFrame = lodInsts;
             _vanillaFallbacksLastFrame = _vanillaFallbacksCurFrame;
+            _fbOutsideWindowLast = _fbOutsideWindowFrame;
+            _fbNullArgLast = _fbNullArgCur;
+            _fbInfoModeLast = _fbInfoModeCur;
+            _fbPrefabRejectedLast = _fbPrefabRejectedCur;
+            _fbLodDisabledLast = _fbLodDisabledCur;
+            _fbNotEligibleLast = _fbNotEligibleCur;
+            _fbCapacityLast = _fbCapacityCur;
+            _fbExceptionLast = _fbExceptionCur;
+            _fbFlushReplayLast = _fbFlushReplayCur;
             _nearInstancesTotal += nearInsts;
             _lodInstancesTotal += lodInsts;
             _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
@@ -636,6 +708,7 @@ namespace CS1Turbo.Optimizations
                         }
                         catch { }
                         _vanillaFallbacksCurFrame++;
+                        _fbFlushReplayCur++;
                     }
                 }
                 _prefabs[i].NearCount = 0;
@@ -664,6 +737,7 @@ namespace CS1Turbo.Optimizations
                         }
                         catch { }
                         _vanillaFallbacksCurFrame++;
+                        _fbFlushReplayCur++;
                     }
                 }
                 _prefabs[i].LodCount = 0;
@@ -679,13 +753,19 @@ namespace CS1Turbo.Optimizations
             Vector4 objectIndex,
             bool disableRuined)
         {
-            if (!_inTreeEndRendering || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
+            if (!_runtimeEnabled || _tripped || _backend == BackendKind.None)
                 return true;
             if (Thread.CurrentThread.ManagedThreadId != _mainThreadId)
                 return true;
+            if (!_inTreeEndRendering)
+            {
+                _fbOutsideWindowAccum++;
+                return true;
+            }
             if (cameraInfo == null || info == null)
             {
                 _vanillaFallbacksCurFrame++;
+                _fbNullArgCur++;
                 return true;
             }
 
@@ -694,6 +774,7 @@ namespace CS1Turbo.Optimizations
                 if (!IsInfoModeNone())
                 {
                     _vanillaFallbacksCurFrame++;
+                    _fbInfoModeCur++;
                     return true;
                 }
 
@@ -701,6 +782,7 @@ namespace CS1Turbo.Optimizations
                 if (slotIdx < 0)
                 {
                     _vanillaFallbacksCurFrame++;
+                    _fbPrefabRejectedCur++;
                     return true;
                 }
 
@@ -721,6 +803,7 @@ namespace CS1Turbo.Optimizations
             {
                 RecordHotError(ex);
                 _vanillaFallbacksCurFrame++;
+                _fbExceptionCur++;
                 return true;
             }
         }
@@ -748,15 +831,31 @@ namespace CS1Turbo.Optimizations
             bool disableRuined,
             float wind)
         {
-            if ((uint)slotIdx >= (uint)_prefabCount) return false;
+            if ((uint)slotIdx >= (uint)_prefabCount)
+            {
+                _fbPrefabRejectedCur++;
+                return false;
+            }
 
             if (!isLod)
             {
-                if (!_prefabs[slotIdx].NearEligible) return false;
+                if (!_prefabs[slotIdx].NearEligible)
+                {
+                    _fbNotEligibleCur++;
+                    return false;
+                }
                 int c = _prefabs[slotIdx].NearCount;
-                if (c >= _prefabs[slotIdx].NearCapacity || _nearTotalThisFrame >= MaxNearInstances) return false;
+                if (c >= _prefabs[slotIdx].NearCapacity || _nearTotalThisFrame >= MaxNearInstances)
+                {
+                    _fbCapacityCur++;
+                    return false;
+                }
                 TreeInstanceData[] arr = _prefabs[slotIdx].NearStaging;
-                if (arr == null) return false;
+                if (arr == null)
+                {
+                    _fbCapacityCur++;
+                    return false;
+                }
 
                 arr[c].PosScale.x = position.x;
                 arr[c].PosScale.y = position.y;
@@ -780,11 +879,28 @@ namespace CS1Turbo.Optimizations
             }
             else
             {
-                if (!_lodEnabled || _backend != BackendKind.Indirect || !_prefabs[slotIdx].LodEligible) return false;
+                if (!_lodEnabled || _backend != BackendKind.Indirect)
+                {
+                    _fbLodDisabledCur++;
+                    return false;
+                }
+                if (!_prefabs[slotIdx].LodEligible)
+                {
+                    _fbNotEligibleCur++;
+                    return false;
+                }
                 int c = _prefabs[slotIdx].LodCount;
-                if (c >= _prefabs[slotIdx].LodCapacity || _lodTotalThisFrame >= MaxLodInstances) return false;
+                if (c >= _prefabs[slotIdx].LodCapacity || _lodTotalThisFrame >= MaxLodInstances)
+                {
+                    _fbCapacityCur++;
+                    return false;
+                }
                 TreeInstanceData[] arr = _prefabs[slotIdx].LodStaging;
-                if (arr == null) return false;
+                if (arr == null)
+                {
+                    _fbCapacityCur++;
+                    return false;
+                }
 
                 float y = position.y + _prefabs[slotIdx].LodCenterOffsetY * (scale - 1f);
                 arr[c].PosScale.x = position.x;
@@ -935,14 +1051,82 @@ namespace CS1Turbo.Optimizations
                 if (ReferenceEquals(_prefabs[i].Info, info))
                     return i;
             }
-            if (cnt >= MaxTrackedPrefabs) return -1;
+            int rej = _rejectedPrefabCount;
+            for (int i = 0; i < rej; i++)
+            {
+                if (ReferenceEquals(_rejectedPrefabs[i], info))
+                    return -1;
+            }
+            if (cnt >= MaxTrackedPrefabs)
+            {
+                RecordRejectedPrefab(info, "slot_cap");
+                return -1;
+            }
             return RegisterPrefabCold(cnt, info);
+        }
+
+        private static void RecordRejectedPrefab(TreeInfo info, string reason)
+        {
+            if (info != null && _rejectedPrefabCount < MaxTrackedPrefabs)
+            {
+                _rejectedPrefabs[_rejectedPrefabCount] = info;
+                _rejectedPrefabCount++;
+            }
+            if (_coldLogCount < 8)
+            {
+                _coldLogCount++;
+                string pName = (info != null && !string.IsNullOrEmpty(info.name)) ? info.name : "<null>";
+                SafetyGuard.Log("TreeInstancer prefab REJECTED: name=" + pName + ", reason=" + reason);
+            }
         }
 
         private static int RegisterPrefabCold(int slotIdx, TreeInfo info)
         {
-            if (info == null || info.m_mesh == null || info.m_material == null) return -1;
-            if (info.m_material.shader == null || info.m_material.shader.name != "Custom/Trees/Default") return -1;
+            if (info == null || info.m_mesh == null || info.m_material == null)
+            {
+                RecordRejectedPrefab(info, "null_mesh_or_mat");
+                return -1;
+            }
+            string shaderName = (info.m_material.shader != null) ? (info.m_material.shader.name ?? "") : "<null>";
+            if (shaderName != "Custom/Trees/Default")
+            {
+                RecordRejectedPrefab(info, "shader=" + shaderName);
+                return -1;
+            }
+
+            bool isReadable = false;
+            uint nearIdxCount = 0u;
+            uint nearIdxStart = 0u;
+            try
+            {
+                isReadable = info.m_mesh.isReadable;
+                nearIdxCount = info.m_mesh.GetIndexCount(0);
+                nearIdxStart = info.m_mesh.GetIndexStart(0);
+            }
+            catch (Exception ex)
+            {
+                RecordRejectedPrefab(info, "near_mesh_query:" + ex.GetType().Name);
+                return -1;
+            }
+
+            bool hasLodMesh = info.m_lodMesh1 != null;
+            uint lodIdxCount = 0u;
+            uint lodIdxStart = 0u;
+            if (hasLodMesh)
+            {
+                try
+                {
+                    lodIdxCount = info.m_lodMesh1.GetIndexCount(0);
+                    lodIdxStart = info.m_lodMesh1.GetIndexStart(0);
+                }
+                catch { lodIdxCount = 0u; lodIdxStart = 0u; }
+            }
+
+            if (nearIdxCount == 0u && (!hasLodMesh || lodIdxCount == 0u))
+            {
+                RecordRejectedPrefab(info, "index_count_0");
+                return -1;
+            }
 
             PrefabSlot slot = new PrefabSlot();
             slot.Info = info;
@@ -957,7 +1141,7 @@ namespace CS1Turbo.Optimizations
             slot.LodBounds = worldBounds;
 
             Shader nearShader = (_backend == BackendKind.Indirect) ? _shaderNearIndirect : _shaderNearDmi;
-            if (nearShader != null && nearShader.isSupported && info.m_mesh.GetIndexCount(0) > 0)
+            if (nearShader != null && nearShader.isSupported && nearIdxCount > 0u)
             {
                 Material nearMat = new Material(nearShader);
                 nearMat.hideFlags = HideFlags.HideAndDontSave;
@@ -975,9 +1159,9 @@ namespace CS1Turbo.Optimizations
                     slot.NearArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                     slot.NearArgs = new uint[]
                     {
-                        info.m_mesh.GetIndexCount(0),
+                        nearIdxCount,
                         0u,
-                        info.m_mesh.GetIndexStart(0),
+                        nearIdxStart,
                         0u, // Unity 5.6 has no Mesh.GetBaseVertex()
                         0u
                     };
@@ -989,8 +1173,8 @@ namespace CS1Turbo.Optimizations
 
             if (_lodEnabled && _backend == BackendKind.Indirect &&
                 _shaderLodIndirect != null && _shaderLodIndirect.isSupported &&
-                info.m_lodMesh1 != null && info.m_lodMaterial != null &&
-                info.m_lodMesh1.GetIndexCount(0) > 0)
+                hasLodMesh && info.m_lodMaterial != null &&
+                lodIdxCount > 0u)
             {
                 Material lodMat = new Material(_shaderLodIndirect);
                 lodMat.hideFlags = HideFlags.HideAndDontSave;
@@ -1006,9 +1190,9 @@ namespace CS1Turbo.Optimizations
                 slot.LodArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                 slot.LodArgs = new uint[]
                 {
-                    info.m_lodMesh1.GetIndexCount(0),
+                    lodIdxCount,
                     0u,
-                    info.m_lodMesh1.GetIndexStart(0),
+                    lodIdxStart,
                     0u, // Unity 5.6 has no Mesh.GetBaseVertex()
                     0u
                 };
@@ -1017,7 +1201,27 @@ namespace CS1Turbo.Optimizations
                 slot.LodEligible = true;
             }
 
-            if (!slot.NearEligible && !slot.LodEligible) return -1;
+            if (!slot.NearEligible && !slot.LodEligible)
+            {
+                RecordRejectedPrefab(info, "no_eligible_backend(nearIdx=" + nearIdxCount + ",lodIdx=" + lodIdxCount + ")");
+                return -1;
+            }
+
+            if (slot.NearEligible) _nearEligiblePrefabCount++;
+            if (slot.LodEligible) _lodEligiblePrefabCount++;
+            if (_coldLogCount < 8)
+            {
+                _coldLogCount++;
+                SafetyGuard.Log("TreeInstancer prefab REGISTERED: name=" + (info.name ?? "<null>") +
+                    ", shader=" + shaderName +
+                    ", isReadable=" + isReadable +
+                    ", idxCount=" + nearIdxCount +
+                    ", idxStart=" + nearIdxStart +
+                    ", lodMesh=" + hasLodMesh +
+                    ", lodIdxCount=" + lodIdxCount +
+                    ", nearEligible=" + slot.NearEligible +
+                    ", lodEligible=" + slot.LodEligible);
+            }
 
             _prefabs[slotIdx] = slot;
             _prefabCount = slotIdx + 1;
@@ -1107,6 +1311,36 @@ namespace CS1Turbo.Optimizations
             tripped = _tripped;
         }
 
+        internal static void GetFallbackTelemetrySnapshot(
+            out long outsideWindow,
+            out long nullArg,
+            out long infoMode,
+            out long prefabRejected,
+            out long lodDisabled,
+            out long notEligible,
+            out long capacity,
+            out long exceptionCount,
+            out long flushReplay,
+            out int registeredPrefabs,
+            out int nearEligiblePrefabs,
+            out int lodEligiblePrefabs,
+            out int rejectedPrefabs)
+        {
+            outsideWindow = _fbOutsideWindowLast;
+            nullArg = _fbNullArgLast;
+            infoMode = _fbInfoModeLast;
+            prefabRejected = _fbPrefabRejectedLast;
+            lodDisabled = _fbLodDisabledLast;
+            notEligible = _fbNotEligibleLast;
+            capacity = _fbCapacityLast;
+            exceptionCount = _fbExceptionLast;
+            flushReplay = _fbFlushReplayLast;
+            registeredPrefabs = _prefabCount;
+            nearEligiblePrefabs = _nearEligiblePrefabCount;
+            lodEligiblePrefabs = _lodEligiblePrefabCount;
+            rejectedPrefabs = _rejectedPrefabCount;
+        }
+
         internal static void SetPatchedStateForTest(bool patched, int backendKind)
         {
             _isPatched = patched;
@@ -1153,6 +1387,16 @@ namespace CS1Turbo.Optimizations
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _vanillaFallbacksCurFrame = 0;
+            _fbOutsideWindowAccum = 0;
+            _fbOutsideWindowFrame = 0;
+            _fbNullArgCur = 0;
+            _fbInfoModeCur = 0;
+            _fbPrefabRejectedCur = 0;
+            _fbLodDisabledCur = 0;
+            _fbNotEligibleCur = 0;
+            _fbCapacityCur = 0;
+            _fbExceptionCur = 0;
+            _fbFlushReplayCur = 0;
         }
 
         internal static void RegisterTestPrefab(int slotIdx, bool nearEligible, bool lodEligible, int nearCap, int lodCap)
@@ -1167,18 +1411,27 @@ namespace CS1Turbo.Optimizations
             _prefabs[slotIdx].LodCapacity = lodCap;
             if (nearEligible && nearCap > 0) _prefabs[slotIdx].NearStaging = new TreeInstanceData[nearCap];
             if (lodEligible && lodCap > 0) _prefabs[slotIdx].LodStaging = new TreeInstanceData[lodCap];
+            if (nearEligible) _nearEligiblePrefabCount++;
+            if (lodEligible) _lodEligiblePrefabCount++;
             if (slotIdx + 1 > _prefabCount) _prefabCount = slotIdx + 1;
         }
 
         internal static bool SimulateStageForTest(int slotIdx, bool isLod, Vector3 pos, float scale, float brightness, Vector4 objectIndex, bool disableRuined)
         {
-            if (!_inTreeEndRendering || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
+            if (!_runtimeEnabled || _tripped || _backend == BackendKind.None)
             {
+                _vanillaFallbacksCurFrame++;
+                return false;
+            }
+            if (!_inTreeEndRendering)
+            {
+                _fbOutsideWindowAccum++;
                 _vanillaFallbacksCurFrame++;
                 return false;
             }
             if (!IsInfoModeNone())
             {
+                _fbInfoModeCur++;
                 _vanillaFallbacksCurFrame++;
                 return false;
             }
@@ -1214,12 +1467,31 @@ namespace CS1Turbo.Optimizations
             _nearInstancesLastFrame = nearInsts;
             _lodInstancesLastFrame = lodInsts;
             _vanillaFallbacksLastFrame = _vanillaFallbacksCurFrame;
+            _fbOutsideWindowLast = _fbOutsideWindowAccum;
+            _fbNullArgLast = _fbNullArgCur;
+            _fbInfoModeLast = _fbInfoModeCur;
+            _fbPrefabRejectedLast = _fbPrefabRejectedCur;
+            _fbLodDisabledLast = _fbLodDisabledCur;
+            _fbNotEligibleLast = _fbNotEligibleCur;
+            _fbCapacityLast = _fbCapacityCur;
+            _fbExceptionLast = _fbExceptionCur;
+            _fbFlushReplayLast = _fbFlushReplayCur;
             _nearInstancesTotal += nearInsts;
             _lodInstancesTotal += lodInsts;
             _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _vanillaFallbacksCurFrame = 0;
+            _fbOutsideWindowAccum = 0;
+            _fbOutsideWindowFrame = 0;
+            _fbNullArgCur = 0;
+            _fbInfoModeCur = 0;
+            _fbPrefabRejectedCur = 0;
+            _fbLodDisabledCur = 0;
+            _fbNotEligibleCur = 0;
+            _fbCapacityCur = 0;
+            _fbExceptionCur = 0;
+            _fbFlushReplayCur = 0;
         }
 
         internal static bool SimulateErrorForTest(Exception ex)

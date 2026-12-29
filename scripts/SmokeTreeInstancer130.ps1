@@ -11,6 +11,7 @@ param(
     [switch]$SelfTest,
     [switch]$NearOnly,
     [switch]$CaptureScreenshots,
+    [string]$PoseName = '',
     [string]$ValidateJson = '',
     [string]$ValidateBaselineJson = '',
     [int]$WarmupSec = 10,
@@ -28,7 +29,15 @@ $cfg = Join-Path $turboDir 'CS1Turbo_Config.xml'
 $benchReqFile = Join-Path $turboDir 'CS1Turbo_BenchRequest.json'
 $triggerFile = Join-Path $turboDir 'CS1Turbo_RenderDiagTrigger.txt'
 $doneFile = Join-Path $turboDir 'CS1Turbo_RenderDiagDone.txt'
-$poseFile = Join-Path $turboDir 'CS1Turbo_DiagCamera.json'
+function Resolve-CameraPosePath([string]$dir, [string]$name) {
+    $trimmed = if ($null -ne $name) { $name.Trim() } else { '' }
+    if (-not $trimmed) { return (Join-Path $dir 'CS1Turbo_DiagCamera.json') }
+    $safe = ($trimmed -replace '[^A-Za-z0-9_-]', '_').Trim('_')
+    if (-not $safe) { return (Join-Path $dir 'CS1Turbo_DiagCamera.json') }
+    return (Join-Path $dir "CS1Turbo_DiagCamera_${safe}.json")
+}
+$poseFile = Resolve-CameraPosePath $turboDir $PoseName
+$useCustomPose = (-not [string]::IsNullOrWhiteSpace($PoseName)) -and ($poseFile -ne (Join-Path $turboDir 'CS1Turbo_DiagCamera.json'))
 $dll = Join-Path $local 'Addons\Mods\CS1Turbo\CS1Turbo.dll'
 $game = 'C:\Program Files (x86)\Steam\steamapps\common\Cities_Skylines'
 $pm = 'C:\Program Files\AMD\CNext\CNext\PresentMon-x64.exe'
@@ -111,6 +120,20 @@ function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyM
     }
     return @($errs)
 }
+function Format-FallbackBreakdown($ti) {
+    if ($null -eq $ti) { return 'fallbacks: <unavailable>' }
+    $reg = if ($ti.PSObject.Properties['registered_prefabs']) { [int]$ti.registered_prefabs } else { -1 }
+    $nearEl = if ($ti.PSObject.Properties['near_eligible_prefabs']) { [int]$ti.near_eligible_prefabs } else { -1 }
+    $lodEl = if ($ti.PSObject.Properties['lod_eligible_prefabs']) { [int]$ti.lod_eligible_prefabs } else { -1 }
+    $rej = if ($ti.PSObject.Properties['rejected_prefabs']) { [int]$ti.rejected_prefabs } else { -1 }
+    $fbTot = if ($ti.PSObject.Properties['vanilla_fallbacks']) { [long]$ti.vanilla_fallbacks } else { -1 }
+    $head = "prefabs(reg=$reg,near_elig=$nearEl,lod_elig=$lodEl,rej=$rej) fallbacks_in_window=$fbTot"
+    if (-not $ti.PSObject.Properties['fallbacks_by_reason'] -or $null -eq $ti.fallbacks_by_reason) {
+        return "$head reasons=<missing>"
+    }
+    $r = $ti.fallbacks_by_reason
+    return ("$head reasons(outside_window=$($r.outside_window),lod_disabled=$($r.lod_disabled),prefab_rejected=$($r.prefab_rejected),not_eligible=$($r.not_eligible),capacity=$($r.capacity),info_mode=$($r.info_mode),null_arg=$($r.null_arg),exception=$($r.exception),flush_replay=$($r.flush_replay))")
+}
 function Send-Trigger([string]$command, [int]$timeoutSec = 15, [switch]$WaitDone) {
     if ($WaitDone -and (Test-Path -LiteralPath $doneFile)) {
         Remove-Item -LiteralPath $doneFile -Force -ErrorAction SilentlyContinue
@@ -130,13 +153,13 @@ function Send-Trigger([string]$command, [int]$timeoutSec = 15, [switch]$WaitDone
     }
     throw "Trigger timeout waiting for: $command"
 }
-function Capture-DayNightScreenshots([string]$outDir, [string]$armKey) {
+function Capture-DayNightScreenshots([string]$outDir, [string]$armKey, [string]$snapCmd) {
     $dayPng = Join-Path $outDir "${armKey}_day.png"
     $nightPng = Join-Path $outDir "${armKey}_night.png"
     foreach ($shot in @(@{ Hour = '13.5'; Path = $dayPng; Label = 'DAY' }, @{ Hour = '23.0'; Path = $nightPng; Label = 'NIGHT' })) {
         if (Test-Path -LiteralPath $shot.Path) { Remove-Item -LiteralPath $shot.Path -Force -ErrorAction SilentlyContinue }
         $null = Send-Trigger ("SET_DAYTIME " + $shot.Hour) -WaitDone
-        $null = Send-Trigger 'SNAP_CAMERA' -WaitDone
+        $null = Send-Trigger $snapCmd -WaitDone
         Start-Sleep -Seconds 2
         $null = Send-Trigger ("CAPTURE_PNG " + $shot.Path) -WaitDone
         $dl = (Get-Date).AddSeconds(12)
@@ -225,6 +248,22 @@ if ($SelfTest) {
     if ($x.TurboConfig.EnableTreeInstancer -ne 'true' -or $x.TurboConfig.EnableTreeInstancerLod -ne 'false' -or $x.TurboConfig.EnableBuildingPropsCache -ne 'false') {
         throw 'SelfTest failed: XML update incorrect'
     }
+    $defPose = Resolve-CameraPosePath 'C:\tmp\cs1' ''
+    $forestPose = Resolve-CameraPosePath 'C:\tmp\cs1' 'Forest'
+    $sanitizedPose = Resolve-CameraPosePath 'C:\tmp\cs1' 'My Forest/1!'
+    if ($defPose -ne 'C:\tmp\cs1\CS1Turbo_DiagCamera.json') { throw "SelfTest failed: default pose path $defPose" }
+    if ($forestPose -ne 'C:\tmp\cs1\CS1Turbo_DiagCamera_Forest.json') { throw "SelfTest failed: forest pose path $forestPose" }
+    if ($sanitizedPose -ne 'C:\tmp\cs1\CS1Turbo_DiagCamera_My_Forest_1.json') { throw "SelfTest failed: sanitized pose path $sanitizedPose" }
+    $fbSample = [pscustomobject]@{
+        registered_prefabs = 3; near_eligible_prefabs = 3; lod_eligible_prefabs = 0; rejected_prefabs = 1; vanilla_fallbacks = 42
+        fallbacks_by_reason = [pscustomobject]@{
+            outside_window = 100; lod_disabled = 40; prefab_rejected = 2; not_eligible = 0; capacity = 0; info_mode = 0; null_arg = 0; exception = 0; flush_replay = 0
+        }
+    }
+    $fbLine = Format-FallbackBreakdown $fbSample
+    if ($fbLine -notmatch 'outside_window=100' -or $fbLine -notmatch 'lod_disabled=40' -or $fbLine -notmatch 'prefab_rejected=2' -or $fbLine -notmatch 'reg=3') {
+        throw "SelfTest failed: Format-FallbackBreakdown output unexpected: $fbLine"
+    }
     Write-Host 'SmokeTreeInstancer130 synthetic self-test: PASS'
     return
 }
@@ -244,9 +283,10 @@ Check-File $pm $pmHash
 Check-Saves
 
 $diagHash = Digest $diagDll
-$poseNote = if (Test-Path -LiteralPath $poseFile) { 'FOUND' } else { 'will be saved on first F8' }
+$poseLabel = if ($useCustomPose) { $PoseName.Trim() } else { 'DenseCenter(default)' }
+$poseNote = if (Test-Path -LiteralPath $poseFile) { "FOUND ($poseFile)" } else { "will be saved on first F8 ($poseFile)" }
 $modeNote = if ($NearOnly) { 'NearOnly' } else { 'Near+LOD' }
-Write-Host "Preflight OK [TreeInstancerSmoke]. Mode=$modeNote, Warmup=${WarmupSec}s, Capture=${ActiveSec}s, Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, Pose=$poseNote, LS=OFF." -ForegroundColor Green
+Write-Host "Preflight OK [TreeInstancerSmoke]. Mode=$modeNote, PoseName=$poseLabel, Warmup=${WarmupSec}s, Capture=${ActiveSec}s, Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, Pose=$poseNote, LS=OFF." -ForegroundColor Green
 if (!$Run) { Write-Host 'Read-only preflight. Live smoke test requires -Run (in elevated PowerShell).' -ForegroundColor Cyan; return }
 
 if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -333,15 +373,25 @@ try {
         }
         if (!$loaded) { throw "Load timeout or RENDER_DIAG patches missing ($($arm.Key))." }
 
+        $saveCmd = if ($useCustomPose) { "SAVE_CAMERA $poseFile" } else { 'SAVE_CAMERA' }
+        $snapCmd = if ($useCustomPose) { "SNAP_CAMERA $poseFile" } else { 'SNAP_CAMERA' }
         [console]::Beep(700, 150)
-        Write-Host 'Press F8 once loaded to snap to locked Dense Center pose and run smoke capture.' -ForegroundColor Yellow
+        if (-not (Test-Path -LiteralPath $poseFile)) {
+            if ($useCustomPose) {
+                Write-Host "Position camera CLOSE to a forest of standalone map trees (pose '$poseLabel'), then press F8 ONCE. It will be saved to $poseFile and reused automatically in SMOKE_ON." -ForegroundColor Yellow
+            } else {
+                Write-Host 'Press F8 once loaded to save the Dense Center camera pose and run smoke capture.' -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "Press F8 once loaded to snap to locked pose '$poseLabel' ($poseFile) and run smoke capture." -ForegroundColor Yellow
+        }
         Wait-F8 $proc
         [console]::Beep(900, 150)
-        if (-not (Test-Path -LiteralPath $poseFile)) { $null = Send-Trigger 'SAVE_CAMERA' -WaitDone } else { $null = Send-Trigger 'SNAP_CAMERA' -WaitDone }
+        if (-not (Test-Path -LiteralPath $poseFile)) { $null = Send-Trigger $saveCmd -WaitDone } else { $null = Send-Trigger $snapCmd -WaitDone }
         $null = Send-Trigger 'SET_PAUSED 0' -WaitDone
 
         if ($CaptureScreenshots) {
-            Capture-DayNightScreenshots $dir $arm.Key
+            Capture-DayNightScreenshots $dir $arm.Key $snapCmd
         }
 
         for ($i = 0; $i -lt $WarmupSec; $i++) {
@@ -367,14 +417,16 @@ try {
         $diagObjs[$arm.Key] = Get-Content -LiteralPath $diagJsonPath -Raw | ConvertFrom-Json
 
         if ($arm.Key -eq 'SMOKE_ON') {
+            $ti = $diagObjs['SMOKE_ON'].tree_instancer
+            $fbSummary = Format-FallbackBreakdown $ti
+            Write-Host $fbSummary -ForegroundColor Cyan
             $vErrs = @(Get-TreeInstancerValidationErrors $diagObjs['SMOKE_ON'] $diagObjs['SMOKE_OFF'] -NearOnlyMode:$NearOnly)
             if ($vErrs.Count -gt 0) {
                 $validationFailed = $true
-                ("INVALID: " + ($vErrs -join '; ')) | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
+                @("INVALID: " + ($vErrs -join '; '), $fbSummary) | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
                 Write-Host ("FAIL-FAST INVALID: " + ($vErrs -join '; ')) -ForegroundColor Red
             } else {
-                'VALID' | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
-                $ti = $diagObjs['SMOKE_ON'].tree_instancer
+                @('VALID', $fbSummary) | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
                 Write-Host "SMOKE VALID: backend=$($ti.backend) near=$($ti.near_instances)($($ti.near_batches)) lod=$($ti.lod_instances)($($ti.lod_batches)) fallbacks=$($ti.vanilla_fallbacks)" -ForegroundColor Green
             }
         }

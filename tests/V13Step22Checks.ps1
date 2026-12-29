@@ -34,9 +34,9 @@ function Test-Utf16String([byte[]]$bytes, [string]$needle) {
     return $false
 }
 $relBytes = [IO.File]::ReadAllBytes($relPath)
-foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG') {
+foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG', 'fallbacks_by_reason') {
     if (Test-Utf16String $relBytes $trig) {
-        throw "RenderDiag trigger string '$trig' leaked into standard release DLL!"
+        throw "RenderDiag trigger/telemetry string '$trig' leaked into standard release DLL!"
     }
 }
 $resName = 'CS1Turbo.Resources.cs1turbo-trees-win.bundle'
@@ -286,11 +286,31 @@ if (Do-Stage 0 $false) { throw 'Should bypass when _inTreeEndRendering == false'
 if (Do-Stage 0 $true) { throw 'Should bypass LOD when _inTreeEndRendering == false' }
 $f = Do-Flush
 if ($f.NearInsts -ne 0 -or $f.LodInsts -ne 0 -or (Get-Prop 'VanillaFallbacksLastFrame') -ne 2) { throw 'Outside-EndRendering counts invalid' }
+$fbSnapFn = $tiType.GetMethod('GetFallbackTelemetrySnapshot', $hotFlags)
+if ($null -eq $fbSnapFn) { throw 'Missing GetFallbackTelemetrySnapshot' }
+function Get-FbSnap {
+    $a = [object[]]@([long]0,[long]0,[long]0,[long]0,[long]0,[long]0,[long]0,[long]0,[long]0,[int]0,[int]0,[int]0,[int]0)
+    $fbSnapFn.Invoke($null, $a) | Out-Null
+    [pscustomobject]@{
+        OutsideWindow = $a[0]; NullArg = $a[1]; InfoMode = $a[2]; PrefabRejected = $a[3]
+        LodDisabled = $a[4]; NotEligible = $a[5]; Capacity = $a[6]; Exception = $a[7]; FlushReplay = $a[8]
+        RegPrefabs = $a[9]; NearElig = $a[10]; LodElig = $a[11]; RejPrefabs = $a[12]
+    }
+}
+$fb1 = Get-FbSnap
+if ($fb1.OutsideWindow -ne 2 -or $fb1.RegPrefabs -ne 1 -or $fb1.NearElig -ne 1 -or $fb1.LodElig -ne 1) {
+    throw "Outside-EndRendering fallback telemetry mismatch: $($fb1 | ConvertTo-Json -Compress)"
+}
 
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 1, $true, 3)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 8, 8)) | Out-Null
 if (Do-Stage 0 $false) { throw 'Should bypass when InfoMode != None' }
+$null = Do-Flush
+$fb2 = Get-FbSnap
+if ($fb2.InfoMode -ne 1 -or (Get-Prop 'VanillaFallbacksLastFrame') -ne 1) {
+    throw "InfoMode fallback telemetry mismatch: $($fb2 | ConvertTo-Json -Compress)"
+}
 
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 1, $true, 0)) | Out-Null
@@ -305,12 +325,22 @@ $fbCount = [long](Get-Prop 'VanillaFallbacksLastFrame')
 if ($f.NearInsts -ne 3 -or $f.LodInsts -ne 4 -or ($f.NearInsts + $f.LodInsts + $fbCount) -ne 13 -or $fbCount -ne $fellBack) {
     throw 'Overflow / zero-loss parity check failed'
 }
+$fb3 = Get-FbSnap
+$fb3Sum = $fb3.NullArg + $fb3.InfoMode + $fb3.PrefabRejected + $fb3.LodDisabled + $fb3.NotEligible + $fb3.Capacity + $fb3.Exception + $fb3.FlushReplay
+if ($fb3.Capacity -ne 4 -or $fb3.NotEligible -ne 2 -or $fb3Sum -ne $fbCount -or $fb3.OutsideWindow -ne 0) {
+    throw "Overflow fallback telemetry mismatch (sum=$fb3Sum fbCount=$fbCount): $($fb3 | ConvertTo-Json -Compress)"
+}
 
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $false, 1, $true, 0)) | Out-Null
 $regFn.Invoke($null, [object[]]@(0, $true, $true, 10, 10)) | Out-Null
 if (-not (Do-Stage 0 $false) -or (Do-Stage 0 $true)) { throw 'Near-only gating failed' }
 $null = Do-Flush
+$fb4 = Get-FbSnap
+$fb4Sum = $fb4.NullArg + $fb4.InfoMode + $fb4.PrefabRejected + $fb4.LodDisabled + $fb4.NotEligible + $fb4.Capacity + $fb4.Exception + $fb4.FlushReplay
+if ($fb4.LodDisabled -ne 1 -or $fb4Sum -ne (Get-Prop 'VanillaFallbacksLastFrame')) {
+    throw "Near-only LodDisabled telemetry mismatch: $($fb4 | ConvertTo-Json -Compress)"
+}
 
 $resetFn.Invoke($null, @()) | Out-Null
 $cfgFn.Invoke($null, [object[]]@($true, $true, 2, $true, 0)) | Out-Null
@@ -354,8 +384,8 @@ if (-not $osOk -or $osArgs[0] -le 0 -or $osMethod -notlike 'Toolhelp32+GetThread
 }
 if ($null -eq $rdType.GetMethod('WriteTreeInstancerJson', $hotFlags)) { throw 'Missing WriteTreeInstancerJson' }
 $diagBytes = [IO.File]::ReadAllBytes($diagPath)
-foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG') {
-    if (-not (Test-Utf16String $diagBytes $trig)) { throw "Missing RenderDiag trigger $trig in -RenderDiag DLL" }
+foreach ($trig in 'SET_DAYTIME', 'RESTORE_DAYTIME', 'CAPTURE_PNG', 'fallbacks_by_reason') {
+    if (-not (Test-Utf16String $diagBytes $trig)) { throw "Missing RenderDiag trigger/telemetry $trig in -RenderDiag DLL" }
 }
 $diagRes = $diagAsm.GetManifestResourceStream($resName)
 if ($null -eq $diagRes -or $diagRes.Length -ne $bundleLen) { throw 'Bundle missing/mismatched in -RenderDiag DLL' }
@@ -380,16 +410,19 @@ if ($rSmokeSelf.Code -ne 0) { throw "SmokeTreeInstancer130 -SelfTest failed ($($
 Write-Output 'SmokeTreeInstancer130 synthetic self-test: PASS'
 
 $hostBusy = $null -ne (Get-Process Cities, LosslessScaling -ErrorAction SilentlyContinue)
-$rSmokePre = Invoke-ScriptCapture @('-File', "$root\scripts\SmokeTreeInstancer130.ps1")
+$rSmokePre = Invoke-ScriptCapture @('-File', "$root\scripts\SmokeTreeInstancer130.ps1", '-NearOnly', '-PoseName', 'Forest')
 if ($hostBusy) {
     if ($rSmokePre.Code -eq 0 -or $rSmokePre.Output -notmatch 'Close Cities and Lossless Scaling') {
         throw "SmokeTreeInstancer130 preflight should block when host busy! exit=$($rSmokePre.Code) out=$($rSmokePre.Output)"
     }
-    Write-Output 'SmokeTreeInstancer130 preflight: PASS (correctly blocked while LosslessScaling/Cities running)'
+    Write-Output 'SmokeTreeInstancer130 preflight (-NearOnly -PoseName Forest): PASS (correctly blocked while LosslessScaling/Cities running)'
 } elseif ($rSmokePre.Code -ne 0) {
     throw "SmokeTreeInstancer130 preflight failed ($($rSmokePre.Code)): $($rSmokePre.Output)"
 } else {
-    Write-Output 'SmokeTreeInstancer130 preflight: PASS'
+    if ($rSmokePre.Output -notmatch 'CS1Turbo_DiagCamera_Forest\.json') {
+        throw "SmokeTreeInstancer130 preflight did not resolve Forest pose path: $($rSmokePre.Output)"
+    }
+    Write-Output 'SmokeTreeInstancer130 preflight (-NearOnly -PoseName Forest): PASS'
 }
 
 $rBenchSelf = Invoke-ScriptCapture @('-File', "$root\scripts\BenchTreeInstancer130.ps1", '-SelfTest')

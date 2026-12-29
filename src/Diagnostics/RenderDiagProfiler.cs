@@ -1003,9 +1003,19 @@ namespace CS1Turbo.Diagnostics
                 {
                     SaveCameraPose();
                 }
+                else if (cmd.StartsWith("SAVE_CAMERA "))
+                {
+                    string rawPath = cmd.Substring(12).Trim().Trim('"');
+                    SaveCameraPose(rawPath);
+                }
                 else if (cmd == "SNAP_CAMERA")
                 {
                     SnapCameraPose();
+                }
+                else if (cmd.StartsWith("SNAP_CAMERA "))
+                {
+                    string rawPath = cmd.Substring(12).Trim().Trim('"');
+                    SnapCameraPose(rawPath);
                 }
                 else if (cmd.StartsWith("SET_PAUSED "))
                 {
@@ -1503,6 +1513,13 @@ namespace CS1Turbo.Diagnostics
             }
             catch { }
 
+            long fbOutside, fbNullArg, fbInfoMode, fbPrefabRej, fbLodDis, fbNotElig, fbCap, fbExc, fbReplay;
+            int regPrefabs, nearEligPrefabs, lodEligPrefabs, rejPrefabs;
+            TreeInstancer.GetFallbackTelemetrySnapshot(
+                out fbOutside, out fbNullArg, out fbInfoMode, out fbPrefabRej,
+                out fbLodDis, out fbNotElig, out fbCap, out fbExc, out fbReplay,
+                out regPrefabs, out nearEligPrefabs, out lodEligPrefabs, out rejPrefabs);
+
             string safeErr = (loadError ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             json.AppendLine("  \"tree_instancer\": {");
             json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
@@ -1521,6 +1538,21 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"vanilla_fallbacks\": " + fallbacks + ",");
             json.AppendLine("    \"flush_errors\": " + flushErrors + ",");
             json.AppendLine("    \"tree_real_submissions\": " + treeRealSubmissions + ",");
+            json.AppendLine("    \"registered_prefabs\": " + regPrefabs + ",");
+            json.AppendLine("    \"near_eligible_prefabs\": " + nearEligPrefabs + ",");
+            json.AppendLine("    \"lod_eligible_prefabs\": " + lodEligPrefabs + ",");
+            json.AppendLine("    \"rejected_prefabs\": " + rejPrefabs + ",");
+            json.AppendLine("    \"fallbacks_by_reason\": {");
+            json.AppendLine("      \"outside_window\": " + fbOutside + ",");
+            json.AppendLine("      \"null_arg\": " + fbNullArg + ",");
+            json.AppendLine("      \"info_mode\": " + fbInfoMode + ",");
+            json.AppendLine("      \"prefab_rejected\": " + fbPrefabRej + ",");
+            json.AppendLine("      \"lod_disabled\": " + fbLodDis + ",");
+            json.AppendLine("      \"not_eligible\": " + fbNotElig + ",");
+            json.AppendLine("      \"capacity\": " + fbCap + ",");
+            json.AppendLine("      \"exception\": " + fbExc + ",");
+            json.AppendLine("      \"flush_replay\": " + fbReplay);
+            json.AppendLine("    },");
             json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false"));
             json.AppendLine("  }");
         }
@@ -1632,6 +1664,16 @@ namespace CS1Turbo.Diagnostics
         // =====================================================================
         public static void SaveCameraPose()
         {
+            SaveCameraPose(CameraPosePath);
+        }
+
+        public static void SaveCameraPose(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                WriteDone("ERROR Camera pose path empty");
+                return;
+            }
             try
             {
                 CameraController cc = CameraControllerRef.Get();
@@ -1640,6 +1682,9 @@ namespace CS1Turbo.Diagnostics
                     WriteDone("ERROR CameraController not found");
                     return;
                 }
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
                 CultureInfo ci = CultureInfo.InvariantCulture;
                 string raw = "{\n" +
                     "  \"posX\": " + cc.m_currentPosition.x.ToString("R", ci) + ",\n" +
@@ -1650,9 +1695,9 @@ namespace CS1Turbo.Diagnostics
                     "  \"size\": " + cc.m_currentSize.ToString("R", ci) + ",\n" +
                     "  \"height\": " + cc.m_currentHeight.ToString("R", ci) + "\n" +
                     "}\n";
-                File.WriteAllText(CameraPosePath, raw);
-                SafetyGuard.Log("RENDER_DIAG saved camera pose to " + CameraPosePath);
-                WriteDone("CAMERA_SAVED " + CameraPosePath);
+                File.WriteAllText(path, raw);
+                SafetyGuard.Log("RENDER_DIAG saved camera pose to " + path);
+                WriteDone("CAMERA_SAVED " + path);
             }
             catch (Exception ex)
             {
@@ -1662,9 +1707,19 @@ namespace CS1Turbo.Diagnostics
 
         public static void SnapCameraPose()
         {
+            SnapCameraPose(CameraPosePath);
+        }
+
+        public static void SnapCameraPose(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                WriteDone("ERROR Camera pose path empty");
+                return;
+            }
             try
             {
-                if (!File.Exists(CameraPosePath))
+                if (!File.Exists(path))
                 {
                     WriteDone("ERROR Camera pose file missing");
                     return;
@@ -1675,7 +1730,7 @@ namespace CS1Turbo.Diagnostics
                     WriteDone("ERROR CameraController not found");
                     return;
                 }
-                string raw = File.ReadAllText(CameraPosePath);
+                string raw = File.ReadAllText(path);
                 float px = ReadJsonFloat(raw, "posX", cc.m_currentPosition.x);
                 float py = ReadJsonFloat(raw, "posY", cc.m_currentPosition.y);
                 float pz = ReadJsonFloat(raw, "posZ", cc.m_currentPosition.z);

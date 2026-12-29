@@ -109,3 +109,36 @@ Both scripts automatically reject a run if ANY holds:
 - `near_instances <= 0` or `near_batches <= 0`
 - (Full Near+LOD) `lod_instances <= 0` or `lod_batches <= 0`
 - `TreeManager.real_submissions` (or `default` in `-NearOnly`) did not decrease vs baseline `OFF`
+
+## 5. Live Smoke Run `a55e31d7ae30` (Dense Center `-NearOnly`) & Per-Reason Fallback Telemetry
+
+Wave 4 fixed bundle loading and state invariants — confirmed live on RX 6500 XT in `benchmarks/backup/TreeInstancerSmoke/a55e31d7ae30`:
+- **Bundle & backend:** `source=embedded`, `bytes=18854`, `assets=4`, all 3 clean-room shaders `supported=True`, `backend=Indirect`, `shaderLevel=50`, `patched=true`, `enabled=true`, `lod_enabled=false`, `flush_errors=0`, `tripped=false`.
+- **Automated DAY/NIGHT screenshots:** `SMOKE_OFF_day.png`, `SMOKE_OFF_night.png`, `SMOKE_ON_day.png`, `SMOKE_ON_night.png` captured at `13:30` / `23:00` on identical locked camera.
+- **Exit code:** `SMOKE_OFF exit -1073741819` (`0xC0000005`) and `SMOKE_ON exit -1073741819` — identical on baseline OFF and ON; `output_log.txt` shows unload NREs in `TrafficManager` and `MoveIt.MoveItLoader.UninstallMod`, unrelated to `TreeInstancer`.
+- **Why `near_instances=0`, `vanilla_fallbacks=435` in Dense Center (`INVALID` fail-fast worked):**
+  - `TreeManager` (`#11` in `RenderManager.LateUpdate`) only emits standalone map trees (`m_trees`): `435` calls in Dense Center, all distant (`!isNear`, so bypassed under `-NearOnly`).
+  - All `98` near trees in Dense Center (`default=98`) and `~2,290` of `2,725` LOD trees originate from `NetManager` (`#4`, `NetLane.RenderInstance`) and `BuildingManager` (`#5`, `BuildingAI.RenderProps`), which run *outside* `TreeManager.EndRenderingImpl`.
+
+### Added Per-Reason Fallback Telemetry (`#if RENDER_DIAG` JSON only)
+
+- Top-level `tree_instancer` fields: `registered_prefabs`, `near_eligible_prefabs`, `lod_eligible_prefabs`, `rejected_prefabs`.
+- `tree_instancer.fallbacks_by_reason`:
+  - `outside_window` (calls outside `EndRenderingImpl`, e.g., `NetLane` / `BuildingAI` / tools)
+  - In-window mutually-exclusive buckets (`sum == vanilla_fallbacks`): `null_arg`, `info_mode`, `prefab_rejected`, `lod_disabled`, `not_eligible`, `capacity`, `exception`, `flush_replay`.
+- Cold-path one-shot log (`CS1Turbo.log`, up to 8 prefabs): logs prefab name, shader, `isReadable`, `GetIndexCount(0)`, `GetIndexStart(0)`, `lodMesh`, `lodIdxCount`, eligibility, or exact rejection reason.
+
+### Step 1 — Next Live Test (Forest `-NearOnly`, Standalone Map Trees)
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -PoseName Forest -CaptureScreenshots
+```
+
+Uses separate locked pose file `CS1Turbo_DiagCamera_Forest.json` (leaves Dense Center `CS1Turbo_DiagCamera.json` untouched). Position camera close to a forest of standalone map trees and press **F8** once; `SMOKE_ON` snaps to the same pose automatically.
+
+### Step 2 Readiness Notes (Read-Only Verified, NOT Enabled Yet)
+
+- **`RenderManager.LateUpdate` manager order (`draw_call_data_snapshot`):** `#4 NetManager`, `#5 BuildingManager`, `#11 TreeManager`.
+- **Single sink:** `NetLane.RenderInstance` and `BuildingAI.RenderProps` already call the shared 7-arg `TreeInstance.RenderInstance(...)`, so widening the capture window to `TreeManager.BeginRenderingImpl -> EndRenderingImpl` (behind a dedicated opt-in switch after Step 1 passes) requires **zero Harmony patches** into `BuildingAI` or `NetLane`.
+- **Camera / tool safety:** `TreeManager.OnPostRender` uses `Graphics.DrawMeshNow` (bypassing `TreeInstance.RenderInstance`), and `TreeTool`/`DefaultTool` run outside `BeginRenderingImpl -> EndRenderingImpl`.
