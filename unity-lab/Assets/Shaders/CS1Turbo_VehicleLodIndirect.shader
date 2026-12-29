@@ -121,7 +121,7 @@ Shader "CS1Turbo/VehicleLodInstancedIndirect"
                 fixed4 xys = tex2D(_XYSMap, i.uv);
                 float3 wn = ApplyXysNormal(SafeNormalize(i.worldNormal, float3(0.0, 1.0, 0.0)), i.worldTangent, xys.rg, _HasXysMap);
                 float spec = (_HasXysMap > 0.5) ? saturate(1.0 - xys.b) : 0.15;
-                return fixed4(wn * 0.5 + 0.5, clamp(0.12 + spec * 0.78, 0.05, 0.95));
+                return fixed4(wn * 0.5 + 0.5, clamp(0.15 + spec * 0.75, 0.05, 0.92));
             }
             ENDCG
         }
@@ -273,7 +273,8 @@ Shader "CS1Turbo/VehicleLodInstancedIndirect"
                 float colorMask = (_HasAciMap > 0.5) ? saturate(1.0 - aci.g) : 0.0;
                 float illum = (_HasAciMap > 0.5) ? aci.b : 0.5;
 
-                half3 albedo = lerp(tex.rgb, tex.rgb * i.colorBlink.rgb, colorMask);
+                half3 baseAlbedo = lerp(tex.rgb, tex.rgb * i.colorBlink.rgb, colorMask);
+                half3 diffuseAlbedo = baseAlbedo * saturate(1.0 - spec * 0.85);
                 half3 emission = ComputeVehicleEmission(tex.rgb, illum, i.localPos, i.lightState, i.colorBlink.a);
 
                 half4 light = tex2Dproj(_LightBuffer, UNITY_PROJ_COORD(i.lightUV));
@@ -282,8 +283,9 @@ Shader "CS1Turbo/VehicleLodInstancedIndirect"
                 #endif
 
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
-                half specContrib = light.a * spec * 0.85;
-                half3 col = albedo * (light.rgb + ambient) + specContrib + emission;
+                half3 envRefl = ambient * (spec * spec * 0.25);
+                half3 specContrib = light.rgb * (light.a * spec * 0.35);
+                half3 col = diffuseAlbedo * (light.rgb + ambient) + envRefl + specContrib + emission;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 #if defined(UNITY_HDR_ON)
                     return half4(max(half3(0.0, 0.0, 0.0), col), 1.0);
@@ -440,14 +442,15 @@ Shader "CS1Turbo/VehicleLodInstancedIndirect"
                 float colorMask = (_HasAciMap > 0.5) ? saturate(1.0 - aci.g) : 0.0;
                 float illum = (_HasAciMap > 0.5) ? aci.b : 0.5;
 
-                half3 albedo = lerp(tex.rgb, tex.rgb * i.colorBlink.rgb, colorMask);
+                half3 baseAlbedo = lerp(tex.rgb, tex.rgb * i.colorBlink.rgb, colorMask);
+                half3 diffuseAlbedo = baseAlbedo * saturate(1.0 - spec * 0.85);
                 half3 emission = ComputeVehicleEmission(tex.rgb, illum, i.localPos, i.lightState, i.colorBlink.a);
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
 
-                outDiffuse = half4(albedo, 1.0);
-                outSpecSmoothness = half4(spec * 0.28, spec * 0.28, spec * 0.28, clamp(0.12 + spec * 0.78, 0.05, 0.95));
+                outDiffuse = half4(diffuseAlbedo, 1.0);
+                outSpecSmoothness = half4(spec * 0.22, spec * 0.22, spec * 0.22, clamp(0.15 + spec * 0.75, 0.05, 0.92));
                 outNormal = half4(wn * 0.5 + 0.5, 1.0);
-                half3 em = albedo * ambient + emission;
+                half3 em = diffuseAlbedo * ambient + ambient * (spec * spec * 0.25) + emission;
                 #ifndef UNITY_HDR_ON
                     em = exp2(-em);
                 #endif
@@ -612,17 +615,19 @@ Shader "CS1Turbo/VehicleLodInstancedIndirect"
                 float colorMask = (_HasAciMap > 0.5) ? saturate(1.0 - aci.g) : 0.0;
                 float illum = (_HasAciMap > 0.5) ? aci.b : 0.5;
 
-                half3 albedo = lerp(tex.rgb, tex.rgb * i.colorBlink.rgb, colorMask);
+                half3 baseAlbedo = lerp(tex.rgb, tex.rgb * i.colorBlink.rgb, colorMask);
+                half3 diffuseAlbedo = baseAlbedo * saturate(1.0 - spec * 0.85);
                 half3 emission = ComputeVehicleEmission(tex.rgb, illum, i.localPos, i.lightState, i.colorBlink.a);
 
                 float3 lDir = SafeNormalize(_WorldSpaceLightPos0.xyz, float3(0.0, 1.0, 0.0));
                 float3 vDir = SafeNormalize(_WorldSpaceCameraPos.xyz - i.worldPos, float3(0.0, 1.0, 0.0));
                 float3 hDir = SafeNormalize(lDir + vDir, float3(0.0, 1.0, 0.0));
                 float ndl = max(0.0, dot(wn, lDir));
-                float specTerm = pow(max(0.0, dot(wn, hDir)), 16.0 + spec * 48.0) * spec * 0.45;
+                float specTerm = pow(max(0.0, dot(wn, hDir)), clamp(12.0 + spec * 96.0, 8.0, 128.0)) * spec * 0.35;
                 fixed shadow = SHADOW_ATTENUATION(i);
                 half3 ambient = max(half3(0.0, 0.0, 0.0), ShadeSH9(half4(wn, 1.0)));
-                half3 col = albedo * (ambient + _LightColor0.rgb * ndl * shadow) + _LightColor0.rgb * specTerm * shadow + emission;
+                half3 envRefl = ambient * (spec * spec * 0.25);
+                half3 col = diffuseAlbedo * (ambient + _LightColor0.rgb * ndl * shadow) + envRefl + _LightColor0.rgb * specTerm * shadow + emission;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return half4(max(half3(0.0, 0.0, 0.0), col), 1.0);
             }
