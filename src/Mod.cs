@@ -340,6 +340,7 @@ namespace CS1Turbo
             NetLaneCache.EnsureTableCapacity();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            SafetyGuard.RunSafe("Load.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             if (Config.Enabled && Config.EnableSelectiveShadowCaster && !SafeModeActive) SelectiveShadowCaster.RefreshPrefabCache();
             CpuOpt.OnSceneTransitionGc(Config);
             ApplyAll();

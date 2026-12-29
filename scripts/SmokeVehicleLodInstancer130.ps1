@@ -3,10 +3,11 @@
 #   Baseline: TI=2 ALLSRC=1 BPC=1 NLC=1 NNO=1 SSC=0
 #   SMOKE_OFF (VLI=0) -> SMOKE_ON (VLI=1)
 #   Optional frozen-tick paused Day (13.5h) & Night (23.0h) screenshots + VisualDiff.
-# Also prints NetLaneCache NlcMismatchesDelta & cached_entries to live-verify 0e61aa4 fix!
+# Also prints NetLaneCache NlcMismatchesDelta & cached_entries to live-verify 0e61aa4 fix
+# and extracts any VehicleLodInstancer ATLAS DIAG lines from CS1Turbo.log.
 # Hard FAIL-FAST rejects backend!=Indirect, patched!=true, enabled!=true, tripped, flush_errors>0,
 # 0 lod_instances/lod_batches, or non-reduced VehicleManager.real_submissions vs SMOKE_OFF.
-# Always restores live v1.2.3 RC DLL, CS1Turbo_Config.xml, and BenchRequest in finally.
+# Always restores live v1.2.3 RC DLL, CS1Turbo_Config.xml, and BenchRequest when Cities.exe exits.
 param(
     [switch]$Run,
     [switch]$Recover,
@@ -14,8 +15,8 @@ param(
     [switch]$CaptureScreenshots,
     [string]$ValidateJson = '',
     [string]$ValidateBaselineJson = '',
-    [int]$WarmupSec = 10,
-    [int]$CaptureSec = 15
+    [ValidateRange(0, 3600)][int]$WarmupSec = 10,
+    [ValidateRange(3, 3600)][int]$CaptureSec = 15
 )
 $ErrorActionPreference = 'Stop'
 
@@ -24,6 +25,7 @@ $base = Join-Path $root 'benchmarks\backup\VehicleLodSmoke'
 $pending = Join-Path $base 'pending.txt'
 $local = Join-Path $env:LOCALAPPDATA 'Colossal Order\Cities_Skylines'
 $turboDir = Join-Path $local 'CS1Turbo'
+$turboLog = Join-Path $turboDir 'CS1Turbo.log'
 $exportDir = Join-Path $turboDir 'exports'
 $cfg = Join-Path $turboDir 'CS1Turbo_Config.xml'
 $benchReqFile = Join-Path $turboDir 'CS1Turbo_BenchRequest.json'
@@ -132,6 +134,49 @@ function Send-Trigger([string]$command, [int]$timeoutSec = 15, [switch]$WaitDone
     }
     throw "Trigger timeout waiting for: $command"
 }
+function Read-SimState {
+    $reply = Send-Trigger 'GET_SIM_STATE' -WaitDone
+    if ($reply -notmatch '^SIM_STATE PAUSED=([01]) SPEED=(\d+) FRAME=(\d+)$') {
+        throw "Unexpected simulation state: $reply"
+    }
+    [pscustomobject]@{ Paused = ($Matches[1] -eq '1'); Speed = [int]$Matches[2]; Frame = [uint32]$Matches[3] }
+}
+function Set-Arm([int]$vli) {
+    $reply = Send-Trigger (Format-SetOptTrigger $vli) -WaitDone
+    if ($reply -notmatch '(^| )BPC=1( |$)' -or
+        $reply -notmatch '(^| )TI=2( |$)' -or
+        $reply -notmatch '(^| )ALLSRC=1( |$)' -or
+        $reply -notmatch '(^| )SSC=0( |$)' -or
+        $reply -notmatch '(^| )NLC=1( |$)' -or
+        $reply -notmatch '(^| )NNO=1( |$)' -or
+        $reply -notmatch "(^| )VLI=$vli( |$)" -or
+        ($vli -eq 1 -and ($reply -notmatch '(^| )VLI_PATCHED=1( |$)' -or $reply -notmatch '(^| )VLI_BACKEND=Indirect( |$)'))) {
+        throw "SET_OPT did not activate requested VehicleLod state: $reply"
+    }
+    return $reply
+}
+function Assert-CaptureContext($cities, [string]$label) {
+    if ($cities.HasExited) { throw "Cities exited during $label." }
+    if (![VliSmokeWin]::Active([uint32]$cities.Id)) { throw "Cities lost foreground focus during $label." }
+    if (Get-Process -Name 'LosslessScaling*' -ErrorAction SilentlyContinue) { throw 'Lossless Scaling started during smoke test.' }
+}
+function Assert-FrozenFrame([uint32]$frame) {
+    $state = Read-SimState
+    if (!$state.Paused -or $state.Frame -ne $frame) { throw "Screenshot tick changed ($frame to $($state.Frame))." }
+}
+function Wait-F8($cities) {
+    $released = $false
+    $deadline = (Get-Date).AddMinutes(15)
+    while ((Get-Date) -lt $deadline) {
+        if ($cities.HasExited) { throw 'Cities closed before F8.' }
+        if (Get-Process -Name 'LosslessScaling*' -ErrorAction SilentlyContinue) { throw 'Lossless Scaling started during smoke test.' }
+        $down = [VliSmokeWin]::F8()
+        if (!$down) { $released = $true }
+        if ($released -and $down -and [VliSmokeWin]::Active([uint32]$cities.Id)) { return }
+        Start-Sleep -Milliseconds 80
+    }
+    throw 'F8 timeout.'
+}
 function Measure-ImageMad([string]$pathA, [string]$pathB) {
     Add-Type -AssemblyName System.Drawing
     if (-not ('VliSmokeImageDiff' -as [type])) {
@@ -174,44 +219,113 @@ public static class VliSmokeImageDiff {
 function Capture-ScreenshotPng([string]$outPath, [string]$label) {
     if (Test-Path -LiteralPath $outPath) { Remove-Item -LiteralPath $outPath -Force -ErrorAction SilentlyContinue }
     $null = Send-Trigger ("CAPTURE_PNG " + $outPath) -WaitDone
-    $dl = (Get-Date).AddSeconds(15)
-    while ((Get-Date) -lt $dl) {
-        if ((Test-Path -LiteralPath $outPath) -and (Get-Item -LiteralPath $outPath).Length -gt 0) { break }
+    $deadline = (Get-Date).AddSeconds(15)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        if ((Test-Path -LiteralPath $outPath) -and (Get-Item -LiteralPath $outPath).Length -gt 0) {
+            try {
+                $fs = [IO.File]::Open($outPath, 'Open', 'Read', 'None')
+                $fs.Close(); $fs.Dispose()
+                $ready = $true; break
+            } catch { }
+        }
         Start-Sleep -Milliseconds 200
     }
-    if (-not (Test-Path -LiteralPath $outPath) -or (Get-Item -LiteralPath $outPath).Length -le 0) {
-        throw "Screenshot $label was not written within timeout: $outPath"
-    }
+    if (-not $ready) { throw "Screenshot $label was not written/closed cleanly: $outPath" }
     Write-Host "Captured $label screenshot: $outPath" -ForegroundColor Green
+}
+function Capture-VisualPair($cities, [string]$resultDir, [string]$pose) {
+    $null = Send-Trigger 'SET_PAUSED 1' -WaitDone
+    $null = Send-Trigger ("SNAP_CAMERA " + $pose) -WaitDone
+    $state = Read-SimState
+    if (!$state.Paused) { throw 'Simulation did not pause for screenshots.' }
+    $frame = $state.Frame
+    try {
+        foreach ($shot in @(@{ Hour = '13.5'; Name = 'day' }, @{ Hour = '23.0'; Name = 'night' })) {
+            $null = Send-Trigger ("SET_DAYTIME " + $shot.Hour) -WaitDone
+            Start-Sleep -Seconds 2
+            Assert-FrozenFrame $frame
+            foreach ($pair in @(@{ Stem = 'SMOKE_OFF'; Vli = 0 }, @{ Stem = 'SMOKE_ON'; Vli = 1 })) {
+                Assert-CaptureContext $cities "$($pair.Stem) $($shot.Name) screenshot"
+                $null = Set-Arm $pair.Vli
+                Start-Sleep -Milliseconds 800
+                Assert-FrozenFrame $frame
+                $path = Join-Path $resultDir "$($pair.Stem)_$($shot.Name).png"
+                Capture-ScreenshotPng $path "$($pair.Stem) $($shot.Name.ToUpperInvariant())"
+                Assert-CaptureContext $cities "$($pair.Stem) $($shot.Name) screenshot"
+                Assert-FrozenFrame $frame
+            }
+        }
+    } finally {
+        $null = Send-Trigger 'RESTORE_DAYTIME' -WaitDone
+    }
+    Assert-FrozenFrame $frame
+    Set-Content -LiteralPath (Join-Path $resultDir 'visual_tick.txt') -Value "Paused simulation frame: $frame" -Encoding ASCII
+    $madDay = Measure-ImageMad (Join-Path $resultDir 'SMOKE_OFF_day.png') (Join-Path $resultDir 'SMOKE_ON_day.png')
+    $madNight = Measure-ImageMad (Join-Path $resultDir 'SMOKE_OFF_night.png') (Join-Path $resultDir 'SMOKE_ON_night.png')
+    $inv = [cultureinfo]::InvariantCulture
+    $msg = "VisualDiff(day=$($madDay.ToString('F4', $inv)), night=$($madNight.ToString('F4', $inv)))"
+    Write-Host $msg -ForegroundColor Cyan
+    Set-Content -LiteralPath (Join-Path $resultDir 'visual_diff.txt') -Value $msg -Encoding ASCII
+}
+function Extract-AtlasDiagLines([string]$logPath, [long]$startOffset, [string]$outPath) {
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    if (Test-Path -LiteralPath $logPath) {
+        $fs = $null
+        try {
+            $fs = [IO.File]::Open($logPath, 'Open', 'Read', 'ReadWrite')
+            $offset = if ($fs.Length -ge $startOffset) { $startOffset } else { 0L }
+            $null = $fs.Seek($offset, [IO.SeekOrigin]::Begin)
+            $sr = New-Object IO.StreamReader($fs)
+            try {
+                while ($null -ne ($line = $sr.ReadLine())) {
+                    if ($line -match 'VehicleLodInstancer ATLAS DIAG') { $lines.Add($line) }
+                }
+            } finally {
+                $sr.Dispose()
+            }
+        } finally {
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
+    if ($lines.Count -gt 0) {
+        $lines.ToArray() | Set-Content -LiteralPath $outPath -Encoding UTF8
+        Write-Host ("VehicleLodInstancer ATLAS DIAG lines ({0}):" -f $lines.Count) -ForegroundColor Cyan
+        foreach ($l in $lines) { Write-Host "  $l" -ForegroundColor Gray }
+    } else {
+        'NO VehicleLodInstancer ATLAS DIAG lines recorded in this session.' | Set-Content -LiteralPath $outPath -Encoding UTF8
+        Write-Host 'No VehicleLodInstancer ATLAS DIAG lines found in CS1Turbo.log for this session.' -ForegroundColor Yellow
+    }
 }
 function Restore-State {
     if (!(Test-Path -LiteralPath $pending)) { Write-Host 'No VehicleLodSmoke recovery pending.'; return }
-    if (Get-Process Cities -ErrorAction SilentlyContinue) { throw 'Close Cities.exe first before recovery.' }
-    $parts = (Get-Content -LiteralPath $pending -Raw).Trim().Split(' ')
-    if ($parts.Count -lt 3) { throw 'Invalid VehicleLodSmoke recovery journal.' }
-    $runId = $parts[0]; $expectedDll = $parts[1]; $expectedCfg = $parts[2]
-    $expectedReq = if ($parts.Count -ge 4) { $parts[3] } else { 'NONE' }
+    if (Get-Process Cities -ErrorAction SilentlyContinue) { throw 'Close Cities.exe without saving before recovery.' }
+    $journal = (Get-Content -LiteralPath $pending -Raw).Trim()
+    if ($journal -notmatch '^(?<id>[a-f0-9]{12}) (?<dll>[A-F0-9]{64}) (?<cfg>[A-F0-9]{64}) (?<req>NONE|[A-F0-9]{64})$' -or
+        $Matches.dll -ne $rcHash) { throw 'Invalid VehicleLodSmoke recovery journal.' }
+    $backupFolder = Join-Path $base $Matches.id
+    $expectedCfg = $Matches.cfg; $expectedReq = $Matches.req
 
-    $bakDll = Join-Path $base "$runId\CS1Turbo.dll"
-    $bakCfg = Join-Path $base "$runId\CS1Turbo_Config.xml"
-    Check-File $bakDll $expectedDll
+    $bakDll = Join-Path $backupFolder 'CS1Turbo.dll'
+    $bakCfg = Join-Path $backupFolder 'CS1Turbo_Config.xml'
+    Check-File $bakDll $rcHash
     Check-File $bakCfg $expectedCfg
     Copy-Item -LiteralPath $bakDll -Destination $dll -Force
-    Check-File $dll $expectedDll
-    if ((Digest $cfg) -ne $expectedCfg) {
-        Copy-Item -LiteralPath $bakCfg -Destination $cfg -Force
-        Check-File $cfg $expectedCfg
-    }
-    if ($expectedReq -eq 'NONE') {
-        if (Test-Path -LiteralPath $benchReqFile) { Remove-Item -LiteralPath $benchReqFile -Force -ErrorAction SilentlyContinue }
-    } else {
-        $bakReq = Join-Path $base "$runId\CS1Turbo_BenchRequest.json"
+    Check-File $dll $rcHash
+    Copy-Item -LiteralPath $bakCfg -Destination $cfg -Force
+    Check-File $cfg $expectedCfg
+    if ($expectedReq -ne 'NONE') {
+        $bakReq = Join-Path $backupFolder 'CS1Turbo_BenchRequest.json'
         Check-File $bakReq $expectedReq
         Copy-Item -LiteralPath $bakReq -Destination $benchReqFile -Force
         Check-File $benchReqFile $expectedReq
+    } elseif (Test-Path -LiteralPath $benchReqFile) {
+        Remove-Item -LiteralPath $benchReqFile -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($path in $triggerFile, $doneFile) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
     }
     Remove-Item -LiteralPath $pending -Force
-    Remove-Item -LiteralPath $triggerFile, $doneFile -Force -ErrorAction SilentlyContinue
     Write-Host 'v1.2.3 RC DLL, original CS1Turbo_Config.xml, and BenchRequest restored and verified.' -ForegroundColor Green
 }
 
@@ -229,10 +343,16 @@ if ($ValidateJson) {
 
 if ($SelfTest) {
     Write-Host '=== SmokeVehicleLodInstancer130 SelfTest ==='
-    $sampleXml = '<TurboConfig><Enabled>false</Enabled><SafeMode>true</SafeMode><Profile>Balanced</Profile></TurboConfig>'
+    $sampleXml = '<TurboConfig><Enabled>false</Enabled><SafeMode>true</SafeMode><Profile>Balanced</Profile><EnableSelectiveShadowCaster>true</EnableSelectiveShadowCaster></TurboConfig>'
     $built = Build-StartupConfigXml $sampleXml
     [xml]$bd = $built
-    if ($bd.TurboConfig.EnableVehicleLodInstancer -ne 'true' -or $bd.TurboConfig.EnableTreeInstancer -ne 'true' -or $bd.TurboConfig.EnableNetLaneCache -ne 'true' -or $bd.TurboConfig.EnableSelectiveShadowCaster -ne 'false') {
+    $tc = $bd.TurboConfig
+    if ($tc.Enabled -ne 'true' -or $tc.SafeMode -ne 'false' -or $tc.Profile -ne 'MaximumQuality' -or
+        $tc.VisualPreset -ne 'CrispNordic' -or $tc.EnableBuildingPropsCache -ne 'true' -or
+        $tc.EnableTreeInstancer -ne 'true' -or $tc.EnableTreeInstancerLod -ne 'true' -or
+        $tc.EnableTreeInstancerAllSources -ne 'true' -or $tc.EnableSelectiveShadowCaster -ne 'false' -or
+        $tc.EnableNetLaneCache -ne 'true' -or $tc.EnableNetNameOverlayCull -ne 'true' -or
+        $tc.EnableVehicleLodInstancer -ne 'true') {
         throw 'Build-StartupConfigXml mismatch'
     }
     if ((Format-SetOptTrigger 0) -ne 'SET_OPT BPC=1 TI=2 ALLSRC=1 SSC=0 NLC=1 NNO=1 VLI=0') { throw 'Trigger VLI=0 mismatch' }
@@ -242,6 +362,10 @@ if ($SelfTest) {
     if (@(Get-VehicleLodValidationErrors $badOn $offObj).Count -lt 5) { throw 'Fail-fast validator did not reject bad smoke JSON' }
     $goodOn = '{"vehicle_lod_instancer":{"backend":"Indirect","patched":true,"enabled":true,"tripped":false,"flush_errors":0,"lod_instances":950,"lod_batches":31},"draw_call_data_snapshot":{"managers":[{"name":"VehicleManager","real_submissions":58}]}}' | ConvertFrom-Json
     if (@(Get-VehicleLodValidationErrors $goodOn $offObj).Count -ne 0) { throw 'Fail-fast validator rejected valid smoke JSON' }
+    $sameReal = '{"vehicle_lod_instancer":{"backend":"Indirect","patched":true,"enabled":true,"tripped":false,"flush_errors":0,"lod_instances":950,"lod_batches":31},"draw_call_data_snapshot":{"managers":[{"name":"VehicleManager","real_submissions":100}]}}' | ConvertFrom-Json
+    if (@(Get-VehicleLodValidationErrors $sameReal $offObj).Count -ne 1) { throw 'Fail-fast validator did not reject non-dropped submissions' }
+    $trippedOn = '{"vehicle_lod_instancer":{"backend":"Indirect","patched":true,"enabled":true,"tripped":true,"flush_errors":3,"lod_instances":10,"lod_batches":1},"draw_call_data_snapshot":{"managers":[{"name":"VehicleManager","real_submissions":50}]}}' | ConvertFrom-Json
+    if (@(Get-VehicleLodValidationErrors $trippedOn $offObj).Count -lt 2) { throw 'Fail-fast validator did not reject tripped/flush_errors' }
     Write-Output 'SmokeVehicleLodInstancer130 SelfTest: PASS'
     return
 }
@@ -254,6 +378,14 @@ if ($Recover) {
 
 # Read-only preflight
 if (Test-Path -LiteralPath $pending) { throw 'Pending recovery found. Run with -Recover first.' }
+if (Get-Process -Name 'Cities', 'LosslessScaling*' -ErrorAction SilentlyContinue) {
+    throw 'Close Cities and Lossless Scaling (including tray) first.'
+}
+foreach ($p in 'Quick120', 'FastFrustumAB', 'ShadowAB', 'BuildingLodAB', 'RenderDiag130', 'BuildingPropsAB', 'TreeInstancerAB', 'TreeInstancerSmoke', 'CombinedAB', 'ShadowCasterAB', 'NetVramDiag130', 'NetOptAB', 'VehicleLodAB') {
+    if (Test-Path -LiteralPath (Join-Path $root "benchmarks\backup\$p\pending.txt")) { throw "Pending $p recovery exists." }
+}
+$mods = @(Get-ChildItem (Join-Path $local 'Addons\Mods') -Filter CS1Turbo.dll -File -Recurse)
+if ($mods.Count -ne 1 -or $mods[0].FullName -ne $dll) { throw 'Ambiguous local CS1Turbo.dll installation.' }
 Check-File $dll $rcHash
 if (!(Test-Path -LiteralPath $diagDll)) { throw "Missing RENDER_DIAG DLL: $diagDll. Build with: .\scripts\build.ps1 -RenderDiag -Isolated" }
 Check-Saves
@@ -268,10 +400,23 @@ if (-not $Run) {
     return
 }
 
-if (Get-Process -Name 'Cities', 'LosslessScaling*' -ErrorAction SilentlyContinue) {
-    throw 'Close Cities and Lossless Scaling (including tray) first.'
-}
+if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start Steam normally first.' }
 if (-not $poseFound) { throw "Missing saved Dense Center pose: $poseCenter" }
+
+if (-not ('VliSmokeWin' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VliSmokeWin {
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint id);
+ [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+ static uint Owner(IntPtr h){ uint id; GetWindowThreadProcessId(h, out id); return id; }
+ public static bool Active(uint id){ return Owner(GetForegroundWindow()) == id; }
+ public static bool F8(){ return GetAsyncKeyState(0x77) < 0; }
+}
+'@
+}
 
 $runId = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $out = Join-Path $base $runId
@@ -283,57 +428,55 @@ $origCfgText = Get-Content -LiteralPath $cfg -Raw
 $origReqHash = 'NONE'
 Copy-Item -LiteralPath $dll -Destination (Join-Path $out 'CS1Turbo.dll') -Force
 Copy-Item -LiteralPath $cfg -Destination (Join-Path $out 'CS1Turbo_Config.xml') -Force
+Check-File (Join-Path $out 'CS1Turbo.dll') $rcHash
+Check-File (Join-Path $out 'CS1Turbo_Config.xml') $origCfgHash
 if (Test-Path -LiteralPath $benchReqFile) {
     $origReqHash = Digest $benchReqFile
     Copy-Item -LiteralPath $benchReqFile -Destination (Join-Path $out 'CS1Turbo_BenchRequest.json') -Force
-    Remove-Item -LiteralPath $benchReqFile -Force
+    Check-File (Join-Path $out 'CS1Turbo_BenchRequest.json') $origReqHash
 }
 "$runId $origDllHash $origCfgHash $origReqHash" | Set-Content -LiteralPath $pending -Encoding ASCII
+$diagHash = Digest $diagDll
+$logStartOffset = if (Test-Path -LiteralPath $turboLog) { (Get-Item -LiteralPath $turboLog).Length } else { 0L }
 
 $proc = $null
 $validationFailed = $false
 try {
     Copy-Item -LiteralPath $diagDll -Destination $dll -Force
-    Build-StartupConfigXml $origCfgText | Set-Content -LiteralPath $cfg -Encoding UTF8
-    Remove-Item -LiteralPath $triggerFile, $doneFile -Force -ErrorAction SilentlyContinue
-
-    $proc = Start-Process -FilePath (Join-Path $game 'Cities.exe') -WorkingDirectory $game -PassThru
-    Write-Host "Results & backup: $out" -ForegroundColor Cyan
-    Write-Host 'Cities.exe launched (SINGLE launch). Load CS1Turbo_Bench_Copy (MaximumQuality + CrispNordic, LS OFF).' -ForegroundColor Cyan
-    Write-Host "Press F8 once loaded to snap to Dense Center ($poseCenter) and run SMOKE_OFF (VLI=0) -> SMOKE_ON (VLI=1)." -ForegroundColor Yellow
-
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class VliSmokeKey { [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int k); }' -ErrorAction SilentlyContinue
-    while (-not $proc.HasExited) {
-        if (([VliSmokeKey]::GetAsyncKeyState(0x77) -band 0x8000) -ne 0) { break }
-        Start-Sleep -Milliseconds 120
+    Check-File $dll $diagHash
+    Set-Content -LiteralPath $cfg -Value (Build-StartupConfigXml $origCfgText) -Encoding UTF8
+    foreach ($path in $benchReqFile, $triggerFile, $doneFile) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
     }
-    if ($proc.HasExited) { throw 'Cities.exe exited before F8 trigger.' }
 
-    $null = Send-Trigger ("SNAP_CAMERA_PATH " + $poseCenter) -WaitDone
+    $launchTime = (Get-Date).AddSeconds(-2)
+    $logFile = "$game\Cities_Data\output_log.txt"
+    $proc = Start-Process -FilePath "$game\Cities.exe" -WorkingDirectory $game -ArgumentList '-noWorkshop', '-force-d3d11' -PassThru
+    $null = $proc.Handle
+    Write-Host "Results & backup: $out" -ForegroundColor Cyan
+    Write-Host 'Cities.exe launched (SINGLE launch). Load CS1Turbo_Bench_Copy (MaximumQuality + CrispNordic, LS OFF).' -ForegroundColor Yellow
+
+    $dl = (Get-Date).AddMinutes(10); $loaded = $false
+    while ((Get-Date) -lt $dl) {
+        if ($proc.HasExited) { throw 'Cities exited during load.' }
+        if ((Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).LastWriteTime -ge $launchTime) {
+            $raw = Get-Content -LiteralPath $logFile -Raw -ErrorAction SilentlyContinue
+            if ($raw -and $raw -match 'Loaded simulation data from:' -and $raw -match 'RENDER_DIAG: Deep rendering profiler patches installed') {
+                $loaded = $true; break
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if (!$loaded) { throw 'Load timeout or RENDER_DIAG patches missing.' }
+
+    Write-Host "Press F8 once loaded to snap to Dense Center ($poseCenter) and run SMOKE_OFF (VLI=0) -> SMOKE_ON (VLI=1)." -ForegroundColor Yellow
+    [console]::Beep(700, 150)
+    Wait-F8 $proc
+    [console]::Beep(900, 150)
+    $null = Send-Trigger ("SNAP_CAMERA " + $poseCenter) -WaitDone
 
     if ($CaptureScreenshots) {
-        $null = Send-Trigger 'PAUSE' -WaitDone
-        $null = Send-Trigger 'SET_DAYTIME 13.5' -WaitDone
-        $null = Send-Trigger (Format-SetOptTrigger 0) -WaitDone
-        Start-Sleep -Seconds 2
-        Capture-ScreenshotPng (Join-Path $out 'SMOKE_OFF_day.png') 'SMOKE_OFF DAY'
-        $null = Send-Trigger (Format-SetOptTrigger 1) -WaitDone
-        Start-Sleep -Seconds 2
-        Capture-ScreenshotPng (Join-Path $out 'SMOKE_ON_day.png') 'SMOKE_ON DAY'
-
-        $null = Send-Trigger 'SET_DAYTIME 23.0' -WaitDone
-        $null = Send-Trigger (Format-SetOptTrigger 0) -WaitDone
-        Start-Sleep -Seconds 2
-        Capture-ScreenshotPng (Join-Path $out 'SMOKE_OFF_night.png') 'SMOKE_OFF NIGHT'
-        $null = Send-Trigger (Format-SetOptTrigger 1) -WaitDone
-        Start-Sleep -Seconds 2
-        Capture-ScreenshotPng (Join-Path $out 'SMOKE_ON_night.png') 'SMOKE_ON NIGHT'
-
-        $null = Send-Trigger 'RESTORE_DAYTIME' -WaitDone
-        $madDay = Measure-ImageMad (Join-Path $out 'SMOKE_OFF_day.png') (Join-Path $out 'SMOKE_ON_day.png')
-        $madNight = Measure-ImageMad (Join-Path $out 'SMOKE_OFF_night.png') (Join-Path $out 'SMOKE_ON_night.png')
-        Write-Host ("VisualDiff(day={0:F4}, night={1:F4})" -f $madDay, $madNight) -ForegroundColor Cyan
-        ("VisualDiff(day={0:F4}, night={1:F4})" -f $madDay, $madNight) | Set-Content -LiteralPath (Join-Path $out 'visual_diff.txt') -Encoding ASCII
+        Capture-VisualPair $proc $out $poseCenter
     }
 
     $armJsons = @{}
@@ -341,20 +484,44 @@ try {
         @{ Key = 'SMOKE_OFF'; Vli = 0 },
         @{ Key = 'SMOKE_ON';  Vli = 1 }
     )) {
-        $optStatus = Send-Trigger (Format-SetOptTrigger $arm.Vli) -WaitDone
-        Write-Host "$($arm.Key) [$optStatus] - warmup ${WarmupSec}s, capture ${CaptureSec}s (1x)" -ForegroundColor Cyan
-        $null = Send-Trigger ("SNAP_CAMERA_PATH " + $poseCenter) -WaitDone
-        $null = Send-Trigger 'SPEED1' -WaitDone
-        Start-Sleep -Seconds $WarmupSec
-        $null = Send-Trigger ("START " + $arm.Key) -WaitDone
-        Start-Sleep -Seconds $CaptureSec
-        $stopRes = Send-Trigger 'STOP_EXPORT' -WaitDone
+        $optStatus = Set-Arm $arm.Vli
+        Write-Host "$($arm.Key) [$optStatus] - ${WarmupSec}s warmup, ${CaptureSec}s active 1x capture" -ForegroundColor Cyan
+        $null = Send-Trigger ("SNAP_CAMERA " + $poseCenter) -WaitDone
+        $null = Send-Trigger 'SET_SPEED 1' -WaitDone
+        $null = Send-Trigger 'SET_PAUSED 0' -WaitDone
+        for ($i = 0; $i -lt $WarmupSec; $i++) {
+            Assert-CaptureContext $proc "$($arm.Key) warmup"
+            Start-Sleep -Seconds 1
+        }
+        $startSim = Read-SimState
+        if ($startSim.Paused -or $startSim.Speed -ne 1) { throw "$($arm.Key) is not running at 1x." }
+        Assert-CaptureContext $proc $arm.Key
+        foreach ($file in "renderdiag_$($arm.Key).json", "renderdiag_$($arm.Key)_zones.csv") {
+            $old = Join-Path $exportDir $file
+            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+        }
+        $null = Send-Trigger ("START " + $arm.Key)
+        for ($i = 0; $i -lt $CaptureSec; $i++) {
+            Assert-CaptureContext $proc "$($arm.Key) capture"
+            Start-Sleep -Seconds 1
+        }
+        $stopRes = Send-Trigger ("STOP " + $arm.Key) -WaitDone -TimeoutSec 20
+        $endSim = Read-SimState
+        if ($endSim.Paused -or $endSim.Speed -ne 1 -or $endSim.Frame -eq $startSim.Frame) {
+            throw "$($arm.Key) did not advance simulation at 1x."
+        }
+        [pscustomobject]@{ Start = $startSim; End = $endSim; CaptureSec = $CaptureSec } | ConvertTo-Json -Depth 3 |
+            Set-Content -LiteralPath (Join-Path $out "sim_$($arm.Key).json") -Encoding ASCII
         $srcJson = Join-Path $exportDir "renderdiag_$($arm.Key).json"
         if (-not (Test-Path -LiteralPath $srcJson)) { throw "Missing JSON export: $srcJson ($stopRes)" }
-        $dstJson = Join-Path $out "renderdiag_$($arm.Key).json"
-        Copy-Item -LiteralPath $srcJson -Destination $dstJson -Force
-        $armJsons[$arm.Key] = Get-Content -LiteralPath $dstJson -Raw | ConvertFrom-Json
+        foreach ($file in "renderdiag_$($arm.Key).json", "renderdiag_$($arm.Key)_zones.csv") {
+            $src = Join-Path $exportDir $file
+            if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $out $file) -Force }
+        }
+        $armJsons[$arm.Key] = Get-Content -LiteralPath (Join-Path $out "renderdiag_$($arm.Key).json") -Raw | ConvertFrom-Json
     }
+
+    Extract-AtlasDiagLines $turboLog $logStartOffset (Join-Path $out 'atlas_diag.txt')
 
     $offJ = $armJsons['SMOKE_OFF']
     $onJ = $armJsons['SMOKE_ON']
@@ -387,15 +554,19 @@ try {
             Tee-Object -FilePath (Join-Path $out 'validation.txt') | Write-Host -ForegroundColor Green
     }
 
+    [console]::Beep(1100, 180); [console]::Beep(700, 220)
     Write-Host 'Smoke complete. Quit Cities.exe WITHOUT saving.' -ForegroundColor Yellow
+    $proc.WaitForExit()
+    "Cities exit $($proc.ExitCode)" | Set-Content -LiteralPath (Join-Path $out 'exit.txt') -Encoding ASCII
+    $proc = $null
 } finally {
     if ($null -ne $proc -and -not $proc.HasExited) {
-        Write-Host 'Waiting for Cities.exe to exit cleanly...' -ForegroundColor Yellow
-        $proc.WaitForExit()
+        Write-Warning "Cities.exe is still running! Close it WITHOUT saving, then run: .\scripts\SmokeVehicleLodInstancer130.ps1 -Recover"
+    } else {
+        Restore-State
+        Check-Saves
+        Write-Host "Save hashes OK. Smoke results: $out" -ForegroundColor Green
     }
-    Restore-State
-    Check-Saves
-    Write-Host "Save hashes OK. Smoke results: $out" -ForegroundColor Green
 }
 if ($validationFailed) {
     throw "VehicleLodInstancer smoke FAIL-FAST validation failed. See $out\validation.txt"

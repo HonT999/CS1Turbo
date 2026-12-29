@@ -179,9 +179,43 @@ function Get-CalledMethods([Reflection.MethodBase]$fn) {
         $i += $len
     }
 }
+function Get-CalledMethodsWithDelegates([Reflection.MethodBase]$fn) {
+    $bytes = $fn.GetMethodBody().GetILAsByteArray()
+    for ($i = 0; $i -lt $bytes.Length;) {
+        $key = [int]$bytes[$i]; $i++
+        if ($key -eq 254) { $key = 65024 + [int]$bytes[$i]; $i++ }
+        $op = $ops[$key]
+        if (!$op) { throw "Invalid IL opcode at $i in $($fn.Name)" }
+        if ($op.Name -in 'call', 'callvirt') {
+            $member = $fn.Module.ResolveMember([BitConverter]::ToInt32($bytes, $i))
+            "$($member.DeclaringType.Name).$($member.Name)"
+        } elseif ($op.Name -eq 'ldftn') {
+            $target = $fn.Module.ResolveMethod([BitConverter]::ToInt32($bytes, $i))
+            if ($target.DeclaringType -eq $fn.DeclaringType -and $target.Name -like '<OnGameLevelLoaded>*') {
+                Get-CalledMethods $target
+            }
+        }
+        $len = switch ($op.OperandType.ToString()) {
+            InlineNone { 0 }
+            ShortInlineBrTarget { 1 }
+            ShortInlineI { 1 }
+            ShortInlineVar { 1 }
+            InlineVar { 2 }
+            InlineI8 { 8 }
+            InlineR { 8 }
+            InlineSwitch { 4 + 4 * [BitConverter]::ToInt32($bytes, $i) }
+            default { 4 }
+        }
+        $i += $len
+    }
+}
 $rbCalls = @(Get-CalledMethods ($rtType.GetMethod('FullRollbackToVanilla', [Reflection.BindingFlags]'Public,Static')))
 foreach ($rc in 'VehicleLodInstancer.UpdateConfig', 'VehicleLodInstancer.ReleaseAllBuffers') {
     if ($rbCalls -notcontains $rc) { throw "FullRollbackToVanilla missing: $rc" }
+}
+$loadCalls = @(Get-CalledMethodsWithDelegates ($rtType.GetMethod('OnGameLevelLoaded', [Reflection.BindingFlags]'Public,Static')))
+if ($loadCalls -notcontains 'VehicleLodInstancer.ReleaseAllBuffers') {
+    throw 'OnGameLevelLoaded missing: VehicleLodInstancer.ReleaseAllBuffers'
 }
 
 $ser = [System.Xml.Serialization.XmlSerializer]::new($cfgType)
@@ -340,15 +374,36 @@ $relBuf.Invoke($null, @()) | Out-Null
 $relBuf.Invoke($null, @()) | Out-Null
 Write-Output 'Offline unit tests (overflows=3, 53->1 batch, fallbacks, 3-error breaker, idempotent release): PASS'
 
-# 5. Script SelfTests + read-only preflights
-Write-Host '=== 5. Smoke & A/B script SelfTests + preflights ==='
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\SmokeVehicleLodInstancer130.ps1" -SelfTest
+# 5. Script SelfTests, static protocol checks + read-only preflights
+Write-Host '=== 5. Smoke & A/B script SelfTests + protocol checks + preflights ==='
+$smokePath = Join-Path $root 'scripts\SmokeVehicleLodInstancer130.ps1'
+$benchPath = Join-Path $root 'scripts\BenchVehicleLodInstancer130.ps1'
+$forbiddenPatterns = @('SNAP_CAMERA_PATH', '[''"]PAUSE[''"]', '[''"]SPEED1[''"]', 'STOP_EXPORT', '-ProcessId', 'START.*-WaitDone')
+$requiredCommon = @('-noWorkshop', '-force-d3d11', 'SET_PAUSED 1', 'SET_SPEED 1', 'SET_PAUSED 0', 'GET_SIM_STATE', 'SNAP_CAMERA ', 'STOP ')
+foreach ($sp in $smokePath, $benchPath) {
+    $src = [IO.File]::ReadAllText($sp)
+    foreach ($pat in $forbiddenPatterns) {
+        if ($src -match $pat) { throw "Forbidden token pattern '$pat' found in $sp" }
+    }
+    foreach ($reqTok in $requiredCommon) {
+        if (-not $src.Contains($reqTok)) { throw "Required token '$reqTok' missing from $sp" }
+    }
+}
+$benchSrc = [IO.File]::ReadAllText($benchPath)
+foreach ($reqTok in '--v1_metrics', '-OutFile') {
+    if (-not $benchSrc.Contains($reqTok)) { throw "Required token '$reqTok' missing from $benchPath" }
+}
+$smokeSrc = [IO.File]::ReadAllText($smokePath)
+if (-not $smokeSrc.Contains('ATLAS DIAG')) { throw "Required token 'ATLAS DIAG' missing from $smokePath" }
+Write-Output 'Static trigger/PresentMon/telemetry protocol checks: PASS'
+
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$smokePath" -SelfTest
 if ($LASTEXITCODE -ne 0) { throw 'SmokeVehicleLodInstancer130 SelfTest failed' }
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\SmokeVehicleLodInstancer130.ps1"
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$smokePath"
 if ($LASTEXITCODE -ne 0) { throw 'SmokeVehicleLodInstancer130 preflight failed' }
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchVehicleLodInstancer130.ps1" -SelfTest
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$benchPath" -SelfTest
 if ($LASTEXITCODE -ne 0) { throw 'BenchVehicleLodInstancer130 SelfTest failed' }
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchVehicleLodInstancer130.ps1"
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$benchPath"
 if ($LASTEXITCODE -ne 0) { throw 'BenchVehicleLodInstancer130 preflight failed' }
 
 Write-Host "`nALL Step 3.3 VehicleLodInstancer offline checks PASSED." -ForegroundColor Green
