@@ -1,0 +1,976 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using ColossalFramework;
+using HarmonyLib;
+using UnityEngine;
+
+namespace CS1Turbo.Optimizations
+{
+    /// <summary>
+    /// Isolated, opt-in GPU instancing renderer for CS1 standalone trees (TreeManager.EndRenderingImpl).
+    /// Clean-room Unity 5.6.7f1 DX11 implementation targeting CS1Turbo/TreeNearInstancedIndirect (SM 4.5),
+    /// CS1Turbo/TreeLodInstancedIndirect (SM 4.5), and CS1Turbo/TreeNearInstancedDMI (SM 3.5 fallback).
+    /// Strictly C# 3.0 / .NET 3.5, bounded pre-allocated pools, zero heap allocations on hot paths.
+    /// Building and net trees (outside TreeManager.EndRenderingImpl) always bypass to vanilla.
+    /// </summary>
+    public static class TreeInstancer
+    {
+        public const int MaxTrackedPrefabs = 64;
+        public const int MaxNearInstances = 8192;
+        public const int MaxLodInstances = 32768;
+        public const int MaxNearPerPrefab = 2048;
+        public const int MaxLodPerPrefab = 4096;
+        private const int MaxDmiBatch = 500; // Unity 5.6 UNITY_MAX_INSTANCE_COUNT = 500
+        private const int InstanceDataStride = 48; // 3 * Vector4 (posScale, colorWind, indexRuined)
+        private const string SafetyModule = "TreeInstancer";
+
+        private const string EmbeddedBundleName = "CS1Turbo.Resources.cs1turbo-trees-win.bundle";
+        private const string SidecarBundleFile = "cs1turbo-trees-win.bundle";
+        private const string ShaderNameNearIndirect = "CS1Turbo/TreeNearInstancedIndirect";
+        private const string ShaderNameNearDmi = "CS1Turbo/TreeNearInstancedDMI";
+        private const string ShaderNameLodIndirect = "CS1Turbo/TreeLodInstancedIndirect";
+
+        public enum BackendKind
+        {
+            None = 0,
+            Indirect = 1,
+            DrawMeshInstanced = 2
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TreeInstanceData
+        {
+            public Vector4 PosScale;    // xyz world pos (LOD adds m_center.y * (scale - 1)), w scale
+            public Vector4 ColorWind;   // rgb tint (LOD .linear), a wind speed
+            public Vector4 IndexRuined; // xyz objectIndex.xyz, w disableRuined (0/1)
+        }
+
+        private struct PrefabSlot
+        {
+            public TreeInfo Info;
+            public Mesh NearMesh;
+            public Material NearMat;
+            public Mesh LodMesh;
+            public Material LodMat;
+            public ComputeBuffer NearBuffer;
+            public ComputeBuffer NearArgsBuffer;
+            public ComputeBuffer LodBuffer;
+            public ComputeBuffer LodArgsBuffer;
+            public uint[] NearArgs;
+            public uint[] LodArgs;
+            public TreeInstanceData[] NearStaging;
+            public TreeInstanceData[] LodStaging;
+            public int NearCount;
+            public int NearCapacity;
+            public int LodCount;
+            public int LodCapacity;
+            public Bounds NearBounds;
+            public Bounds LodBounds;
+            public int NearLayer;
+            public int LodLayer;
+            public float LodCenterOffsetY;
+            public Color DefaultColor;
+            public bool NearEligible;
+            public bool LodEligible;
+            public bool HasGpuResources;
+            public bool TestOnly;
+        }
+
+        private static readonly PrefabSlot[] _prefabs = new PrefabSlot[MaxTrackedPrefabs];
+        private static int _prefabCount = 0;
+
+        // Pre-allocated scratch buffers for DrawMeshInstanced fallback (0 hot allocs)
+        private static readonly Matrix4x4[] _dmiMatrices = new Matrix4x4[MaxDmiBatch];
+        private static readonly Vector4[] _dmiColors = new Vector4[MaxDmiBatch];
+        private static readonly Vector4[] _dmiObjIdx = new Vector4[MaxDmiBatch];
+        private static readonly float[] _dmiDisableRuined = new float[MaxDmiBatch];
+        private static MaterialPropertyBlock _dmiBlock;
+
+        // Loaded bundle shaders
+        private static Shader _shaderNearIndirect;
+        private static Shader _shaderNearDmi;
+        private static Shader _shaderLodIndirect;
+        private static bool _bundleAttempted = false;
+        private static bool _bundleOk = false;
+
+        // Cached shader property IDs
+        private static int _idInstances;
+        private static int _idMainTex;
+        private static int _idXysMap;
+        private static int _idXycaMap;
+        private static int _idShadowAMap;
+        private static int _idShadowMatrix;
+        private static int _idTileRect;
+        private static int _idCutoff;
+        private static int _idShininess;
+        private static int _idColor;
+        private static int _idObjectIndex;
+        private static int _idDisableRuined;
+        private static bool _idsInitialized = false;
+
+        // Runtime state
+        private static BackendKind _backend = BackendKind.None;
+        private static bool _runtimeEnabled = false;
+        private static bool _lodEnabled = true;
+        private static bool _isPatched = false;
+        private static bool _tripped = false;
+        private static bool _inTreeEndRendering = false;
+        private static bool _useTestOverride = false;
+        private static int _testInfoMode = 0;
+        private static int _mainThreadId = -1;
+        private static int _nearTotalThisFrame = 0;
+        private static int _lodTotalThisFrame = 0;
+
+        // Stats (read by diagnostics / tests)
+        private static int _nearBatchesLastFrame = 0;
+        private static int _lodBatchesLastFrame = 0;
+        private static int _nearInstancesLastFrame = 0;
+        private static int _lodInstancesLastFrame = 0;
+        private static long _vanillaFallbacksLastFrame = 0;
+        private static long _vanillaFallbacksCurFrame = 0;
+        private static long _nearInstancesTotal = 0;
+        private static long _lodInstancesTotal = 0;
+        private static long _vanillaFallbacksTotal = 0;
+
+        public static bool IsPatched { get { return _isPatched; } }
+        public static bool IsRuntimeEnabled { get { return _runtimeEnabled; } }
+        public static bool IsLodEnabled { get { return _lodEnabled; } }
+        public static bool IsTripped { get { return _tripped; } }
+        public static BackendKind ActiveBackend { get { return _backend; } }
+        public static string ActiveBackendName { get { return _backend.ToString(); } }
+        public static int NearCapacity { get { return MaxNearInstances; } }
+        public static int LodCapacity { get { return MaxLodInstances; } }
+        public static int PrefabCapacity { get { return MaxTrackedPrefabs; } }
+        public static int NearBatchesLastFrame { get { return _nearBatchesLastFrame; } }
+        public static int LodBatchesLastFrame { get { return _lodBatchesLastFrame; } }
+        public static int NearInstancesLastFrame { get { return _nearInstancesLastFrame; } }
+        public static int LodInstancesLastFrame { get { return _lodInstancesLastFrame; } }
+        public static long VanillaFallbacksLastFrame { get { return _vanillaFallbacksLastFrame; } }
+        public static long NearInstancesTotal { get { return _nearInstancesTotal; } }
+        public static long LodInstancesTotal { get { return _lodInstancesTotal; } }
+        public static long VanillaFallbacksTotal { get { return _vanillaFallbacksTotal; } }
+
+        private static void EnsureShaderIds()
+        {
+            if (_idsInitialized) return;
+            _idInstances = Shader.PropertyToID("_CS1TreeInstances");
+            _idMainTex = Shader.PropertyToID("_MainTex");
+            _idXysMap = Shader.PropertyToID("_XYSMap");
+            _idXycaMap = Shader.PropertyToID("_XYCAMap");
+            _idShadowAMap = Shader.PropertyToID("_ShadowAMap");
+            _idShadowMatrix = Shader.PropertyToID("_ShadowMatrix");
+            _idTileRect = Shader.PropertyToID("_TileRect");
+            _idCutoff = Shader.PropertyToID("_Cutoff");
+            _idShininess = Shader.PropertyToID("_Shininess");
+            _idColor = Shader.PropertyToID("_Color");
+            _idObjectIndex = Shader.PropertyToID("_ObjectIndex");
+            _idDisableRuined = Shader.PropertyToID("_DisableRuined");
+            _idsInitialized = true;
+        }
+
+        public static void UpdateConfig(TurboConfig cfg)
+        {
+            bool enable = cfg != null && cfg.Enabled && cfg.EnableTreeInstancer && !_tripped && !CS1TurboRuntime.SafeModeActive;
+            _lodEnabled = cfg != null && cfg.EnableTreeInstancerLod;
+            if (!enable && _runtimeEnabled)
+            {
+                _runtimeEnabled = false;
+                ReleaseAllBuffers();
+                return;
+            }
+            _runtimeEnabled = enable;
+        }
+
+        public static void InstallPatches(Harmony harmony, TurboConfig cfg)
+        {
+            if (_isPatched || harmony == null || cfg == null || !cfg.Enabled || !cfg.EnableTreeInstancer) return;
+
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            _tripped = false;
+            _inTreeEndRendering = false;
+            _useTestOverride = false;
+            _isPatched = SafetyGuard.RunSafe("TreeInstancer.Install", delegate
+            {
+                EnsureShaderIds();
+                if (_dmiBlock == null) _dmiBlock = new MaterialPropertyBlock();
+                LoadBundleAndSelectBackend();
+                if (_backend == BackendKind.None)
+                {
+                    SafetyGuard.Log("TreeInstancer: No supported instanced shader backend; staying vanilla.");
+                    return;
+                }
+
+                const BindingFlags instFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                const BindingFlags statFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+
+                MethodInfo endRender = typeof(TreeManager).GetMethod("EndRenderingImpl", instFlags, null,
+                    new Type[] { typeof(RenderManager.CameraInfo) }, null);
+                if (endRender == null || endRender.ReturnType != typeof(void))
+                    throw new MissingMethodException("TreeManager", "EndRenderingImpl");
+
+                MethodInfo renderInst = typeof(TreeInstance).GetMethod("RenderInstance", statFlags, null,
+                    new Type[]
+                    {
+                        typeof(RenderManager.CameraInfo),
+                        typeof(TreeInfo),
+                        typeof(Vector3),
+                        typeof(float),
+                        typeof(float),
+                        typeof(Vector4),
+                        typeof(bool)
+                    }, null);
+                if (renderInst == null || renderInst.ReturnType != typeof(void))
+                    throw new MissingMethodException("TreeInstance", "RenderInstance(7-arg)");
+
+                HarmonyMethod endPre = new HarmonyMethod(typeof(TreeInstancer).GetMethod("EndRenderingPrefix", BindingFlags.Static | BindingFlags.Public));
+                endPre.priority = Priority.First;
+                HarmonyMethod endFin = new HarmonyMethod(typeof(TreeInstancer).GetMethod("EndRenderingFinalizer", BindingFlags.Static | BindingFlags.Public));
+                endFin.priority = Priority.Last;
+                harmony.Patch(endRender, endPre, null, null, endFin);
+
+                HarmonyMethod instPre = new HarmonyMethod(typeof(TreeInstancer).GetMethod("RenderInstancePrefix", BindingFlags.Static | BindingFlags.Public));
+                instPre.priority = Priority.Low;
+                harmony.Patch(renderInst, instPre, null, null, null);
+
+                SafetyGuard.Log("TreeInstancer installed (backend=" + _backend + ", lod=" + cfg.EnableTreeInstancerLod +
+                    ", indirect=" + (_shaderNearIndirect != null && _shaderNearIndirect.isSupported) +
+                    ", dmi=" + (_shaderNearDmi != null && _shaderNearDmi.isSupported) +
+                    ", lodIndirect=" + (_shaderLodIndirect != null && _shaderLodIndirect.isSupported) + ").");
+            });
+
+            if (_isPatched && _backend != BackendKind.None) UpdateConfig(cfg);
+            else _runtimeEnabled = false;
+        }
+
+        internal static void ResetPatchState()
+        {
+            _isPatched = false;
+            _runtimeEnabled = false;
+            _tripped = false;
+            _inTreeEndRendering = false;
+            _useTestOverride = false;
+            ReleaseAllBuffers();
+            _shaderNearIndirect = null;
+            _shaderNearDmi = null;
+            _shaderLodIndirect = null;
+            _bundleAttempted = false;
+            _bundleOk = false;
+            _backend = BackendKind.None;
+        }
+
+        private static void LoadBundleAndSelectBackend()
+        {
+            if (!_bundleAttempted)
+            {
+                _bundleAttempted = true;
+                AssetBundle bundle = null;
+                try
+                {
+                    Assembly asm = typeof(TreeInstancer).Assembly;
+                    using (Stream s = asm.GetManifestResourceStream(EmbeddedBundleName))
+                    {
+                        if (s != null && s.Length > 0)
+                        {
+                            byte[] bytes = new byte[s.Length];
+                            int offset = 0;
+                            while (offset < bytes.Length)
+                            {
+                                int read = s.Read(bytes, offset, bytes.Length - offset);
+                                if (read <= 0) break;
+                                offset += read;
+                            }
+                            bundle = AssetBundle.LoadFromMemory(bytes);
+                        }
+                    }
+                    if (bundle == null)
+                    {
+                        string dllDir = Path.GetDirectoryName(asm.Location);
+                        if (!string.IsNullOrEmpty(dllDir))
+                        {
+                            string sidecar = Path.Combine(dllDir, SidecarBundleFile);
+                            if (File.Exists(sidecar))
+                                bundle = AssetBundle.LoadFromFile(sidecar);
+                        }
+                    }
+                    if (bundle != null)
+                    {
+                        _shaderNearIndirect = bundle.LoadAsset<Shader>(ShaderNameNearIndirect);
+                        _shaderNearDmi = bundle.LoadAsset<Shader>(ShaderNameNearDmi);
+                        _shaderLodIndirect = bundle.LoadAsset<Shader>(ShaderNameLodIndirect);
+                        _bundleOk = (_shaderNearIndirect != null || _shaderNearDmi != null);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SafetyGuard.LogError("TreeInstancer.LoadBundle", ex);
+                }
+                finally
+                {
+                    if (bundle != null)
+                    {
+                        try { bundle.Unload(false); } catch { }
+                    }
+                }
+            }
+
+            if (!_bundleOk || !SystemInfo.supportsInstancing)
+            {
+                _backend = BackendKind.None;
+                return;
+            }
+
+            bool indirectSupported = SystemInfo.supportsComputeShaders &&
+                SystemInfo.graphicsShaderLevel >= 45 &&
+                _shaderNearIndirect != null && _shaderNearIndirect.isSupported;
+            if (indirectSupported)
+            {
+                _backend = BackendKind.Indirect;
+            }
+            else if (_shaderNearDmi != null && _shaderNearDmi.isSupported)
+            {
+                _backend = BackendKind.DrawMeshInstanced;
+            }
+            else
+            {
+                _backend = BackendKind.None;
+            }
+        }
+
+        // =====================================================================
+        // Proven DX11 Safe Teardown (idempotent; docs/STEP22_TREE_SHADERS_REPORT.md)
+        // 1. Detach active RT  2. Unbind _CS1TreeInstances & destroy cloned mats
+        // 3. GL.Flush()  4. Release ComputeBuffers  5. Null prefab/mesh refs
+        // =====================================================================
+        public static void ReleaseAllBuffers()
+        {
+            _inTreeEndRendering = false;
+            bool hadGpu = false;
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                if (_prefabs[i].HasGpuResources || _prefabs[i].NearMat != null || _prefabs[i].LodMat != null ||
+                    _prefabs[i].NearBuffer != null || _prefabs[i].LodBuffer != null)
+                {
+                    hadGpu = true;
+                    break;
+                }
+            }
+
+            if (hadGpu)
+            {
+                ReleaseGpuResources();
+            }
+
+            Array.Clear(_prefabs, 0, MaxTrackedPrefabs);
+            _prefabCount = 0;
+            _nearTotalThisFrame = 0;
+            _lodTotalThisFrame = 0;
+            _nearBatchesLastFrame = 0;
+            _lodBatchesLastFrame = 0;
+            _nearInstancesLastFrame = 0;
+            _lodInstancesLastFrame = 0;
+            _vanillaFallbacksCurFrame = 0;
+        }
+
+        // Kept non-inlined so offline CLR4 unit tests with hadGpu==false never JIT Unity ECalls.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ReleaseGpuResources()
+        {
+            try { RenderTexture.active = null; } catch { }
+
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                Material nm = _prefabs[i].NearMat;
+                if (nm != null)
+                {
+                    try { nm.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
+                    try { UnityEngine.Object.Destroy(nm); } catch { }
+                    _prefabs[i].NearMat = null;
+                }
+                Material lm = _prefabs[i].LodMat;
+                if (lm != null)
+                {
+                    try { lm.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
+                    try { UnityEngine.Object.Destroy(lm); } catch { }
+                    _prefabs[i].LodMat = null;
+                }
+            }
+
+            try { GL.Flush(); } catch { }
+
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                ReleaseBufferSafe(ref _prefabs[i].NearBuffer);
+                ReleaseBufferSafe(ref _prefabs[i].NearArgsBuffer);
+                ReleaseBufferSafe(ref _prefabs[i].LodBuffer);
+                ReleaseBufferSafe(ref _prefabs[i].LodArgsBuffer);
+            }
+        }
+
+        private static void ReleaseBufferSafe(ref ComputeBuffer buf)
+        {
+            if (buf == null) return;
+            try { buf.Release(); } catch { }
+            buf = null;
+        }
+
+        // =====================================================================
+        // Hot Rendering Hooks (ZERO newobj / newarr / box)
+        // =====================================================================
+        public static void EndRenderingPrefix()
+        {
+            if (!_runtimeEnabled || _tripped) return;
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
+
+            _inTreeEndRendering = true;
+            _nearTotalThisFrame = 0;
+            _lodTotalThisFrame = 0;
+            _vanillaFallbacksCurFrame = 0;
+            int cnt = _prefabCount;
+            for (int i = 0; i < cnt; i++)
+            {
+                _prefabs[i].NearCount = 0;
+                _prefabs[i].LodCount = 0;
+            }
+        }
+
+        // Void Harmony finalizer preserves any exception thrown by EndRenderingImpl untouched.
+        public static void EndRenderingFinalizer()
+        {
+            if (!_inTreeEndRendering) return;
+            _inTreeEndRendering = false;
+            if (!_runtimeEnabled || _tripped) return;
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
+
+            int nearBatches = 0;
+            int lodBatches = 0;
+            int nearInsts = 0;
+            int lodInsts = 0;
+
+            try
+            {
+                // Flush Near first, then LOD independently.
+                FlushNear(ref nearBatches, ref nearInsts);
+                if (_lodEnabled && _backend == BackendKind.Indirect)
+                {
+                    FlushLod(ref lodBatches, ref lodInsts);
+                }
+            }
+            catch (Exception ex)
+            {
+                RecordFlushError(ex);
+            }
+
+            _nearBatchesLastFrame = nearBatches;
+            _lodBatchesLastFrame = lodBatches;
+            _nearInstancesLastFrame = nearInsts;
+            _lodInstancesLastFrame = lodInsts;
+            _vanillaFallbacksLastFrame = _vanillaFallbacksCurFrame;
+            _nearInstancesTotal += nearInsts;
+            _lodInstancesTotal += lodInsts;
+            _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
+        }
+
+        public static bool RenderInstancePrefix(
+            RenderManager.CameraInfo cameraInfo,
+            TreeInfo info,
+            Vector3 position,
+            float scale,
+            float brightness,
+            Vector4 objectIndex,
+            bool disableRuined)
+        {
+            if (!_inTreeEndRendering || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
+                return true;
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId)
+                return true;
+            if (cameraInfo == null || info == null)
+            {
+                _vanillaFallbacksCurFrame++;
+                return true;
+            }
+
+            try
+            {
+                if (!IsInfoModeNone())
+                {
+                    _vanillaFallbacksCurFrame++;
+                    return true;
+                }
+
+                int slotIdx = FindOrRegisterPrefab(info);
+                if (slotIdx < 0)
+                {
+                    _vanillaFallbacksCurFrame++;
+                    return true;
+                }
+
+                bool isNear = cameraInfo.CheckRenderDistance(position, info.m_lodRenderDistance);
+                float wind = 0f;
+                if (WeatherManager.exists)
+                    wind = WeatherManager.instance.GetWindSpeed(position);
+
+                if (TryStageInstance(slotIdx, !isNear, position, scale, brightness, objectIndex, disableRuined, wind))
+                {
+                    return false; // Suppress vanilla draw ONLY after staging succeeded.
+                }
+
+                _vanillaFallbacksCurFrame++;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                RecordHotError(ex);
+                _vanillaFallbacksCurFrame++;
+                return true;
+            }
+        }
+
+        private static float GammaToLinear(float c)
+        {
+            if (c <= 0f) return 0f;
+            if (c <= 0.04045f) return c / 12.92f;
+            return (float)Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+
+        private static bool IsInfoModeNone()
+        {
+            if (_useTestOverride) return _testInfoMode == 0;
+            return !InfoManager.exists || InfoManager.instance.CurrentMode == InfoManager.InfoMode.None;
+        }
+
+        private static bool TryStageInstance(
+            int slotIdx,
+            bool isLod,
+            Vector3 position,
+            float scale,
+            float brightness,
+            Vector4 objectIndex,
+            bool disableRuined,
+            float wind)
+        {
+            if ((uint)slotIdx >= (uint)_prefabCount) return false;
+
+            if (!isLod)
+            {
+                if (!_prefabs[slotIdx].NearEligible) return false;
+                int c = _prefabs[slotIdx].NearCount;
+                if (c >= _prefabs[slotIdx].NearCapacity || _nearTotalThisFrame >= MaxNearInstances) return false;
+                TreeInstanceData[] arr = _prefabs[slotIdx].NearStaging;
+                if (arr == null) return false;
+
+                arr[c].PosScale.x = position.x;
+                arr[c].PosScale.y = position.y;
+                arr[c].PosScale.z = position.z;
+                arr[c].PosScale.w = scale;
+                Color dc = _prefabs[slotIdx].DefaultColor;
+                arr[c].ColorWind.x = dc.r * brightness;
+                arr[c].ColorWind.y = dc.g * brightness;
+                arr[c].ColorWind.z = dc.b * brightness;
+                arr[c].ColorWind.w = wind;
+                arr[c].IndexRuined.x = objectIndex.x;
+                arr[c].IndexRuined.y = objectIndex.y;
+                arr[c].IndexRuined.z = objectIndex.z;
+                arr[c].IndexRuined.w = disableRuined ? 1f : 0f;
+
+                _prefabs[slotIdx].NearCount = c + 1;
+                _nearTotalThisFrame++;
+                return true;
+            }
+            else
+            {
+                if (!_lodEnabled || _backend != BackendKind.Indirect || !_prefabs[slotIdx].LodEligible) return false;
+                int c = _prefabs[slotIdx].LodCount;
+                if (c >= _prefabs[slotIdx].LodCapacity || _lodTotalThisFrame >= MaxLodInstances) return false;
+                TreeInstanceData[] arr = _prefabs[slotIdx].LodStaging;
+                if (arr == null) return false;
+
+                float y = position.y + _prefabs[slotIdx].LodCenterOffsetY * (scale - 1f);
+                arr[c].PosScale.x = position.x;
+                arr[c].PosScale.y = y;
+                arr[c].PosScale.z = position.z;
+                arr[c].PosScale.w = scale;
+                // Match vanilla LOD: (m_defaultColor * brightness).linear without struct newobj or Unity ECall.
+                Color dc = _prefabs[slotIdx].DefaultColor;
+                arr[c].ColorWind.x = GammaToLinear(dc.r * brightness);
+                arr[c].ColorWind.y = GammaToLinear(dc.g * brightness);
+                arr[c].ColorWind.z = GammaToLinear(dc.b * brightness);
+                arr[c].ColorWind.w = wind;
+                arr[c].IndexRuined.x = objectIndex.x;
+                arr[c].IndexRuined.y = objectIndex.y;
+                arr[c].IndexRuined.z = objectIndex.z;
+                arr[c].IndexRuined.w = disableRuined ? 1f : 0f;
+
+                _prefabs[slotIdx].LodCount = c + 1;
+                _lodTotalThisFrame++;
+                return true;
+            }
+        }
+
+        private static void FlushNear(ref int batches, ref int insts)
+        {
+            int cnt = _prefabCount;
+            if (_backend == BackendKind.Indirect)
+            {
+                for (int i = 0; i < cnt; i++)
+                {
+                    int n = _prefabs[i].NearCount;
+                    if (n <= 0 || _prefabs[i].TestOnly) continue;
+                    ComputeBuffer buf = _prefabs[i].NearBuffer;
+                    ComputeBuffer argsBuf = _prefabs[i].NearArgsBuffer;
+                    Material mat = _prefabs[i].NearMat;
+                    Mesh mesh = _prefabs[i].NearMesh;
+                    if (buf == null || argsBuf == null || mat == null || mesh == null) continue;
+
+                    buf.SetData(_prefabs[i].NearStaging);
+                    _prefabs[i].NearArgs[1] = (uint)n;
+                    argsBuf.SetData(_prefabs[i].NearArgs);
+                    mat.SetBuffer(_idInstances, buf);
+                    Graphics.DrawMeshInstancedIndirect(mesh, 0, mat, _prefabs[i].NearBounds, argsBuf, 0, null,
+                        UnityEngine.Rendering.ShadowCastingMode.On, true, _prefabs[i].NearLayer);
+                    batches++;
+                    insts += n;
+                    _prefabs[i].NearCount = 0;
+                }
+            }
+            else if (_backend == BackendKind.DrawMeshInstanced)
+            {
+                for (int i = 0; i < cnt; i++)
+                {
+                    int n = _prefabs[i].NearCount;
+                    if (n <= 0 || _prefabs[i].TestOnly) continue;
+                    Material mat = _prefabs[i].NearMat;
+                    Mesh mesh = _prefabs[i].NearMesh;
+                    TreeInstanceData[] staging = _prefabs[i].NearStaging;
+                    if (mat == null || mesh == null || staging == null) continue;
+
+                    int offset = 0;
+                    while (offset < n)
+                    {
+                        int chunk = n - offset;
+                        if (chunk > MaxDmiBatch) chunk = MaxDmiBatch;
+                        for (int k = 0; k < chunk; k++)
+                        {
+                            TreeInstanceData d = staging[offset + k];
+                            float s = d.PosScale.w;
+                            _dmiMatrices[k].m00 = s; _dmiMatrices[k].m01 = 0f; _dmiMatrices[k].m02 = 0f; _dmiMatrices[k].m03 = d.PosScale.x;
+                            _dmiMatrices[k].m10 = 0f; _dmiMatrices[k].m11 = s; _dmiMatrices[k].m12 = 0f; _dmiMatrices[k].m13 = d.PosScale.y;
+                            _dmiMatrices[k].m20 = 0f; _dmiMatrices[k].m21 = 0f; _dmiMatrices[k].m22 = s; _dmiMatrices[k].m23 = d.PosScale.z;
+                            _dmiMatrices[k].m30 = 0f; _dmiMatrices[k].m31 = 0f; _dmiMatrices[k].m32 = 0f; _dmiMatrices[k].m33 = 1f;
+                            _dmiColors[k] = d.ColorWind;
+                            _dmiObjIdx[k].x = d.IndexRuined.x;
+                            _dmiObjIdx[k].y = d.IndexRuined.y;
+                            _dmiObjIdx[k].z = d.IndexRuined.z;
+                            _dmiObjIdx[k].w = 0f;
+                            _dmiDisableRuined[k] = d.IndexRuined.w;
+                        }
+                        _dmiBlock.Clear();
+                        _dmiBlock.SetVectorArray(_idColor, _dmiColors);
+                        _dmiBlock.SetVectorArray(_idObjectIndex, _dmiObjIdx);
+                        _dmiBlock.SetFloatArray(_idDisableRuined, _dmiDisableRuined);
+                        Graphics.DrawMeshInstanced(mesh, 0, mat, _dmiMatrices, chunk, _dmiBlock,
+                            UnityEngine.Rendering.ShadowCastingMode.On, true, _prefabs[i].NearLayer);
+                        batches++;
+                        insts += chunk;
+                        offset += chunk;
+                    }
+                    _prefabs[i].NearCount = 0;
+                }
+            }
+        }
+
+        private static void FlushLod(ref int batches, ref int insts)
+        {
+            int cnt = _prefabCount;
+            for (int i = 0; i < cnt; i++)
+            {
+                int n = _prefabs[i].LodCount;
+                if (n <= 0 || _prefabs[i].TestOnly) continue;
+                ComputeBuffer buf = _prefabs[i].LodBuffer;
+                ComputeBuffer argsBuf = _prefabs[i].LodArgsBuffer;
+                Material mat = _prefabs[i].LodMat;
+                Mesh mesh = _prefabs[i].LodMesh;
+                TreeInfo info = _prefabs[i].Info;
+                if (buf == null || argsBuf == null || mat == null || mesh == null || info == null) continue;
+
+                SyncLodMaterialProperties(mat, info.m_lodMaterial);
+                buf.SetData(_prefabs[i].LodStaging);
+                _prefabs[i].LodArgs[1] = (uint)n;
+                argsBuf.SetData(_prefabs[i].LodArgs);
+                mat.SetBuffer(_idInstances, buf);
+                Graphics.DrawMeshInstancedIndirect(mesh, 0, mat, _prefabs[i].LodBounds, argsBuf, 0, null,
+                    UnityEngine.Rendering.ShadowCastingMode.On, true, _prefabs[i].LodLayer);
+                batches++;
+                insts += n;
+                _prefabs[i].LodCount = 0;
+            }
+        }
+
+        private static void SyncLodMaterialProperties(Material dst, Material src)
+        {
+            if (src == null) return;
+            if (src.HasProperty(_idXycaMap)) dst.SetTexture(_idXycaMap, src.GetTexture(_idXycaMap));
+            if (src.HasProperty(_idShadowAMap)) dst.SetTexture(_idShadowAMap, src.GetTexture(_idShadowAMap));
+            if (src.HasProperty(_idShadowMatrix)) dst.SetMatrix(_idShadowMatrix, src.GetMatrix(_idShadowMatrix));
+            if (src.HasProperty(_idTileRect)) dst.SetVector(_idTileRect, src.GetVector(_idTileRect));
+            if (src.HasProperty(_idMainTex)) dst.SetTexture(_idMainTex, src.GetTexture(_idMainTex));
+        }
+
+        // Cold lookup / registration (only allocates once per unique TreeInfo prefab, max 64 slots).
+        private static int FindOrRegisterPrefab(TreeInfo info)
+        {
+            int cnt = _prefabCount;
+            for (int i = 0; i < cnt; i++)
+            {
+                if (ReferenceEquals(_prefabs[i].Info, info))
+                    return i;
+            }
+            if (cnt >= MaxTrackedPrefabs) return -1;
+            return RegisterPrefabCold(cnt, info);
+        }
+
+        private static int RegisterPrefabCold(int slotIdx, TreeInfo info)
+        {
+            if (info == null || info.m_mesh == null || info.m_material == null) return -1;
+            if (info.m_material.shader == null || info.m_material.shader.name != "Custom/Trees/Default") return -1;
+
+            PrefabSlot slot = new PrefabSlot();
+            slot.Info = info;
+            slot.NearMesh = info.m_mesh;
+            slot.NearLayer = info.m_prefabDataLayer;
+            slot.LodMesh = info.m_lodMesh1;
+            slot.LodLayer = info.m_prefabDataLayer;
+            slot.LodCenterOffsetY = (info.m_generatedInfo != null) ? info.m_generatedInfo.m_center.y : 0f;
+            slot.DefaultColor = info.m_defaultColor;
+            Bounds worldBounds = new Bounds(Vector3.zero, new Vector3(20000f, 4000f, 20000f));
+            slot.NearBounds = worldBounds;
+            slot.LodBounds = worldBounds;
+
+            Shader nearShader = (_backend == BackendKind.Indirect) ? _shaderNearIndirect : _shaderNearDmi;
+            if (nearShader != null && nearShader.isSupported && info.m_mesh.GetIndexCount(0) > 0)
+            {
+                Material nearMat = new Material(nearShader);
+                nearMat.hideFlags = HideFlags.HideAndDontSave;
+                CopyNearProperties(nearMat, info.m_material);
+                if (_backend == BackendKind.DrawMeshInstanced)
+                    nearMat.enableInstancing = true;
+
+                slot.NearMat = nearMat;
+                slot.NearCapacity = MaxNearPerPrefab;
+                slot.NearStaging = new TreeInstanceData[MaxNearPerPrefab];
+                if (_backend == BackendKind.Indirect)
+                {
+                    slot.NearBuffer = new ComputeBuffer(MaxNearPerPrefab, InstanceDataStride);
+                    slot.NearArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+                    slot.NearArgs = new uint[]
+                    {
+                        info.m_mesh.GetIndexCount(0),
+                        0u,
+                        info.m_mesh.GetIndexStart(0),
+                        0u, // Unity 5.6 has no Mesh.GetBaseVertex()
+                        0u
+                    };
+                    slot.NearArgsBuffer.SetData(slot.NearArgs);
+                    slot.HasGpuResources = true;
+                }
+                slot.NearEligible = true;
+            }
+
+            if (_lodEnabled && _backend == BackendKind.Indirect &&
+                _shaderLodIndirect != null && _shaderLodIndirect.isSupported &&
+                info.m_lodMesh1 != null && info.m_lodMaterial != null &&
+                info.m_lodMesh1.GetIndexCount(0) > 0)
+            {
+                Material lodMat = new Material(_shaderLodIndirect);
+                lodMat.hideFlags = HideFlags.HideAndDontSave;
+                lodMat.SetFloat(_idCutoff, 0.5f);
+                lodMat.SetFloat(_idShininess, 0.15f);
+                SyncLodMaterialProperties(lodMat, info.m_lodMaterial);
+
+                slot.LodMat = lodMat;
+                slot.LodCapacity = MaxLodPerPrefab;
+                slot.LodStaging = new TreeInstanceData[MaxLodPerPrefab];
+                slot.LodBuffer = new ComputeBuffer(MaxLodPerPrefab, InstanceDataStride);
+                slot.LodArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+                slot.LodArgs = new uint[]
+                {
+                    info.m_lodMesh1.GetIndexCount(0),
+                    0u,
+                    info.m_lodMesh1.GetIndexStart(0),
+                    0u, // Unity 5.6 has no Mesh.GetBaseVertex()
+                    0u
+                };
+                slot.LodArgsBuffer.SetData(slot.LodArgs);
+                slot.HasGpuResources = true;
+                slot.LodEligible = true;
+            }
+
+            if (!slot.NearEligible && !slot.LodEligible) return -1;
+
+            _prefabs[slotIdx] = slot;
+            _prefabCount = slotIdx + 1;
+            return slotIdx;
+        }
+
+        private static void CopyNearProperties(Material dst, Material src)
+        {
+            if (src.HasProperty(_idMainTex)) dst.SetTexture(_idMainTex, src.GetTexture(_idMainTex));
+            if (src.HasProperty(_idXysMap)) dst.SetTexture(_idXysMap, src.GetTexture(_idXysMap));
+            if (src.HasProperty(_idCutoff)) dst.SetFloat(_idCutoff, src.GetFloat(_idCutoff));
+            else dst.SetFloat(_idCutoff, 0.5f);
+            dst.SetFloat(_idShininess, 0.20f);
+        }
+
+        private static void RecordHotError(Exception ex)
+        {
+            if (SafetyGuard.RecordError(SafetyModule, ex))
+            {
+                _tripped = true;
+                _runtimeEnabled = false;
+                ReleaseAllBuffers();
+            }
+        }
+
+        private static void RecordFlushError(Exception ex)
+        {
+            if (_backend == BackendKind.Indirect && _shaderNearDmi != null && _shaderNearDmi.isSupported)
+            {
+                SafetyGuard.LogError("TreeInstancer.FlushIndirectFallbackToDMI", ex);
+                ReleaseAllBuffers();
+                _backend = BackendKind.DrawMeshInstanced;
+                return;
+            }
+            RecordHotError(ex);
+        }
+
+        internal static void GetStatsSnapshot(
+            out bool enabled,
+            out string backend,
+            out int nearBatches,
+            out int lodBatches,
+            out int nearInsts,
+            out int lodInsts,
+            out long fallbacks,
+            out bool tripped)
+        {
+            enabled = _runtimeEnabled;
+            backend = _backend.ToString();
+            nearBatches = _nearBatchesLastFrame;
+            lodBatches = _lodBatchesLastFrame;
+            nearInsts = _nearInstancesLastFrame;
+            lodInsts = _lodInstancesLastFrame;
+            fallbacks = _vanillaFallbacksLastFrame;
+            tripped = _tripped;
+        }
+
+        // =====================================================================
+        // Offline Unit-Test Helpers (used by tests/V13Step22Checks.ps1)
+        // =====================================================================
+        internal static void ResetTestState()
+        {
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            _tripped = false;
+            _runtimeEnabled = false;
+            _lodEnabled = true;
+            _inTreeEndRendering = false;
+            _useTestOverride = false;
+            _testInfoMode = 0;
+            _backend = BackendKind.None;
+            _nearInstancesTotal = 0;
+            _lodInstancesTotal = 0;
+            _vanillaFallbacksTotal = 0;
+            ReleaseAllBuffers();
+            SafetyGuard.ResetAll();
+        }
+
+        internal static void ConfigureForTest(bool enabled, bool lodEnabled, int backendKind, bool inEndRendering, int infoMode)
+        {
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            _runtimeEnabled = enabled;
+            _lodEnabled = lodEnabled;
+            _backend = (BackendKind)backendKind;
+            _inTreeEndRendering = inEndRendering;
+            _useTestOverride = true;
+            _testInfoMode = infoMode;
+            _nearTotalThisFrame = 0;
+            _lodTotalThisFrame = 0;
+            _vanillaFallbacksCurFrame = 0;
+        }
+
+        internal static void RegisterTestPrefab(int slotIdx, bool nearEligible, bool lodEligible, int nearCap, int lodCap)
+        {
+            if ((uint)slotIdx >= (uint)MaxTrackedPrefabs) return;
+            _prefabs[slotIdx] = new PrefabSlot();
+            _prefabs[slotIdx].TestOnly = true;
+            _prefabs[slotIdx].DefaultColor = Color.white;
+            _prefabs[slotIdx].NearEligible = nearEligible;
+            _prefabs[slotIdx].LodEligible = lodEligible;
+            _prefabs[slotIdx].NearCapacity = nearCap;
+            _prefabs[slotIdx].LodCapacity = lodCap;
+            if (nearEligible && nearCap > 0) _prefabs[slotIdx].NearStaging = new TreeInstanceData[nearCap];
+            if (lodEligible && lodCap > 0) _prefabs[slotIdx].LodStaging = new TreeInstanceData[lodCap];
+            if (slotIdx + 1 > _prefabCount) _prefabCount = slotIdx + 1;
+        }
+
+        internal static bool SimulateStageForTest(int slotIdx, bool isLod, Vector3 pos, float scale, float brightness, Vector4 objectIndex, bool disableRuined)
+        {
+            if (!_inTreeEndRendering || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
+            {
+                _vanillaFallbacksCurFrame++;
+                return false;
+            }
+            if (!IsInfoModeNone())
+            {
+                _vanillaFallbacksCurFrame++;
+                return false;
+            }
+            bool ok = TryStageInstance(slotIdx, isLod, pos, scale, brightness, objectIndex, disableRuined, 0f);
+            if (!ok) _vanillaFallbacksCurFrame++;
+            return ok;
+        }
+
+        internal static void SimulateFlushForTest(out int nearBatches, out int lodBatches, out int nearInsts, out int lodInsts)
+        {
+            nearBatches = 0;
+            lodBatches = 0;
+            nearInsts = 0;
+            lodInsts = 0;
+            for (int i = 0; i < _prefabCount; i++)
+            {
+                if (_prefabs[i].NearCount > 0)
+                {
+                    int n = _prefabs[i].NearCount;
+                    nearBatches += (_backend == BackendKind.DrawMeshInstanced) ? ((n + MaxDmiBatch - 1) / MaxDmiBatch) : 1;
+                    nearInsts += n;
+                    _prefabs[i].NearCount = 0;
+                }
+                if (_lodEnabled && _backend == BackendKind.Indirect && _prefabs[i].LodCount > 0)
+                {
+                    lodBatches++;
+                    lodInsts += _prefabs[i].LodCount;
+                    _prefabs[i].LodCount = 0;
+                }
+            }
+            _nearBatchesLastFrame = nearBatches;
+            _lodBatchesLastFrame = lodBatches;
+            _nearInstancesLastFrame = nearInsts;
+            _lodInstancesLastFrame = lodInsts;
+            _vanillaFallbacksLastFrame = _vanillaFallbacksCurFrame;
+            _nearInstancesTotal += nearInsts;
+            _lodInstancesTotal += lodInsts;
+            _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
+            _nearTotalThisFrame = 0;
+            _lodTotalThisFrame = 0;
+            _vanillaFallbacksCurFrame = 0;
+        }
+
+        internal static bool SimulateErrorForTest(Exception ex)
+        {
+            RecordHotError(ex);
+            return _tripped;
+        }
+    }
+}

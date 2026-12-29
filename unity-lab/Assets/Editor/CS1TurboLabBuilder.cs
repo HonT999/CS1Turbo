@@ -13,7 +13,9 @@ public static class CS1TurboLabBuilder
     private const string BundleDir = "Builds/Bundles";
     private const string PlayerDir = "Builds/Player";
     private const string BundleName = "cs1turbo-lab-win.bundle";
+    private const string TreeBundleName = "cs1turbo-trees-win.bundle";
     private const string DummyMatPath = "Assets/Generated/CS1Turbo_InstancedKeepVariant.mat";
+    private const string DummyTreeMatPath = "Assets/Generated/CS1Turbo_TreeDmiKeepVariant.mat";
     private const string ScenePath = "Assets/Scenes/InstancingLab.unity";
 
     [MenuItem("CS1Turbo Lab/Build AssetBundle")]
@@ -93,19 +95,63 @@ public static class CS1TurboLabBuilder
         if (!string.IsNullOrEmpty(err))
             throw new System.Exception("BuildPlayer failed: " + err);
 
-        // Copy bundle next to player executable for runtime AssetBundle verification
+        // Copy bundles next to player executable for runtime AssetBundle verification
         string srcBundle = Path.Combine(BundleDir, BundleName);
         if (File.Exists(srcBundle))
         {
             File.Copy(srcBundle, Path.Combine(PlayerDir, BundleName), true);
         }
+        string srcTreeBundle = Path.Combine(BundleDir, TreeBundleName);
+        if (File.Exists(srcTreeBundle))
+        {
+            File.Copy(srcTreeBundle, Path.Combine(PlayerDir, TreeBundleName), true);
+        }
         Debug.Log("CS1TurboLabBuilder: Built player " + opts.locationPathName);
+    }
+
+    [MenuItem("CS1Turbo Lab/Build Tree Bundle")]
+    public static void BuildTreeBundle()
+    {
+        Directory.CreateDirectory("Assets/Generated");
+        Directory.CreateDirectory(BundleDir);
+
+        Shader treeDmiShader = Shader.Find("CS1Turbo/TreeNearInstancedDMI");
+        if (treeDmiShader == null) throw new System.Exception("Shader CS1Turbo/TreeNearInstancedDMI not found!");
+        Material mat = new Material(treeDmiShader);
+        mat.enableInstancing = true;
+        AssetDatabase.CreateAsset(mat, DummyTreeMatPath);
+        AssetDatabase.SaveAssets();
+
+        string[] assets = new string[]
+        {
+            "Assets/Shaders/CS1Turbo_TreeNearIndirect.shader",
+            "Assets/Shaders/CS1Turbo_TreeNearDMI.shader",
+            "Assets/Shaders/CS1Turbo_TreeLodIndirect.shader",
+            DummyTreeMatPath
+        };
+
+        AssetBundleBuild[] builds = new AssetBundleBuild[1];
+        builds[0].assetBundleName = TreeBundleName;
+        builds[0].assetNames = assets;
+
+        AssetBundleManifest manifest = BuildPipeline.BuildAssetBundles(
+            BundleDir,
+            builds,
+            BuildAssetBundleOptions.ForceRebuildAssetBundle,
+            BuildTarget.StandaloneWindows64);
+
+        string bundleOut = Path.Combine(BundleDir, TreeBundleName);
+        if (manifest == null || !File.Exists(bundleOut))
+            throw new System.Exception("BuildTreeBundle failed or missing output: " + bundleOut);
+
+        Debug.Log("CS1TurboLabBuilder: Built tree bundle " + bundleOut);
     }
 
     [MenuItem("CS1Turbo Lab/Run All")]
     public static void RunAll()
     {
         BuildAssetBundle();
+        BuildTreeBundle();
         BuildLabPlayer();
     }
 }

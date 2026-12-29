@@ -55,6 +55,11 @@ $args = @(
     '/warn:3'
 )
 if ($defines.Count) { $args += '/define:' + ($defines -join ';') }
+$treeBundle = Join-Path $proj 'assets\bundles\cs1turbo-trees-win.bundle'
+if (Test-Path -LiteralPath $treeBundle) {
+    $args += "/resource:$treeBundle,CS1Turbo.Resources.cs1turbo-trees-win.bundle"
+    Write-Output "Embedding tree shader bundle: $treeBundle ($((Get-Item -LiteralPath $treeBundle).Length) bytes)"
+}
 foreach ($r in $refs) { $args += "/reference:$r" }
 foreach ($s in $sources) { $args += $s }
 

@@ -70,6 +70,12 @@ namespace CS1Turbo
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
+            grp.AddCheckbox("GPU Tree Instancer [Experimental] (restart)", cfg.EnableTreeInstancer, delegate(bool val)
+            {
+                cfg.EnableTreeInstancer = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
                 cfg.ShowOverlay = val;
@@ -163,11 +169,13 @@ namespace CS1Turbo
         private static bool DisableExperimentalOptimizations(TurboConfig cfg)
         {
             bool changed = cfg.EnableUiGcReduction || cfg.EnableFastFrustumCull ||
-                cfg.EnableTreeAtlasThrottle || cfg.EnableBuildingPropsCache || cfg.EnableDynamicResolution;
+                cfg.EnableTreeAtlasThrottle || cfg.EnableBuildingPropsCache ||
+                cfg.EnableTreeInstancer || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
             cfg.EnableTreeAtlasThrottle = false;
             cfg.EnableBuildingPropsCache = false;
+            cfg.EnableTreeInstancer = false;
             cfg.EnableDynamicResolution = false;
             return changed;
         }
@@ -211,6 +219,8 @@ namespace CS1Turbo
                     TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(64, Config.Enabled && Config.EnableBuildingPropsCache, "Activating experimental Building Props Cache patches");
                     BuildingPropsCache.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer patches");
+                    TreeInstancer.InstallPatches(HarmonyInstance, Config);
                 }
                 else SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
 #if RENDER_DIAG
@@ -242,6 +252,7 @@ namespace CS1Turbo
             HarmonyInstance = null;
             TreeAtlasThrottle.ResetPatchState();
             BuildingPropsCache.ResetPatchState();
+            TreeInstancer.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
 #endif
@@ -309,6 +320,7 @@ namespace CS1Turbo
             UiGcOptimizer.ResetSessionCache();
             FastFrustumCull.ResetSessionCache();
             BuildingPropsCache.ResetSessionCache();
+            SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachCameraCallbacks();
@@ -344,6 +356,8 @@ namespace CS1Turbo
             TreeAtlasThrottle.UpdateConfig(Config);
             BuildingPropsCache.UpdateConfig(Config);
             BuildingPropsCache.ResetSessionCache();
+            TreeInstancer.UpdateConfig(Config);
+            TreeInstancer.ReleaseAllBuffers();
             _activeRiskyOptimizations = 0;
             Config.Save();
             SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
@@ -357,6 +371,7 @@ namespace CS1Turbo
             RecordActivation(2, Config.Enabled && Config.EnableFastFrustumCull, "Activating experimental Fast Frustum Intersect");
             RecordActivation(4, Config.Enabled && Config.EnableTreeAtlasThrottle, "Activating experimental Tree Atlas Throttle");
             RecordActivation(64, Config.Enabled && Config.EnableBuildingPropsCache, "Activating experimental Building Props Cache");
+            RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer");
             RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
             RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
             RecordActivation(32, Config.Enabled && Config.EnableDynamicResolution, "Activating Dynamic Resolution");
@@ -372,6 +387,7 @@ namespace CS1Turbo
             FastFrustumCull.UpdateConfig(Config);
             TreeAtlasThrottle.UpdateConfig(Config);
             BuildingPropsCache.UpdateConfig(Config);
+            TreeInstancer.UpdateConfig(Config);
             if (GpuOpt != null)
             {
                 if (SafeModeActive) GpuOpt.RestoreVanilla();
@@ -449,6 +465,7 @@ namespace CS1Turbo
 
         private void OnApplicationQuit()
         {
+            SafetyGuard.RunSafe("Quit.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.EndSessionCleanly();
         }
     }

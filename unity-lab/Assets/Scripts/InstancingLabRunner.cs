@@ -97,8 +97,12 @@ public class InstancingLabRunner : MonoBehaviour
     private bool _autoRun = false;
     private bool _bundleLoadedOk = false;
     private string _bundleReport = "not_found";
+    private bool _treeBundleLoadedOk = false;
+    private string _treeBundleReport = "not_found";
 
     private readonly List<LabCaseResult> _results = new List<LabCaseResult>();
+
+    private bool _cleanedUp = false;
 
     private System.Collections.IEnumerator Start()
     {
@@ -119,6 +123,11 @@ public class InstancingLabRunner : MonoBehaviour
 
         if (_autoRun)
         {
+            yield return null;
+            ReleaseAllResources();
+            // Let DX11 GfxDeviceWorker execute DestroyImmediate/Release commands before shutdown
+            GL.Flush();
+            yield return null;
             yield return null;
             Application.Quit();
         }
@@ -224,9 +233,45 @@ public class InstancingLabRunner : MonoBehaviour
                 {
                     _bundleReport = "load_failed";
                 }
-                return;
+                break;
             }
         }
+        string[] treeCandidates = new string[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "cs1turbo-trees-win.bundle"),
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), ".."), Path.Combine("Bundles", "cs1turbo-trees-win.bundle"))
+        };
+        for (int i = 0; i < treeCandidates.Length; i++)
+        {
+            string p = Path.GetFullPath(treeCandidates[i]);
+            if (File.Exists(p))
+            {
+                AssetBundle tb = AssetBundle.LoadFromFile(p);
+                if (tb != null)
+                {
+                    int supported = 0;
+                    int total = 0;
+                    foreach (string name in tb.GetAllAssetNames())
+                    {
+                        if (name.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Shader s = tb.LoadAsset<Shader>(name);
+                            total++;
+                            if (s != null && s.isSupported) supported++;
+                        }
+                    }
+                    tb.Unload(false);
+                    _treeBundleLoadedOk = (total > 0 && supported == total);
+                    _treeBundleReport = string.Format("loaded({0}/{1}_supported)", supported, total);
+                }
+                else
+                {
+                    _treeBundleReport = "load_failed";
+                }
+                break;
+            }
+        }
+        UnityEngine.Debug.Log("CS1TurboLab tree bundle check: " + _treeBundleReport);
     }
 
     private void BuildData()
@@ -476,6 +521,8 @@ public class InstancingLabRunner : MonoBehaviour
         sb.AppendLine("  \"instances\": " + TotalInstances + ",");
         sb.AppendLine("  \"asset_bundle_check\": \"" + _bundleReport + "\",");
         sb.AppendLine("  \"asset_bundle_ok\": " + _bundleLoadedOk.ToString().ToLower() + ",");
+        sb.AppendLine("  \"tree_bundle_check\": \"" + _treeBundleReport + "\",");
+        sb.AppendLine("  \"tree_bundle_ok\": " + _treeBundleLoadedOk.ToString().ToLower() + ",");
         sb.AppendLine("  \"disclaimer\": \"Isolated synthetic scene only; does NOT prove in-game CS1 FPS gains.\",");
         sb.AppendLine("  \"results\": [");
         for (int i = 0; i < _results.Count; i++)
@@ -495,15 +542,54 @@ public class InstancingLabRunner : MonoBehaviour
         UnityEngine.Debug.Log("CS1TurboLab results written to: " + outPath);
     }
 
-    private void OnDestroy()
+    private void ReleaseAllResources()
     {
+        if (_cleanedUp) return;
+        _cleanedUp = true;
+
+        // 1. Detach render targets & cameras before destroying RT/textures
+        RenderTexture.active = null;
+        if (_cam != null) _cam.targetTexture = null;
+
+        // 2. Unbind ComputeBuffer from material & destroy materials immediately BEFORE releasing buffers
+        if (_matIndirect != null)
+        {
+            _matIndirect.SetBuffer("_CS1Instances", (ComputeBuffer)null);
+            DestroyImmediate(_matIndirect);
+            _matIndirect = null;
+        }
+        if (_matClassic != null) { DestroyImmediate(_matClassic); _matClassic = null; }
+        if (_matBatch16 != null) { DestroyImmediate(_matBatch16); _matBatch16 = null; }
+        if (_matInstanced != null) { DestroyImmediate(_matInstanced); _matInstanced = null; }
+        if (_matGround != null) { DestroyImmediate(_matGround); _matGround = null; }
+
+        // 3. Flush unbinds, then release GPU ComputeBuffers
+        GL.Flush();
         if (_indirectBuffer != null) { _indirectBuffer.Release(); _indirectBuffer = null; }
         if (_argsBuffer != null) { _argsBuffer.Release(); _argsBuffer = null; }
-        if (_rt != null) { _rt.Release(); Destroy(_rt); _rt = null; }
-        if (_readTex != null) Destroy(_readTex);
-        if (_singleMesh != null) Destroy(_singleMesh);
-        if (_batch16Mesh != null) Destroy(_batch16Mesh);
-        if (_groundMesh != null) Destroy(_groundMesh);
+
+        // 4. Release RenderTexture, textures, and procedural meshes
+        if (_rt != null) { _rt.Release(); DestroyImmediate(_rt); _rt = null; }
+        if (_readTex != null) { DestroyImmediate(_readTex); _readTex = null; }
+        if (_albedoTex != null) { DestroyImmediate(_albedoTex); _albedoTex = null; }
+        if (_singleMesh != null) { DestroyImmediate(_singleMesh); _singleMesh = null; }
+        if (_batch16Mesh != null) { DestroyImmediate(_batch16Mesh); _batch16Mesh = null; }
+        if (_groundMesh != null) { DestroyImmediate(_groundMesh); _groundMesh = null; }
+    }
+
+    private void OnDisable()
+    {
+        ReleaseAllResources();
+    }
+
+    private void OnApplicationQuit()
+    {
+        ReleaseAllResources();
+    }
+
+    private void OnDestroy()
+    {
+        ReleaseAllResources();
     }
 
     private static Texture2D BuildCheckerTexture()

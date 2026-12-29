@@ -1255,6 +1255,9 @@ namespace CS1Turbo.Diagnostics
             // One-shot prefab readability & shader census
             WritePrefabCensusJson(json, ci);
 
+            // Opt-in GPU Tree Instancer snapshot (0 hot-path allocs)
+            WriteTreeInstancerJson(json, ci);
+
             json.AppendLine("}");
 
             File.WriteAllText(csvPath, csv.ToString());
@@ -1445,6 +1448,26 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("  \"prefab_census\": {");
             json.AppendLine("    \"props\": {\"loaded\":" + propTotal + ",\"with_mesh\":" + propMesh + ",\"readable_mesh\":" + propReadable + ",\"prop_default_shader\":" + propDefaultShader + ",\"decal_shader\":" + propDecalShader + "},");
             json.AppendLine("    \"trees\": {\"loaded\":" + treeTotal + ",\"with_mesh\":" + treeMesh + ",\"readable_mesh\":" + treeReadable + ",\"tree_default_shader\":" + treeDefaultShader + "}");
+            json.AppendLine("  },");
+        }
+
+        private static void WriteTreeInstancerJson(StringBuilder json, CultureInfo ci)
+        {
+            bool enabled;
+            string backend;
+            int nearBatches, lodBatches, nearInsts, lodInsts;
+            long fallbacks;
+            bool tripped;
+            TreeInstancer.GetStatsSnapshot(out enabled, out backend, out nearBatches, out lodBatches, out nearInsts, out lodInsts, out fallbacks, out tripped);
+            json.AppendLine("  \"tree_instancer\": {");
+            json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"backend\": \"" + (backend ?? "None").Replace("\"", "'") + "\",");
+            json.AppendLine("    \"near_batches\": " + nearBatches + ",");
+            json.AppendLine("    \"lod_batches\": " + lodBatches + ",");
+            json.AppendLine("    \"near_instances\": " + nearInsts + ",");
+            json.AppendLine("    \"lod_instances\": " + lodInsts + ",");
+            json.AppendLine("    \"vanilla_fallbacks\": " + fallbacks + ",");
+            json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false"));
             json.AppendLine("  }");
         }
 

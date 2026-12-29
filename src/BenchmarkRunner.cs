@@ -32,6 +32,7 @@ namespace CS1Turbo
         public int FastFrustum = -1;
         public int TreeAtlas = -1;
         public int BuildingPropsCache = -1;
+        public int TreeInstancer = -1; // -1 = keep config, 0 = off, 1 = near-only, 2 = near+LOD
 
         public void ApplyPhaseAOverrides(TurboConfig cfg)
         {
@@ -40,12 +41,26 @@ namespace CS1Turbo
             if (FastFrustum == 0 || FastFrustum == 1) cfg.EnableFastFrustumCull = FastFrustum == 1;
             if (TreeAtlas == 0 || TreeAtlas == 1) cfg.EnableTreeAtlasThrottle = TreeAtlas == 1;
             if (BuildingPropsCache == 0 || BuildingPropsCache == 1) cfg.EnableBuildingPropsCache = BuildingPropsCache == 1;
+            if (TreeInstancer == 0)
+            {
+                cfg.EnableTreeInstancer = false;
+            }
+            else if (TreeInstancer == 1)
+            {
+                cfg.EnableTreeInstancer = true;
+                cfg.EnableTreeInstancerLod = false;
+            }
+            else if (TreeInstancer == 2)
+            {
+                cfg.EnableTreeInstancer = true;
+                cfg.EnableTreeInstancerLod = true;
+            }
         }
 
         public static void ApplyStartupOverrides(TurboConfig cfg)
         {
             BenchRequest req = TryLoad();
-            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1)) return;
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1)) return;
             // Restart-required patches must see the scenario before installation.
             // Keep these overrides in memory; never save the benchmark config.
             cfg.Enabled = req.TurboEnabled;
@@ -85,6 +100,7 @@ namespace CS1Turbo
                 req.FastFrustum = GetOptionalToggle(raw, "fastFrustum");
                 req.TreeAtlas = GetOptionalToggle(raw, "treeAtlas");
                 req.BuildingPropsCache = GetOptionalToggle(raw, "buildingPropsCache");
+                req.TreeInstancer = GetOptionalTriState(raw, "treeInstancer");
                 return req;
             }
             catch (Exception ex)
@@ -92,6 +108,17 @@ namespace CS1Turbo
                 SafetyGuard.LogError("BenchRequest.TryLoad", ex);
                 return null;
             }
+        }
+
+        private static int GetOptionalTriState(string json, string key)
+        {
+            string value = GetRawValue(json, key);
+            if (value == null) return -1;
+            bool enabled;
+            if (bool.TryParse(value, out enabled)) return enabled ? 2 : 0;
+            int flag;
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out flag) &&
+                (flag == 0 || flag == 1 || flag == 2) ? flag : -1;
         }
 
         private static int GetOptionalToggle(string json, string key)
@@ -224,6 +251,7 @@ namespace CS1Turbo
             FastFrustumCull.UpdateConfig(cfg);
             TreeAtlasThrottle.UpdateConfig(cfg);
             CS1Turbo.Optimizations.BuildingPropsCache.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.TreeInstancer.UpdateConfig(cfg);
             if (!req.TurboEnabled)
             {
                 gpu.RestoreVanilla();

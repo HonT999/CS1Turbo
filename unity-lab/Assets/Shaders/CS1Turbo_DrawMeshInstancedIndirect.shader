@@ -281,7 +281,7 @@ Shader "CS1TurboLab/DrawMeshInstancedIndirect"
                         float3 wn = normalize(wNrm);
                         float3 wl = normalize(UnityWorldSpaceLightDir(wp.xyz));
                         float shadowCos = dot(wn, wl);
-                        float shadowSine = sqrt(1.0 - shadowCos * shadowCos);
+                        float shadowSine = sqrt(max(0.0, 1.0 - shadowCos * shadowCos));
                         float normalBias = unity_LightShadowBias.z * shadowSine;
                         wp.xyz -= wn * normalBias;
                     }
