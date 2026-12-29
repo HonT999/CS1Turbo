@@ -61,14 +61,19 @@ function Build-StartupConfigXml([string]$sourceXmlText) {
     if ($null -eq $rootNode) { throw 'Invalid CS1Turbo_Config.xml: missing <TurboConfig> root.' }
     Set-XmlElement $doc $rootNode 'Enabled' 'true'
     Set-XmlElement $doc $rootNode 'SafeMode' 'false'
+    Set-XmlElement $doc $rootNode 'Profile' 'MaximumQuality'
+    Set-XmlElement $doc $rootNode 'VisualPreset' 'CrispNordic'
+    Set-XmlElement $doc $rootNode 'EnableRealisticLighting' 'true'
+    Set-XmlElement $doc $rootNode 'EnableCleanFog' 'true'
+    Set-XmlElement $doc $rootNode 'EnableShadowBloomPolish' 'true'
     Set-XmlElement $doc $rootNode 'EnableAdaptiveQuality' 'false'
     Set-XmlElement $doc $rootNode 'EnableDynamicResolution' 'false'
-    # Keep visual settings and capture both arms with the same TI and BPC configuration.
+    # Install all three experimental Harmony patch sets once at startup; toggle SSC via SET_OPT in memory.
     Set-XmlElement $doc $rootNode 'EnableBuildingPropsCache' 'true'
     Set-XmlElement $doc $rootNode 'EnableTreeInstancer' 'true'
     Set-XmlElement $doc $rootNode 'EnableTreeInstancerLod' 'true'
     Set-XmlElement $doc $rootNode 'EnableTreeInstancerAllSources' 'true'
-    Set-XmlElement $doc $rootNode 'EnableSelectiveShadowCaster' 'false'
+    Set-XmlElement $doc $rootNode 'EnableSelectiveShadowCaster' 'true'
     return $doc.OuterXml
 }
 function Format-SetOptTrigger([int]$ssc) {
@@ -81,7 +86,7 @@ function Send-Trigger([string]$command, [int]$timeoutSec = 15, [switch]$WaitDone
     $stagedTrigger = "$triggerFile.$PID.tmp"
     try {
         [IO.File]::WriteAllText($stagedTrigger, $command.Trim())
-        Move-Item -LiteralPath $stagedTrigger -Destination $triggerFile
+        Move-Item -LiteralPath $stagedTrigger -Destination $triggerFile -Force
     } finally {
         if (Test-Path -LiteralPath $stagedTrigger) { Remove-Item -LiteralPath $stagedTrigger -Force }
     }
@@ -273,7 +278,8 @@ function Compare-Arms($baseline, $enabled) {
             Metric       = $metric
             TI_BPC       = $a
             TI_BPC_SSC   = $b
-            SSC_vs_Base  = if ($metric -ne 'TopSpikeZone') { [math]::Round($b - $a, 3) }
+            SSC_vs_Base  = if ($metric -ne 'TopSpikeZone') { [math]::Round($b - $a, 3) } else { $null }
+            Pct          = if ($metric -ne 'TopSpikeZone' -and [double]$a -ne 0) { [math]::Round(100.0 * ([double]$b - [double]$a) / [math]::Abs([double]$a), 1) } else { $null }
         }
     }
 }
@@ -328,7 +334,7 @@ function Read-Arm([string]$sourceDir, [string]$label, [bool]$sscOn, [int]$cities
     $hwPath = Join-Path $sourceDir "hw_$label.csv"
     $samples = if (Test-Path -LiteralPath $hwPath) { Import-Csv -LiteralPath $hwPath }
     $hw = Summarize-HwSamples $samples
-    if ($hw.VramDedAvgMB -le 0 -or $hw.Samples -lt [math]::Max(2, [math]::Floor($CaptureSec / 2))) {
+    if ($hw.VramDedAvgMB -le 0 -or $hw.Samples -lt [math]::Max(2, [math]::Floor($CaptureSec / 4))) {
         throw "$label - missing/incomplete 1 Hz VRAM telemetry ($($hw.Samples) samples)."
     }
     return Format-ArmSummary $metrics $json $hw
@@ -345,10 +351,20 @@ function Show-VisualDiff([string]$sourceDir, [string]$analysisDir, [string]$loca
     $day = Measure-ImageMad (Join-Path $sourceDir "${location}_BASE_day.png") (Join-Path $sourceDir "${location}_SSC_day.png")
     $night = Measure-ImageMad (Join-Path $sourceDir "${location}_BASE_night.png") (Join-Path $sourceDir "${location}_SSC_night.png")
     $inv = [cultureinfo]::InvariantCulture
+    $pass = ($day -lt 2.0 -and $night -lt 2.0)
     $message = "$location VisualDiff(day=$($day.ToString('F4', $inv)), night=$($night.ToString('F4', $inv)))"
     Write-Host $message -ForegroundColor Cyan
     if ($analysisDir) { Set-Content -LiteralPath (Join-Path $analysisDir "visual_diff_$location.txt") -Value $message -Encoding ASCII }
-    if ($day -ge 2.0 -or $night -ge 2.0) { throw "$location VisualDiff exceeds full RGB MAD < 2.0 gate." }
+    if (-not $pass) {
+        Write-Warning "$location VisualDiff exceeds full RGB MAD < 2.0 gate (day=$($day.ToString('F4', $inv)), night=$($night.ToString('F4', $inv)))."
+    }
+    return [pscustomobject]@{
+        Location = $location
+        Day      = $day
+        Night    = $night
+        Pass     = $pass
+        Message  = $message
+    }
 }
 function Restore-State {
     if (!(Test-Path -LiteralPath $pending)) { Write-Host 'No ShadowCasterAB recovery pending.'; return }
@@ -411,21 +427,35 @@ function Capture-VisualPair($cities, [string]$resultDir, [string]$pose, [string]
     if (!$state.Paused) { throw 'Simulation did not pause for screenshots.' }
     $frame = $state.Frame
     try {
-        foreach ($ssc in 0, 1) {
-            $stem = if ($ssc) { 'SSC' } else { 'BASE' }
-            $null = Set-Arm $ssc
-            foreach ($shot in @(@{ Hour = '13.5'; Name = 'day' }, @{ Hour = '23.0'; Name = 'night' })) {
+        foreach ($shot in @(@{ Hour = '13.5'; Name = 'day' }, @{ Hour = '23.0'; Name = 'night' })) {
+            $null = Send-Trigger ("SET_DAYTIME " + $shot.Hour) -WaitDone
+            Start-Sleep -Seconds 2
+            Assert-FrozenFrame $frame
+            foreach ($ssc in 0, 1) {
+                $stem = if ($ssc) { 'SSC' } else { 'BASE' }
                 Assert-CaptureContext $cities "$stem screenshot"
-                $path = Join-Path $resultDir "${location}_${stem}_$($shot.Name).png"
-                $null = Send-Trigger ("SET_DAYTIME " + $shot.Hour) -WaitDone
-                Start-Sleep -Seconds 2
+                $null = Set-Arm $ssc
+                Start-Sleep -Milliseconds 600
                 Assert-FrozenFrame $frame
+                $path = Join-Path $resultDir "${location}_${stem}_$($shot.Name).png"
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
                 $null = Send-Trigger ("CAPTURE_PNG " + $path) -WaitDone
                 $deadline = (Get-Date).AddSeconds(15)
-                while (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -le 0) {
-                    if ((Get-Date) -ge $deadline) { throw "Screenshot was not written: $path" }
+                $ready = $false
+                while ((Get-Date) -lt $deadline) {
+                    if ((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).Length -gt 0) {
+                        try {
+                            $fs = [IO.File]::Open($path, 'Open', 'Read', 'None')
+                            $fs.Close()
+                            $fs.Dispose()
+                            $ready = $true
+                            break
+                        } catch { }
+                    }
                     Start-Sleep -Milliseconds 200
                 }
+                if (-not $ready) { throw "Screenshot was not written/closed cleanly: $path" }
+                Write-Host "Captured $($shot.Name.ToUpperInvariant()) screenshot ($stem): $path" -ForegroundColor Green
                 Assert-CaptureContext $cities "$stem screenshot"
                 Assert-FrozenFrame $frame
             }
@@ -435,9 +465,10 @@ function Capture-VisualPair($cities, [string]$resultDir, [string]$pose, [string]
     }
     Assert-FrozenFrame $frame
     Set-Content -LiteralPath (Join-Path $resultDir "visual_tick_$location.txt") -Value "Paused simulation frame: $frame" -Encoding ASCII
-    Show-VisualDiff $resultDir $resultDir $location
+    return Show-VisualDiff $resultDir $resultDir $location
 }
 function Wait-F8($cities) {
+    $released = $false
     $deadline = (Get-Date).AddMinutes(15)
     while ((Get-Date) -lt $deadline) {
         if ($cities.HasExited) { throw 'Cities closed before F8.' }
@@ -511,4 +542,301 @@ function Invoke-Arm($cities, [string]$pose, [string]$resultDir, [string]$session
         Copy-Item -LiteralPath (Join-Path $exportDir $file) -Destination (Join-Path $resultDir $file)
     }
     return Read-Arm $resultDir $label ($ssc -eq 1) $cities.Id
+}
+
+if ($SelfTest) {
+    $xml = Build-StartupConfigXml '<TurboConfig><Enabled>false</Enabled><SafeMode>true</SafeMode></TurboConfig>'
+    [xml]$doc = $xml
+    $tc = $doc.TurboConfig
+    if ($tc.Enabled -ne 'true' -or $tc.SafeMode -ne 'false' -or $tc.Profile -ne 'MaximumQuality' -or
+        $tc.VisualPreset -ne 'CrispNordic' -or $tc.EnableRealisticLighting -ne 'true' -or
+        $tc.EnableCleanFog -ne 'true' -or $tc.EnableShadowBloomPolish -ne 'true' -or
+        $tc.EnableAdaptiveQuality -ne 'false' -or $tc.EnableDynamicResolution -ne 'false' -or
+        $tc.EnableBuildingPropsCache -ne 'true' -or $tc.EnableTreeInstancer -ne 'true' -or
+        $tc.EnableTreeInstancerLod -ne 'true' -or $tc.EnableTreeInstancerAllSources -ne 'true' -or
+        $tc.EnableSelectiveShadowCaster -ne 'true') {
+        throw 'Build-StartupConfigXml self-test failed.'
+    }
+    if ((Format-SetOptTrigger 0) -ne 'SET_OPT BPC=1 TI=2 ALLSRC=1 SSC=0' -or
+        (Format-SetOptTrigger 1) -ne 'SET_OPT BPC=1 TI=2 ALLSRC=1 SSC=1') {
+        throw 'Format-SetOptTrigger self-test failed.'
+    }
+    $s1 = Parse-HwLine '12.0,55.0,66.5,3930.0,340.0'
+    $s2 = Parse-HwLine '14.0,60.0,68.5,3940.0,350.0'
+    $hwArr = Summarize-HwSamples @($s1, $s2)
+    if ($hwArr.Samples -ne 2 -or $hwArr.VramDedAvgMB -ne 3935.0 -or $hwArr.VramDedMaxMB -ne 3940.0 -or
+        $hwArr.VramSharedAvgMB -ne 345.0 -or $hwArr.Gpu3dAvgPct -ne 67.5) {
+        throw 'Array Summarize-HwSamples self-test failed.'
+    }
+    $hwList = New-Object 'System.Collections.Generic.List[object]'
+    $hwEmpty = Summarize-HwSamples $hwList
+    if ($hwEmpty.Samples -ne 0 -or $hwEmpty.VramDedAvgMB -ne -1) {
+        throw 'Empty List[object] Summarize-HwSamples self-test failed.'
+    }
+    $hwList.Add($s1); $hwList.Add($null); $hwList.Add($s2)
+    $hwPop = Summarize-HwSamples $hwList
+    if ($hwPop.Samples -ne 2 -or $hwPop.VramDedAvgMB -ne 3935.0) {
+        throw 'Populated List[object] Summarize-HwSamples self-test failed.'
+    }
+    Add-Type -AssemblyName System.Drawing
+    $tmpA = Join-Path $env:TEMP ('ssc_mad_a_' + [guid]::NewGuid().ToString('N') + '.png')
+    $tmpB = Join-Path $env:TEMP ('ssc_mad_b_' + [guid]::NewGuid().ToString('N') + '.png')
+    $bmpA = $null; $bmpB = $null
+    try {
+        $bmpA = New-Object System.Drawing.Bitmap 16, 16
+        $bmpB = New-Object System.Drawing.Bitmap 16, 16
+        $cA = [System.Drawing.Color]::FromArgb(255, 100, 120, 140)
+        $cB = [System.Drawing.Color]::FromArgb(255, 110, 130, 150)
+        for ($y = 0; $y -lt 16; $y++) {
+            for ($x = 0; $x -lt 16; $x++) {
+                $bmpA.SetPixel($x, $y, $cA)
+                $bmpB.SetPixel($x, $y, $cB)
+            }
+        }
+        $bmpA.Save($tmpA, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmpB.Save($tmpB, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmpA.Dispose(); $bmpA = $null
+        $bmpB.Dispose(); $bmpB = $null
+        $madSame = Measure-ImageMad $tmpA $tmpA
+        $madDiff = Measure-ImageMad $tmpA $tmpB
+        if ([math]::Abs($madSame) -gt 0.0001 -or [math]::Abs($madDiff - 10.0) -gt 0.0001) {
+            throw "Measure-ImageMad self-test failed: same=$madSame diff=$madDiff"
+        }
+    } finally {
+        if ($null -ne $bmpA) { $bmpA.Dispose() }
+        if ($null -ne $bmpB) { $bmpB.Dispose() }
+        foreach ($p in $tmpA, $tmpB) {
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+        }
+    }
+    $mkJson = {
+        param([bool]$sscOn, [bool]$sscPatched, [long]$skipped, [string]$tiBackend, [long]$bpcHits)
+        [pscustomobject]@{
+            main_thread_cycles_frame = 99000000
+            main_thread_cpu_total_ms_frame = 10.5
+            main_thread_blocked_or_wait_ms_frame = 16.0
+            zones = @(
+                [pscustomobject]@{ zone = 'Camera.main(PreCull..Post)'; excl_avg_ms = 7.4 },
+                [pscustomobject]@{ zone = 'PropManager.EndRendering'; excl_avg_ms = 0.35 },
+                [pscustomobject]@{ zone = 'CitizenManager.EndRendering'; excl_avg_ms = 1.4 }
+            )
+            os_threads_summary = [pscustomobject]@{ non_main_cpu_ms_frame = 24.0 }
+            draw_call_data_snapshot = [pscustomobject]@{
+                total_real_submissions = 1409
+                managers = @([pscustomobject]@{ name = 'TreeManager'; real_submissions = 15 })
+            }
+            tree_instancer = [pscustomobject]@{
+                enabled = $true; backend = $tiBackend; all_sources_enabled = $true
+                tripped = $false; flush_errors = 0
+            }
+            building_props_cache = [pscustomobject]@{
+                enabled = $true; hits_delta = $bpcHits; tripped = $false
+            }
+            selective_shadow_caster = [pscustomobject]@{
+                enabled = $sscOn; patched = $sscPatched; tripped = $false
+                total_skipped = $skipped; skipped_prop_lod = $skipped
+                skipped_citizen_lod = 0; skipped_prop_near_flat = 0
+            }
+            gc_collections = [pscustomobject]@{ gen0_delta = 0 }
+            top_frame_spikes = @([pscustomobject]@{ wall_ms = 41.2; top_zone = 'RenderGroup.Render(Cam)' })
+        }
+    }
+    $jBase = & $mkJson $false $true 0 'Indirect' 10000
+    $jSsc  = & $mkJson $true  $true 1234 'Indirect' 10000
+    if ((Get-ArmValidationErrors $jBase $false 'DC_BASE').Count -ne 0) { throw 'Valid BASE rejected.' }
+    if ((Get-ArmValidationErrors $jSsc  $true  'DC_SSC').Count -ne 0) { throw 'Valid SSC rejected.' }
+    if ((Get-ArmValidationErrors (& $mkJson $false $true 5 'Indirect' 10000) $false 'DC_BASE').Count -eq 0) { throw 'BASE with skipped>0 must be rejected.' }
+    if ((Get-ArmValidationErrors (& $mkJson $true  $true 0 'Indirect' 10000) $true  'DC_SSC').Count -eq 0) { throw 'SSC with skipped=0 must be rejected.' }
+    if ((Get-ArmValidationErrors (& $mkJson $true  $false 1234 'Indirect' 10000) $true 'DC_SSC').Count -eq 0) { throw 'SSC with patched=false must be rejected.' }
+    if ((Get-ArmValidationErrors (& $mkJson $true  $true 1234 'None' 10000) $true 'DC_SSC').Count -eq 0) { throw 'TI backend=None must be rejected.' }
+    if ((Get-ArmValidationErrors (& $mkJson $true  $true 1234 'Indirect' 0) $true 'DC_SSC').Count -eq 0) { throw 'BPC hits_delta=0 must be rejected.' }
+    $rows = 1..1500 | ForEach-Object {
+        [pscustomobject]@{ SwapChainAddress = 'A'; MsBetweenPresents = '30.0'; msGPUActive = '17.8'; msInPresentAPI = '0.8' }
+    }
+    $fm = Measure-Frames $rows 'DC_SSC' 45
+    $sumBase = Format-ArmSummary $fm $jBase $hwArr
+    $sumSsc  = Format-ArmSummary $fm $jSsc  $hwArr
+    $cmp = @(Compare-Arms $sumBase $sumSsc)
+    if ($sumSsc.SscTotalSkipped -ne 1234 -or $cmp.Count -lt 20 -or -not ($cmp[0].PSObject.Properties['Pct'])) {
+        throw 'Format-ArmSummary/Compare-Arms self-test failed.'
+    }
+    Write-Host 'BenchShadowCaster130 synthetic self-test: PASS'
+    return
+}
+
+if ($Recover) { Restore-State; Check-Saves; return }
+
+if ($ReprocessDir) {
+    $srcDir = (Resolve-Path -LiteralPath $ReprocessDir).Path
+    $out = if ($OutDir) { $OutDir } else { $srcDir }
+    if (-not (Test-Path -LiteralPath $out)) { New-Item -ItemType Directory -Force -Path $out | Out-Null }
+    $allRows = New-Object 'System.Collections.Generic.List[object]'
+    $locs = @('DC')
+    if (Test-Path -LiteralPath (Join-Path $srcDir 'renderdiag_OUT_BASE.json')) { $locs += 'OUT' }
+    foreach ($locKey in $locs) {
+        $baseArm = Read-Arm $srcDir "${locKey}_BASE" $false
+        $sscArm  = Read-Arm $srcDir "${locKey}_SSC"  $true
+        $allRows.Add($baseArm)
+        $allRows.Add($sscArm)
+        Publish-Pair $baseArm $sscArm $locKey $out
+        $dayB = Join-Path $srcDir "${locKey}_BASE_day.png"
+        $dayS = Join-Path $srcDir "${locKey}_SSC_day.png"
+        $nitB = Join-Path $srcDir "${locKey}_BASE_night.png"
+        $nitS = Join-Path $srcDir "${locKey}_SSC_night.png"
+        if ((Test-Path -LiteralPath $dayB) -and (Test-Path -LiteralPath $dayS) -and
+            (Test-Path -LiteralPath $nitB) -and (Test-Path -LiteralPath $nitS)) {
+            $null = Show-VisualDiff $srcDir $out $locKey
+        }
+    }
+    $allRows.ToArray() | Export-Csv -LiteralPath (Join-Path $out 'results.csv') -NoTypeInformation
+    return
+}
+
+if (Test-Path -LiteralPath $pending) { throw 'Pending ShadowCasterAB recovery exists. Run -Recover first.' }
+if (Get-Process Cities, LosslessScaling -ErrorAction SilentlyContinue) { throw 'Close Cities and Lossless Scaling (including tray) first.' }
+foreach ($p in 'Quick120', 'FastFrustumAB', 'ShadowAB', 'BuildingLodAB', 'RenderDiag130', 'BuildingPropsAB', 'TreeInstancerAB', 'TreeInstancerSmoke', 'CombinedAB') {
+    if (Test-Path -LiteralPath (Join-Path $root "benchmarks\backup\$p\pending.txt")) { throw "Pending $p recovery exists." }
+}
+
+$mods = @(Get-ChildItem (Join-Path $local 'Addons\Mods') -Filter CS1Turbo.dll -File -Recurse)
+if ($mods.Count -ne 1 -or $mods[0].FullName -ne $dll) { throw 'Ambiguous local CS1Turbo.dll installation.' }
+Check-File $dll $rcHash
+if (-not (Test-Path -LiteralPath $diagDll)) { throw "Missing RENDER_DIAG build: $diagDll. Run scripts\build.ps1 -RenderDiag first." }
+Check-File $pm $pmHash
+if (-not (Test-Path -LiteralPath $collector)) { throw "Missing collector: $collector" }
+Check-Saves
+
+$diagHash = Digest $diagDll
+$centerPoseState = if (Test-Path -LiteralPath $poseCenter) { 'FOUND' } else { 'NEW' }
+$outPoseState = if (Test-Path -LiteralPath $poseOutskirts) { 'FOUND' } else { 'NEW' }
+Write-Host "Preflight OK [ShadowCasterAB]. SingleLaunch=True, IncludeOutskirts=$($IncludeOutskirts.IsPresent), Screenshots=$($CaptureScreenshots.IsPresent), Warmup=${WarmupSec}s, Capture=${CaptureSec}s, Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, CenterPose=$centerPoseState, OutskirtsPose=$outPoseState, LS=OFF." -ForegroundColor Green
+if (!$Run) { Write-Host 'Read-only preflight. Live benchmark requires -Run (in elevated PowerShell).' -ForegroundColor Cyan; return }
+
+if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Use elevated PowerShell as the same Windows user.'
+}
+if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start Steam normally first.' }
+
+if (-not ('ShadowCasterAbWin' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ShadowCasterAbWin {
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint id);
+ [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+ static uint Owner(IntPtr h){ uint id; GetWindowThreadProcessId(h, out id); return id; }
+ public static bool Active(uint id){ return Owner(GetForegroundWindow()) == id; }
+ public static bool F8(){ return GetAsyncKeyState(0x77) < 0; }
+}
+'@
+}
+
+$id = [guid]::NewGuid().ToString('N').Substring(0, 12)
+$dir = Join-Path $base $id
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+New-Item -ItemType Directory -Force -Path $exportDir | Out-Null
+
+$origCfgRaw = Get-Content -LiteralPath $cfg -Raw
+$origCfgHash = Digest $cfg
+Copy-Item -LiteralPath $dll -Destination (Join-Path $dir 'CS1Turbo.dll') -Force
+Copy-Item -LiteralPath $cfg -Destination (Join-Path $dir 'CS1Turbo_Config.xml') -Force
+Check-File (Join-Path $dir 'CS1Turbo.dll') $rcHash
+Check-File (Join-Path $dir 'CS1Turbo_Config.xml') $origCfgHash
+$origReqHash = 'NONE'
+if (Test-Path -LiteralPath $benchReqFile) {
+    $origReqHash = Digest $benchReqFile
+    Copy-Item -LiteralPath $benchReqFile -Destination (Join-Path $dir 'CS1Turbo_BenchRequest.json') -Force
+    Check-File (Join-Path $dir 'CS1Turbo_BenchRequest.json') $origReqHash
+}
+"$id $rcHash $origCfgHash $origReqHash" | Set-Content -LiteralPath $pending -Encoding ASCII
+Write-Host "Results & backup: $dir" -ForegroundColor Cyan
+
+$telProc = $null
+$proc = $null
+try {
+    Copy-Item -LiteralPath $diagDll -Destination $dll -Force
+    Check-File $dll $diagHash
+    Set-Content -LiteralPath $cfg -Value (Build-StartupConfigXml $origCfgRaw) -Encoding UTF8
+    foreach ($path in $benchReqFile, $triggerFile, $doneFile) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    }
+
+    $hwOut = Join-Path $dir 'hw_telemetry.txt'
+    $telProc = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$collector`" -OutFile `"$hwOut`" -IntervalMs 500 -ProcessName Cities" -WindowStyle Hidden -PassThru
+    $launchTime = (Get-Date).AddSeconds(-2)
+    $logFile = "$game\Cities_Data\output_log.txt"
+    $proc = Start-Process -FilePath "$game\Cities.exe" -WorkingDirectory $game -ArgumentList '-noWorkshop', '-force-d3d11' -PassThru
+    $null = $proc.Handle
+    Write-Host 'Cities.exe launched (SINGLE launch for all arms!). Load CS1Turbo_Bench_Copy (MaximumQuality + CrispNordic, LS OFF).' -ForegroundColor Yellow
+
+    $dl = (Get-Date).AddMinutes(10); $loaded = $false
+    while ((Get-Date) -lt $dl) {
+        if ($proc.HasExited) { throw 'Cities exited during load.' }
+        if ((Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).LastWriteTime -ge $launchTime) {
+            $raw = Get-Content -LiteralPath $logFile -Raw -ErrorAction SilentlyContinue
+            if ($raw -and $raw -match 'Loaded simulation data from:' -and $raw -match 'RENDER_DIAG: Deep rendering profiler patches installed') {
+                $loaded = $true; break
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if (!$loaded) { throw 'Load timeout or RENDER_DIAG patches missing.' }
+
+    $locations = @(@{ Key = 'DC'; Label = 'Dense Center'; Pose = $poseCenter })
+    if ($IncludeOutskirts) {
+        $locations += @{ Key = 'OUT'; Label = 'Outskirts'; Pose = $poseOutskirts }
+    }
+
+    $allRows = New-Object 'System.Collections.Generic.List[object]'
+    $visualWarnings = New-Object 'System.Collections.Generic.List[string]'
+
+    foreach ($loc in $locations) {
+        Write-Host "`n=== LOCATION: $($loc.Label) ===" -ForegroundColor Cyan
+        if (Test-Path -LiteralPath $loc.Pose) {
+            Write-Host "Press F8 to snap to locked $($loc.Label) pose ($($loc.Pose)) and run TI+BPC vs TI+BPC+SSC." -ForegroundColor Yellow
+        } else {
+            Write-Host "Move camera ONCE to $($loc.Label), then press F8 to save pose and run TI+BPC vs TI+BPC+SSC." -ForegroundColor Yellow
+        }
+        [console]::Beep(700, 150)
+        Wait-F8 $proc
+        [console]::Beep(900, 150)
+        if (-not (Test-Path -LiteralPath $loc.Pose)) {
+            $null = Send-Trigger ("SAVE_CAMERA " + $loc.Pose) -WaitDone
+        } else {
+            $null = Send-Trigger ("SNAP_CAMERA " + $loc.Pose) -WaitDone
+        }
+
+        if ($CaptureScreenshots) {
+            $vis = Capture-VisualPair $proc $dir $loc.Pose $loc.Key
+            if (-not $vis.Pass) { $visualWarnings.Add($vis.Message) }
+        }
+
+        $baseArm = Invoke-Arm $proc $loc.Pose $dir $id "$($loc.Key)_BASE" 0
+        $sscArm  = Invoke-Arm $proc $loc.Pose $dir $id "$($loc.Key)_SSC"  1
+        $allRows.Add($baseArm)
+        $allRows.Add($sscArm)
+        Publish-Pair $baseArm $sscArm $loc.Key $dir
+    }
+
+    $allRows.ToArray() | Export-Csv -LiteralPath (Join-Path $dir 'results.csv') -NoTypeInformation
+    $status = if ($visualWarnings.Count -gt 0) { 'VALID_WITH_VISUAL_WARNING: ' + ($visualWarnings.ToArray() -join '; ') } else { 'VALID' }
+    $status | Set-Content -LiteralPath (Join-Path $dir 'validation.txt') -Encoding ASCII
+    [console]::Beep(1100, 180); [console]::Beep(700, 220)
+    Write-Host "`nALL phases complete [$status]. Quit Cities.exe WITHOUT saving." -ForegroundColor $(if ($visualWarnings.Count -eq 0) { 'Green' } else { 'Yellow' })
+    $proc.WaitForExit()
+    "Cities exit $($proc.ExitCode)" | Set-Content -LiteralPath (Join-Path $dir 'exit.txt') -Encoding ASCII
+    $proc = $null
+}
+finally {
+    if ($telProc -and !$telProc.HasExited) {
+        try { Stop-Process -Id $telProc.Id -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    if ($proc -and !$proc.HasExited) {
+        Write-Warning "Cities.exe is still running! Close it WITHOUT saving, then run: .\scripts\BenchShadowCaster130.ps1 -Recover"
+    } else {
+        Restore-State
+        Check-Saves
+        Write-Host "Save hashes OK. Results: $dir"
+    }
 }

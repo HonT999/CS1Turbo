@@ -201,12 +201,12 @@ Write-Output 'RenderDiag SSC telemetry & triggers: PASS'
 # 7. BenchShadowCaster130.ps1 -SelfTest & read-only preflight
 Write-Host '=== 7. BenchShadowCaster130 self-test & preflight ==='
 $outSelf = (& powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchShadowCaster130.ps1" -SelfTest 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) { throw "BenchShadowCaster130 -SelfTest failed: $outSelf" }
+if ($LASTEXITCODE -ne 0 -or $outSelf -notmatch 'BenchShadowCaster130 synthetic self-test: PASS') { throw "BenchShadowCaster130 -SelfTest failed: $outSelf" }
 Write-Output 'BenchShadowCaster130 -SelfTest: PASS'
 $hostBusy = $null -ne (Get-Process Cities, LosslessScaling -ErrorAction SilentlyContinue)
 if (-not $hostBusy) {
     $outPre = (& powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\BenchShadowCaster130.ps1" 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) { throw "BenchShadowCaster130 preflight failed: $outPre" }
+    if ($LASTEXITCODE -ne 0 -or $outPre -notmatch 'Preflight OK \[ShadowCasterAB\]') { throw "BenchShadowCaster130 preflight failed: $outPre" }
     Write-Output 'BenchShadowCaster130 read-only preflight: PASS'
 } else {
     Write-Output 'BenchShadowCaster130 preflight: SKIP (host running Cities/LosslessScaling)'
