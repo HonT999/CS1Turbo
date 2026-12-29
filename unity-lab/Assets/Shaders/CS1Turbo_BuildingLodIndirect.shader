@@ -157,23 +157,23 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
                 float neon = saturate((illum - 0.015) / 0.460);
                 return texRgb * (neon * 2.2);
             }
-            // 0.753 (192/255 in an 8-bit atlas) is neutral, never a lit window.
-            if (illum < 0.502 || abs(illum - 0.753) <= 0.008)
+            // 0.753 (192/255 in an 8-bit atlas) is neutral, never a lit window. Widen ±4/255 for DXT5 noise.
+            if (illum < 0.502 || abs(illum - 0.753) <= 0.016)
                 return half3(0, 0, 0);
             float upperHeight = max(0.1, _FloorParams.z);
             float floorIdx = (i.localPos.y < _FloorParams.y) ? 0.0 :
                 1.0 + floor((i.localPos.y - _FloorParams.y) / upperHeight);
             float aboveFirstFloor = step(_FloorParams.x, i.localPos.y);
             // Hash per-window group encoded in illum + floor + building ID so panes never slice diagonally.
+            // Do NOT gate on m_productionState (objectIndex.z): CS1 uses it as a wrapping animation phase, not a powered flag.
             float winGroup = floor(illum * 24.0 + 0.5);
             float seed = BuildingHash(float3(i.objectIndex.xy * 4096.0, floorIdx));
             float randomOn = BuildingHash(float3(winGroup, floorIdx, seed * 31.0));
-            float prod = saturate(i.objectIndex.z);
-            float on = step(randomOn, 0.65) * prod * saturate(_CS1BldNightFactor) * aboveFirstFloor;
+            float on = step(randomOn, 0.72) * saturate(_CS1BldNightFactor) * aboveFirstFloor;
             half3 interior = half3(1.0, 0.78, 0.48);
             if (_HasBuildingGlobals > 0.5)
                 interior = tex2D(_BuildingLightColorPalette, float2(seed, 0.5)).rgb;
-            return max(texRgb, half3(0.35, 0.35, 0.35)) * interior * (on * 2.0);
+            return max(texRgb, half3(0.60, 0.60, 0.60)) * interior * (on * 1.95);
         }
 
         struct BuildingSurface
@@ -281,8 +281,8 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
                 #if !defined(UNITY_HDR_ON)
                     light = -log2(max(light, 1e-5));
                 #endif
-                half3 ambient = max(half3(0, 0, 0), ShadeSH9(half4(s.normal, 1)));
-                half3 col = s.diffuse * (light.rgb + ambient) + ambient * (s.spec * s.spec * 0.25)
+                half3 ambient = max(half3(0, 0, 0), ShadeSH9(half4(s.normal, 1))) * 0.58;
+                half3 col = s.diffuse * (light.rgb + ambient) + ambient * (s.spec * s.spec * 0.15)
                     + light.rgb * light.a * s.specular * (0.35 / 0.22) + s.emission;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 #if defined(UNITY_HDR_ON)
@@ -309,11 +309,11 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
                 out half4 outEmission : SV_Target3)
             {
                 BuildingSurface s = EvaluateBuilding(i);
-                half3 ambient = max(half3(0, 0, 0), ShadeSH9(half4(s.normal, 1)));
+                half3 ambient = max(half3(0, 0, 0), ShadeSH9(half4(s.normal, 1))) * 0.58;
                 outDiffuse = half4(s.diffuse, 1);
                 outSpecSmoothness = half4(s.specular, s.smoothness);
                 outNormal = half4(s.normal * 0.5 + 0.5, 1);
-                half3 em = s.diffuse * ambient + ambient * (s.spec * s.spec * 0.25) + s.emission;
+                half3 em = s.diffuse * ambient + ambient * (s.spec * s.spec * 0.15) + s.emission;
                 #ifndef UNITY_HDR_ON
                     em = exp2(-em);
                 #endif
@@ -342,9 +342,9 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
                 float ndl = max(0.0, dot(s.normal, lDir));
                 float specTerm = pow(max(0.0, dot(s.normal, hDir)), clamp(12.0 + s.spec * 96.0, 8.0, 128.0));
                 half shadow = SHADOW_ATTENUATION(i);
-                half3 ambient = max(half3(0, 0, 0), ShadeSH9(half4(s.normal, 1)));
+                half3 ambient = max(half3(0, 0, 0), ShadeSH9(half4(s.normal, 1))) * 0.58;
                 half3 col = s.diffuse * (ambient + _LightColor0.rgb * ndl * shadow)
-                    + ambient * (s.spec * s.spec * 0.25)
+                    + ambient * (s.spec * s.spec * 0.15)
                     + _LightColor0.rgb * s.specular * (specTerm * shadow * (0.35 / 0.22)) + s.emission;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return half4(max(half3(0, 0, 0), col), 1);

@@ -1,7 +1,7 @@
 # CS1 Turbo v1.3 — Step 3.4: `BuildingLodInstancer`
 
 **Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`)  
-**Status:** Steps **3.4a–3.4d COMPLETE (offline & RX 6500 XT lab verified)** — awaiting live Smoke Test (`SmokeBuildingLodInstancer130.ps1`).  
+**Status:** Steps **3.4a–3.4d COMPLETE**, live Smoke #1 (`640127fad023`) **VALID** + visual shader polish rebuilt & lab-verified — awaiting single-launch A/B benchmark (`BenchBuildingLodInstancer130.ps1`).  
 **Default:** **OFF** (`EnableBuildingLodInstancer = false`), opt-in experimental toggle, reset on `ApplyProfile` / `ApplyVisualPreset` / `SafeMode` / `FullRollbackToVanilla`.
 
 ---
@@ -31,16 +31,17 @@
   - Emission: neon (`0.015..0.475`) scaled proportionally with `illum`; night windows (`>= 0.502`, excluding neutral `0.753 ± 0.008`) hashed by `floor(illum * 24 + 0.5)`, `floorIdx`, and `objectIndex.xy` (no diagonal pane slicing), multiplied by `productionState` (`objectIndex.w`) and `_CS1BldNightFactor`.
   - Skirt branch keeps `hasNormal = 0.0` to avoid `UnpackNormal` format mismatch on `_BuildingBaseNormal`.
 - **Shipped AssetBundle:** `assets/bundles/cs1turbo-buildings-win.bundle`
-  - Size: **`10,556 B`**
-  - SHA256: **`DE9FDA6B258C4C63CC19537B161500F76B8CAA6D774741710D87F99775339F84`**
+  - Size: **`10,631 B`** (post Smoke #1 polish)
+  - SHA256: **`2A0D22849A91C41BC88D0548D9CACE93ECE108A20EC1708A21131D15F3C8865F`**
+  - Initial pre-polish bundle (`936b4f8`): `10,556 B`, SHA256 `DE9FDA6B258C4C63CC19537B161500F76B8CAA6D774741710D87F99775339F84`.
   - Existing tree (`960799CD...`) and vehicle (`EA1FD6B0...`) bundles verified **unchanged**.
-- **RX 6500 XT Lab Results (`unity-lab/Builds/Player/LabResults/lab_results.json`):**
-  - `building_bundle_check = loadAll(1/1_found)`, **`building_bundle_ok = true`** (6/6 checks PASS): `shader_load`, `indirect_support`, `structured_buffer_bind` (`28.15%`), `skirt_stretch` (`1.44%`), `night_emission` (`1.84%`), `object_color_map_lookup` (`14.34%`).
-  - Visual inspection of `BuildingBundle_DeferredLightingHDR_Day.png` and `_Night.png`: crisp solid un-sliced warm night windows, neutral `0.753` dark, proportional cool-white neon, stretched concrete skirts with matching shadows, burned/abandoned buildings properly darkened and unlit.
+- **RX 6500 XT Lab Results (post-polish, `unity-lab/Builds/Player/LabResults/lab_results.json`):**
+  - `building_bundle_check = loadAll(1/1_found)`, **`building_bundle_ok = true`** (6/6 checks PASS): `shader_load`, `indirect_support`, `structured_buffer_bind` (`28.23%`), `skirt_stretch` (`1.35%`), `night_emission` (`2.01%`), `object_color_map_lookup` (`14.34%`).
+  - Visual inspection of `BuildingBundle_DeferredLightingHDR_Day.png` and `_Night.png`: richer shaded day faces, crisp solid un-sliced warm night windows, neutral `0.753` dark, proportional cool-white neon, stretched concrete skirts with matching shadows, burned/abandoned buildings properly darkened and unlit.
   - Synthetic `1,024`-building benchmark (`building_bench`, DeferredLighting HDR):
-    - `Classic_DrawMesh`: `1,024` draws | `0.6192 ms` submit | `6.5628 ms` total
-    - `VanillaStyle_Batch8`: `128` draws | `0.2324 ms` submit | `6.4908 ms` total
-    - `BuildingLodIndirect`: **`1` draw** | **`0.0113 ms` submit (`54.8×` vs Classic, `20.6×` vs Batch8)** | `6.8417 ms` total *(synthetic full-screen HDR test; does NOT prove in-game CS1 FPS gains)*
+    - `Classic_DrawMesh`: `1,024` draws | `0.5436 ms` submit | `6.6071 ms` total
+    - `VanillaStyle_Batch8`: `128` draws | `0.1948 ms` submit | `6.5932 ms` total
+    - `BuildingLodIndirect`: **`1` draw** | **`0.0102 ms` submit (`53.3×` vs Classic, `19.1×` vs Batch8)** | `6.5236 ms` total *(synthetic full-screen HDR test; does NOT prove in-game CS1 FPS gains)*
   - Note: standalone `InstancingLab.exe` hit the known intermittent native DX11 teardown `exit=-1073741819` *after* flushing `lab_results.json` and both PNGs cleanly.
 
 ---
@@ -63,15 +64,18 @@
 - **Independent read-only review (`research` subagent):** 0 CRITICAL / 0 HIGH issues. Fixed 5 review items (3 `BuildingLodInstancer.cs` exception/allocation guards, `SafetyGuard.RecordSuccess`, and Outskirts `requireOverflows` flag in `BenchBuildingLodInstancer130.ps1`). Remaining INFO/LOW notes: full-capacity `ComputeBuffer.SetData` (Unity 5.6 API limitation; monitor PCIe upload in live bench), verify live `ATLAS DIAG` `_FloorParams`, minor `_vanillaFallbacksCur` unit mixing (calls vs replay instances).
 - **Offline regression suites:** **6/6 PASS** (`V13Step34Checks`, `V13Step33Checks`, `V13Step32bChecks`, `V13Step22Checks`, `V13Step20Checks`, `V123Checks`).
 
-### Live Smoke Test (run FIRST)
-```powershell
-Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeBuildingLodInstancer130.ps1 -Run -CaptureScreenshots
-```
+### Live Smoke #1 Results (`640127fad023`, 15 s 1× Dense Center, pre-polish bundle)
+- **Status:** **`SMOKE VALID`** — `backend=Indirect`, `lod_instances=1024`, `lod_batches=95`, `intercepted=187`, **`overflows_eliminated=97`**, `bld_real_sub 397 → 307 (−22.7%)`, `total_real_submissions 1291 → 1195 (−96)`, `reg=100`, `rej=6`, `fallbacks=17` (`constructing=10`, `rej=7`, `outside/null/cam_mis/info/cap/exc/replay=0`).
+- **Performance hint (smoke only, no PresentMon yet):** `frames 465 → 514 (+10.5%)`, `mainCpu 17.68 → 14.59 ms (−17.5%)`, `nonMain 35.65 → 27.91 ms (−21.7%)`, **Unity RenderThread (`Cities.exe+0x6E1E40`) `8.401 → 4.286 ms (−49.0%)`**, `Camera.main 8.5518 → 7.3148 ms (−14.5%)`, `gcGen0=0` in both arms.
+- **ATLAS DIAG:** `4096×4096` RGB/XYS/ACI atlases, `floorParams=(0.00, 3.10, 3.00)`, `hasObjColor=1`, `hasBase=1`, `hasGlobals=1`.
+- **Visual audit & shader polish fixes (rebuilt into `2A0D2284...`):**
+  1. `NIGHT_LOD_ZONE Lit 127.4 → 81.4 (ratio 0.639)`: `BuildingEmission` erroneously gated windows on `m_productionState` (`objectIndex.z`), which `CommonBuildingAI.RenderInstance` IL proves is a wrapping animation phase (`0` for idle/residential/office/civic buildings), NOT a powered flag. Removed gate, widened neutral `0.753 ± 0.016` exclusion for DXT5 noise, tuned occupancy `0.72` / floor `0.60` / multiplier `1.95`.
+  2. `DAY_LOD_ZONE Shaded 36.9 → 49.0 (+32.7%, Lit 118.5 → 121.3)`: attenuated `ShadeSH9` ambient to `0.58×` and `envRefl` `0.25 → 0.15` across `PREPASSFINAL`, `DEFERRED`, and `FORWARDBASE`.
+  - Post-polish verification: `V13Step34Checks`, `V13Step33Checks`, `V123Checks` ALL PASS (`exit 0`).
 
-### Live Single-Launch A/B Benchmark (run AFTER Smoke passes, in elevated PowerShell)
+### Live Single-Launch A/B Benchmark (run NEXT, in elevated PowerShell)
 ```powershell
 Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchBuildingLodInstancer130.ps1 -Run -CaptureScreenshots
 ```
-Baseline = `BPC=1 TI=2 ALLSRC=1 SSC=0 NLC=1 NNO=1 VLI=1 BLI=0`; toggles only `BLI=1`. Reports both complete unfiltered metrics and GC-separated metrics (`FpsNoGc`, `GcGen0Delta`, `TopSpikeMs`).
+Baseline = `BPC=1 TI=2 ALLSRC=1 SSC=0 NLC=1 NNO=1 VLI=1 BLI=0`; toggles only `BLI=1`. Reports both complete unfiltered metrics and GC-separated metrics (`FpsNoGc`, `GcGen0Delta`, `TopSpikeMs`) and captures post-polish frozen Day/Night screenshots.
