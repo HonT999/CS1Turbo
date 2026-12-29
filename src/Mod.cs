@@ -204,6 +204,10 @@ namespace CS1Turbo
                     TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
                 }
                 else SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
+#if RENDER_DIAG
+                if (!SafeModeActive)
+                    CS1Turbo.Diagnostics.RenderDiagProfiler.InstallPatches(HarmonyInstance);
+#endif
                 _harmonyPatched = true;
                 EnsureMenuWatcher();
                 SafetyGuard.Log("Harmony patches installed successfully.");
@@ -228,6 +232,9 @@ namespace CS1Turbo
                 !SafetyGuard.RunSafe("Harmony.Unpatch", delegate { HarmonyInstance.UnpatchAll(HarmonyId); })) return;
             HarmonyInstance = null;
             TreeAtlasThrottle.ResetPatchState();
+#if RENDER_DIAG
+            CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
+#endif
             _harmonyPatched = false;
         }
 
@@ -267,6 +274,9 @@ namespace CS1Turbo
                 GpuOpt.CapturePrefabs();
             Visual.ResetSessionCapture();
             Profiler.AttachCameraCallbacks();
+#if RENDER_DIAG
+            CS1Turbo.Diagnostics.RenderDiagProfiler.AttachCameraCallbacks();
+#endif
             Profiler.ResetRingBuffer();
             CpuOpt.OnSceneTransitionGc(Config);
             ApplyAll();
@@ -287,6 +297,9 @@ namespace CS1Turbo
             UiGcOptimizer.ResetSessionCache();
             FastFrustumCull.ResetSessionCache();
             SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
+#if RENDER_DIAG
+            CS1Turbo.Diagnostics.RenderDiagProfiler.DetachCameraCallbacks();
+#endif
             SafetyGuard.RunSafe("Restore.Target", delegate { if (DynRes != null) DynRes.ReleaseTarget(); });
             DynRes = null;
             SafetyGuard.RunSafe("Restore.Visual", delegate { if (Visual != null) Visual.RestoreVanilla(); });
@@ -385,6 +398,10 @@ namespace CS1Turbo
                     CS1TurboRuntime.Benchmark.TryAutoLoadFromMenu(dt);
                 return;
             }
+#if RENDER_DIAG
+            CS1Turbo.Diagnostics.RenderDiagProfiler.OnFrameStart(true);
+            CS1Turbo.Diagnostics.RenderDiagProfiler.PollControls(dt);
+#endif
 
             // Hotkeys: F9 (overlay), F10 or Ctrl+Shift+Y (panel) — avoids PowerToys Text Extractor (Ctrl+Shift+T)
             bool ctrlShift = (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)) &&

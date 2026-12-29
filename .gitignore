@@ -17,3 +17,12 @@ CS1Turbo_Config.xml
 Thumbs.db
 *.user
 *.suo
+
+# Unity 5.6.7f1 isolated lab caches & build outputs
+unity-lab/Library/
+unity-lab/Temp/
+unity-lab/Obj/
+unity-lab/Builds/
+unity-lab/*.csproj
+unity-lab/*.sln
+unity-lab/*.userprefs

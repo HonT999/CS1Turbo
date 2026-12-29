@@ -1,6 +1,7 @@
 param(
     [switch]$NoDeploy,
     [switch]$SpikeDiag,
+    [switch]$RenderDiag,
     [switch]$Isolated
 )
 $ErrorActionPreference = 'Stop'
@@ -14,10 +15,15 @@ $harmonyDll = "$localMods\Harmony\CitiesHarmony.Harmony.dll"
 $outDir = "$proj\build"
 $defines = @()
 if ($SpikeDiag) { $defines += 'SPIKE_DIAG' }
+if ($RenderDiag) { $defines += 'RENDER_DIAG' }
 if ($Isolated -or $defines.Count) {
     $NoDeploy = $true
     $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
-    $outDir = Join-Path $outDir "clean-123\$variant"
+    if ($RenderDiag) {
+        $outDir = Join-Path $outDir "v13-diag\$variant"
+    } else {
+        $outDir = Join-Path $outDir "clean-123\$variant"
+    }
 }
 $outDll = "$outDir\CS1Turbo.dll"
 $deployDir = "$localMods\CS1Turbo"

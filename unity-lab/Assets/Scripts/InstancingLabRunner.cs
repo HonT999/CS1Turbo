@@ -1,0 +1,621 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+/// <summary>
+/// Isolated Unity 5.6.7f1 synthetic benchmark & pixel-parity harness comparing:
+///   1) Classic DrawMesh (2048 calls)
+///   2) Vanilla-style 16-copy combined mesh batching (128 calls)
+///   3) GPU DrawMeshInstanced (3 calls: 1023 + 1023 + 2)
+///   4) GPU DrawMeshInstancedIndirect (1 call via StructuredBuffer + SV_InstanceID)
+/// Tests BOTH Legacy Deferred (RenderingPath.DeferredLighting, matching CS1) and Forward.
+/// NOTE: Synthetic lab results validate RX 6500 XT support, draw-call reduction, and parity;
+/// they do NOT automatically prove in-game Cities: Skylines FPS gains.
+/// </summary>
+public class InstancingLabRunner : MonoBehaviour
+{
+    public const int TotalInstances = 2048;
+    public const int BatchCap16 = 16;
+    public const int MaxDmiBatch = 1023;
+    public const int WarmupFrames = 60;
+    public const int MeasureFrames = 120;
+    public const int ShotSize = 512;
+
+    private struct CS1InstanceData
+    {
+        public Vector4 posScale;
+        public Vector4 colorYaw;
+    }
+
+    private struct LabCaseResult
+    {
+        public string pathName;
+        public string modeName;
+        public int submittedDraws;
+        public double avgSubmitMs;
+        public double meanAbsDiff;
+        public int maxChannelDiff;
+        public double pctWithinTol;
+        public double litCoveragePct;
+        public double shadowCoveragePct;
+        public bool shaderSupported;
+        public string pngFile;
+    }
+
+    private Mesh _singleMesh;
+    private Mesh _batch16Mesh;
+    private Mesh _groundMesh;
+    private Texture2D _albedoTex;
+
+    private Material _matClassic;
+    private Material _matBatch16;
+    private Material _matInstanced;
+    private Material _matIndirect;
+    private Material _matGround;
+
+    private Matrix4x4[] _matrices;
+    private Vector4[] _colors;
+    private Vector3[] _positions;
+    private float[] _yaws;
+    private float[] _scales;
+    private CS1InstanceData[] _indirectData;
+
+    // Pre-sliced DMI batches (1023, 1023, 2)
+    private Matrix4x4[][] _dmiMatrices;
+    private Vector4[][] _dmiColors;
+    private MaterialPropertyBlock[] _dmiBlocks;
+    private MaterialPropertyBlock _tmpMpb;
+
+    // Pre-allocated batch16 arrays
+    private Vector4[] _b16Loc = new Vector4[BatchCap16];
+    private Vector4[] _b16Scl = new Vector4[BatchCap16];
+    private Vector4[] _b16Col = new Vector4[BatchCap16];
+
+    private ComputeBuffer _indirectBuffer;
+    private ComputeBuffer _argsBuffer;
+    private Bounds _bigBounds;
+
+    private Camera _cam;
+    private Light _sun;
+    private RenderTexture _rt;
+    private Texture2D _readTex;
+    private string _outDir;
+    private bool _autoRun = false;
+    private bool _done = false;
+    private bool _bundleLoadedOk = false;
+    private string _bundleReport = "not_found";
+
+    private readonly List<LabCaseResult> _results = new List<LabCaseResult>();
+
+    private void Start()
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "-autorun") _autoRun = true;
+        }
+
+        _outDir = Path.Combine(Directory.GetCurrentDirectory(), "LabResults");
+        Directory.CreateDirectory(_outDir);
+
+        SetupScene();
+        TryVerifyAssetBundle();
+        BuildData();
+        RunSuite();
+
+        _done = true;
+        if (_autoRun)
+        {
+            bool allPass = EvaluatePass();
+            Application.Quit();
+            Environment.Exit(allPass ? 0 : 1);
+        }
+    }
+
+    private void SetupScene()
+    {
+        GameObject camObj = new GameObject("LabCamera");
+        _cam = camObj.AddComponent<Camera>();
+        _cam.transform.position = new Vector3(0f, 38f, -54f);
+        _cam.transform.LookAt(new Vector3(0f, 1.5f, 8f));
+        _cam.nearClipPlane = 0.5f;
+        _cam.farClipPlane = 300f;
+        _cam.fieldOfView = 45f;
+        _cam.clearFlags = CameraClearFlags.SolidColor;
+        _cam.backgroundColor = new Color(0.18f, 0.24f, 0.34f, 1f);
+        _cam.hdr = false;
+
+        GameObject sunObj = new GameObject("LabSun");
+        _sun = sunObj.AddComponent<Light>();
+        _sun.type = LightType.Directional;
+        _sun.transform.rotation = Quaternion.Euler(46f, -35f, 0f);
+        _sun.color = new Color(1.0f, 0.96f, 0.88f, 1f);
+        _sun.intensity = 1.15f;
+        _sun.shadows = LightShadows.Hard;
+        _sun.shadowStrength = 0.78f;
+
+        RenderSettings.ambientMode = AmbientMode.Flat;
+        RenderSettings.ambientLight = new Color(0.32f, 0.36f, 0.42f, 1f);
+        QualitySettings.shadows = ShadowQuality.All;
+        QualitySettings.shadowCascades = 2;
+        QualitySettings.shadowDistance = 180f;
+
+        _rt = new RenderTexture(ShotSize, ShotSize, 24, RenderTextureFormat.ARGB32);
+        _rt.Create();
+        _readTex = new Texture2D(ShotSize, ShotSize, TextureFormat.RGBA32, false);
+        _cam.targetTexture = _rt;
+
+        _albedoTex = BuildCheckerTexture();
+        _singleMesh = BuildProxyMesh();
+        _batch16Mesh = BuildCombined16Mesh(_singleMesh);
+        _groundMesh = BuildGroundMesh(180f);
+
+        _matClassic = CreateMaterial("CS1TurboLab/ClassicLit", false);
+        _matBatch16 = CreateMaterial("CS1TurboLab/VanillaBatch16", false);
+        _matInstanced = CreateMaterial("CS1TurboLab/DrawMeshInstanced", true);
+        _matIndirect = CreateMaterial("CS1TurboLab/DrawMeshInstancedIndirect", false);
+        _matGround = CreateMaterial("CS1TurboLab/ClassicLit", false);
+        _matGround.SetColor("_Color", new Color(0.28f, 0.33f, 0.26f, 1f));
+        _matGround.SetTexture("_MainTex", Texture2D.whiteTexture);
+
+        _tmpMpb = new MaterialPropertyBlock();
+        _bigBounds = new Bounds(new Vector3(0f, 4f, 8f), new Vector3(220f, 40f, 220f));
+    }
+
+    private Material CreateMaterial(string shaderName, bool enableInstancing)
+    {
+        Shader sh = Shader.Find(shaderName);
+        if (sh == null)
+        {
+            UnityEngine.Debug.LogError("CS1TurboLab: Missing shader " + shaderName);
+            sh = Shader.Find("Hidden/InternalErrorShader");
+        }
+        Material m = new Material(sh);
+        m.SetTexture("_MainTex", _albedoTex);
+        m.SetColor("_Color", Color.white);
+        m.enableInstancing = enableInstancing;
+        return m;
+    }
+
+    private void TryVerifyAssetBundle()
+    {
+        string[] candidates = new string[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "cs1turbo-lab-win.bundle"),
+            Path.Combine(Directory.GetCurrentDirectory(), "..", "Bundles", "cs1turbo-lab-win.bundle"),
+            Path.Combine(Directory.GetCurrentDirectory(), "Builds", "Bundles", "cs1turbo-lab-win.bundle")
+        };
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            string p = Path.GetFullPath(candidates[i]);
+            if (File.Exists(p))
+            {
+                AssetBundle b = AssetBundle.LoadFromFile(p);
+                if (b != null)
+                {
+                    int supported = 0;
+                    int total = 0;
+                    foreach (string name in b.GetAllAssetNames())
+                    {
+                        if (name.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Shader s = b.LoadAsset<Shader>(name);
+                            total++;
+                            if (s != null && s.isSupported) supported++;
+                        }
+                    }
+                    b.Unload(false);
+                    _bundleLoadedOk = (total > 0 && supported == total);
+                    _bundleReport = string.Format("loaded({0}/{1}_supported)", supported, total);
+                }
+                else
+                {
+                    _bundleReport = "load_failed";
+                }
+                return;
+            }
+        }
+    }
+
+    private void BuildData()
+    {
+        System.Random rng = new System.Random(130);
+        _matrices = new Matrix4x4[TotalInstances];
+        _colors = new Vector4[TotalInstances];
+        _positions = new Vector3[TotalInstances];
+        _yaws = new float[TotalInstances];
+        _scales = new float[TotalInstances];
+        _indirectData = new CS1InstanceData[TotalInstances];
+
+        int cols = 64;
+        int rows = TotalInstances / cols;
+        for (int i = 0; i < TotalInstances; i++)
+        {
+            int cx = i % cols;
+            int cz = i / cols;
+            float x = (cx - cols * 0.5f) * 2.15f + (float)(rng.NextDouble() - 0.5) * 0.5f;
+            float z = (cz - rows * 0.35f) * 2.15f + (float)(rng.NextDouble() - 0.5) * 0.5f;
+            float scale = 0.72f + (float)rng.NextDouble() * 0.85f;
+            float yawRad = (float)(rng.NextDouble() * Math.PI * 2.0);
+            Vector3 pos = new Vector3(x, 0f, z);
+            Quaternion rot = Quaternion.Euler(0f, -yawRad * Mathf.Rad2Deg, 0f);
+            Color col = Color.HSVToRGB((float)rng.NextDouble(), 0.55f, 0.90f);
+            Vector4 colV = new Vector4(col.r, col.g, col.b, 1f);
+
+            _positions[i] = pos;
+            _yaws[i] = yawRad;
+            _scales[i] = scale;
+            _colors[i] = colV;
+            _matrices[i] = Matrix4x4.TRS(pos, rot, Vector3.one * scale);
+            _indirectData[i].posScale = new Vector4(pos.x, pos.y, pos.z, scale);
+            _indirectData[i].colorYaw = new Vector4(col.r, col.g, col.b, yawRad);
+        }
+
+        // Pre-slice DMI arrays so zero allocations happen inside Render()
+        int batchCount = (TotalInstances + MaxDmiBatch - 1) / MaxDmiBatch;
+        _dmiMatrices = new Matrix4x4[batchCount][];
+        _dmiColors = new Vector4[batchCount][];
+        _dmiBlocks = new MaterialPropertyBlock[batchCount];
+        for (int b = 0; b < batchCount; b++)
+        {
+            int start = b * MaxDmiBatch;
+            int cnt = Mathf.Min(MaxDmiBatch, TotalInstances - start);
+            _dmiMatrices[b] = new Matrix4x4[cnt];
+            _dmiColors[b] = new Vector4[cnt];
+            Array.Copy(_matrices, start, _dmiMatrices[b], 0, cnt);
+            Array.Copy(_colors, start, _dmiColors[b], 0, cnt);
+            MaterialPropertyBlock mpb = new MaterialPropertyBlock();
+            mpb.SetVectorArray("_Color", _dmiColors[b]);
+            _dmiBlocks[b] = mpb;
+        }
+
+        // Indirect ComputeBuffer (32 bytes/instance = 64 KB for 2048 instances)
+        if (SystemInfo.supportsInstancing && SystemInfo.graphicsShaderLevel >= 45)
+        {
+            _indirectBuffer = new ComputeBuffer(TotalInstances, 32);
+            _indirectBuffer.SetData(_indirectData);
+            _matIndirect.SetBuffer("_CS1Instances", _indirectBuffer);
+
+            uint[] args = new uint[5];
+            args[0] = (uint)_singleMesh.GetIndexCount(0);
+            args[1] = (uint)TotalInstances;
+            args[2] = (uint)_singleMesh.GetIndexStart(0);
+            args[3] = (uint)_singleMesh.GetBaseVertex(0);
+            args[4] = 0u;
+            _argsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+            _argsBuffer.SetData(args);
+        }
+    }
+
+    private void RunSuite()
+    {
+        RenderingPath[] paths = new RenderingPath[] { RenderingPath.DeferredLighting, RenderingPath.Forward };
+        for (int p = 0; p < paths.Length; p++)
+        {
+            RenderingPath rp = paths[p];
+            string pathName = rp.ToString();
+            _cam.renderingPath = rp;
+
+            Color32[] refPixels = null;
+            string[] modes = new string[] { "Classic_DrawMesh", "VanillaStyle_Batch16", "GPU_DrawMeshInstanced", "GPU_DrawMeshInstancedIndirect" };
+            for (int m = 0; m < modes.Length; m++)
+            {
+                string mode = modes[m];
+                bool supported = IsModeSupported(m);
+                int draws = 0;
+                double avgSubmitMs = 0.0;
+                string pngFile = pathName + "_" + mode + ".png";
+
+                if (supported)
+                {
+                    for (int f = 0; f < WarmupFrames; f++)
+                    {
+                        draws = SubmitScene(m);
+                        _cam.Render();
+                    }
+                    Stopwatch sw = new Stopwatch();
+                    for (int f = 0; f < MeasureFrames; f++)
+                    {
+                        sw.Start();
+                        draws = SubmitScene(m);
+                        sw.Stop();
+                        _cam.Render();
+                    }
+                    avgSubmitMs = (sw.ElapsedTicks * 1000.0 / Stopwatch.Frequency) / MeasureFrames;
+                    RenderTexture.active = _rt;
+                    _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0);
+                    _readTex.Apply();
+                    RenderTexture.active = null;
+                    File.WriteAllBytes(Path.Combine(_outDir, pngFile), _readTex.EncodeToPNG());
+                }
+
+                Color32[] curPixels = supported ? _readTex.GetPixels32() : null;
+                if (m == 0 && supported) refPixels = curPixels;
+
+                LabCaseResult r = new LabCaseResult();
+                r.pathName = pathName;
+                r.modeName = mode;
+                r.submittedDraws = draws;
+                r.avgSubmitMs = avgSubmitMs;
+                r.shaderSupported = supported;
+                r.pngFile = pngFile;
+
+                if (supported && refPixels != null)
+                {
+                    ComparePixels(refPixels, curPixels, out r.meanAbsDiff, out r.maxChannelDiff, out r.pctWithinTol, out r.litCoveragePct, out r.shadowCoveragePct);
+                }
+                _results.Add(r);
+            }
+        }
+
+        WriteJsonReport();
+    }
+
+    private bool IsModeSupported(int mode)
+    {
+        if (mode == 0) return _matClassic.shader.isSupported;
+        if (mode == 1) return _matBatch16.shader.isSupported;
+        if (mode == 2) return SystemInfo.supportsInstancing && _matInstanced.shader.isSupported;
+        if (mode == 3) return SystemInfo.supportsInstancing && _indirectBuffer != null && _argsBuffer != null && _matIndirect.shader.isSupported;
+        return false;
+    }
+
+    private int SubmitScene(int mode)
+    {
+        int draws = 0;
+        // Ground plane (control)
+        Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+        draws++;
+
+        if (mode == 0)
+        {
+            for (int i = 0; i < TotalInstances; i++)
+            {
+                _tmpMpb.Clear();
+                _tmpMpb.SetVector("_Color", _colors[i]);
+                Graphics.DrawMesh(_singleMesh, _matrices[i], _matClassic, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+                draws++;
+            }
+        }
+        else if (mode == 1)
+        {
+            for (int baseIdx = 0; baseIdx < TotalInstances; baseIdx += BatchCap16)
+            {
+                for (int k = 0; k < BatchCap16; k++)
+                {
+                    int idx = baseIdx + k;
+                    _b16Loc[k] = new Vector4(_positions[idx].x, _positions[idx].y, _positions[idx].z, _yaws[idx]);
+                    _b16Scl[k] = new Vector4(_scales[idx], 0f, 0f, 0f);
+                    _b16Col[k] = _colors[idx];
+                }
+                _tmpMpb.Clear();
+                _tmpMpb.SetVectorArray("_BatchLocations", _b16Loc);
+                _tmpMpb.SetVectorArray("_BatchScales", _b16Scl);
+                _tmpMpb.SetVectorArray("_BatchColors", _b16Col);
+                Graphics.DrawMesh(_batch16Mesh, Matrix4x4.identity, _matBatch16, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+                draws++;
+            }
+        }
+        else if (mode == 2)
+        {
+            for (int b = 0; b < _dmiMatrices.Length; b++)
+            {
+                Graphics.DrawMeshInstanced(_singleMesh, 0, _matInstanced, _dmiMatrices[b], _dmiMatrices[b].Length, _dmiBlocks[b], ShadowCastingMode.On, true, 0, _cam);
+                draws++;
+            }
+        }
+        else if (mode == 3)
+        {
+            Graphics.DrawMeshInstancedIndirect(_singleMesh, 0, _matIndirect, _bigBounds, _argsBuffer, 0, null, ShadowCastingMode.On, true, 0, _cam);
+            draws++;
+        }
+        return draws;
+    }
+
+    private static void ComparePixels(Color32[] refPx, Color32[] curPx, out double meanAbs, out int maxDiff, out double pctWithin, out double litPct, out double shadowPct)
+    {
+        double sum = 0.0;
+        int maxD = 0;
+        int within = 0;
+        int lit = 0;
+        int shadow = 0;
+        int n = refPx.Length;
+        for (int i = 0; i < n; i++)
+        {
+            int dr = Math.Abs(refPx[i].r - curPx[i].r);
+            int dg = Math.Abs(refPx[i].g - curPx[i].g);
+            int db = Math.Abs(refPx[i].b - curPx[i].b);
+            int d = Math.Max(dr, Math.Max(dg, db));
+            sum += (dr + dg + db) / 3.0;
+            if (d > maxD) maxD = d;
+            if (d <= 6) within++;
+
+            int lum = (curPx[i].r + curPx[i].g + curPx[i].b) / 3;
+            if (lum > 115) lit++;
+            if (lum < 48) shadow++;
+        }
+        meanAbs = sum / n;
+        maxDiff = maxD;
+        pctWithin = 100.0 * within / n;
+        litPct = 100.0 * lit / n;
+        shadowPct = 100.0 * shadow / n;
+    }
+
+    private bool EvaluatePass()
+    {
+        for (int i = 0; i < _results.Count; i++)
+        {
+            LabCaseResult r = _results[i];
+            if (!r.shaderSupported) return false;
+            if (r.meanAbsDiff > 3.0) return false;
+        }
+        return true;
+    }
+
+    private void WriteJsonReport()
+    {
+        CultureInfo ci = CultureInfo.InvariantCulture;
+        StringBuilder sb = new StringBuilder(4096);
+        sb.AppendLine("{");
+        sb.AppendLine("  \"gpu_name\": \"" + SystemInfo.graphicsDeviceName.Replace("\"", "'") + "\",");
+        sb.AppendLine("  \"gpu_api\": \"" + SystemInfo.graphicsDeviceType + "\",");
+        sb.AppendLine("  \"gpu_shader_level\": " + SystemInfo.graphicsShaderLevel + ",");
+        sb.AppendLine("  \"gpu_vram_mb\": " + SystemInfo.graphicsMemorySize + ",");
+        sb.AppendLine("  \"supports_instancing\": " + SystemInfo.supportsInstancing.ToString().ToLower() + ",");
+        sb.AppendLine("  \"supports_compute\": " + SystemInfo.supportsComputeShaders.ToString().ToLower() + ",");
+        sb.AppendLine("  \"instances\": " + TotalInstances + ",");
+        sb.AppendLine("  \"asset_bundle_check\": \"" + _bundleReport + "\",");
+        sb.AppendLine("  \"asset_bundle_ok\": " + _bundleLoadedOk.ToString().ToLower() + ",");
+        sb.AppendLine("  \"disclaimer\": \"Isolated synthetic scene only; does NOT prove in-game CS1 FPS gains.\",");
+        sb.AppendLine("  \"results\": [");
+        for (int i = 0; i < _results.Count; i++)
+        {
+            LabCaseResult r = _results[i];
+            string comma = (i < _results.Count - 1) ? "," : "";
+            sb.AppendLine(string.Format(ci,
+                "    {{\"path\":\"{0}\",\"mode\":\"{1}\",\"supported\":{2},\"submitted_draws\":{3},\"avg_submit_ms\":{4:F4},\"mean_abs_diff\":{5:F3},\"max_channel_diff\":{6},\"pct_within_tol6\":{7:F2},\"lit_pct\":{8:F2},\"shadow_pct\":{9:F2},\"png\":\"{10}\"}}{11}",
+                r.pathName, r.modeName, r.shaderSupported.ToString().ToLower(), r.submittedDraws,
+                r.avgSubmitMs, r.meanAbsDiff, r.maxChannelDiff, r.pctWithinTol, r.litCoveragePct, r.shadowCoveragePct,
+                r.pngFile, comma));
+        }
+        sb.AppendLine("  ]");
+        sb.AppendLine("}");
+        string outPath = Path.Combine(_outDir, "lab_results.json");
+        File.WriteAllText(outPath, sb.ToString());
+        UnityEngine.Debug.Log("CS1TurboLab results written to: " + outPath);
+    }
+
+    private void OnDestroy()
+    {
+        if (_indirectBuffer != null) { _indirectBuffer.Release(); _indirectBuffer = null; }
+        if (_argsBuffer != null) { _argsBuffer.Release(); _argsBuffer = null; }
+        if (_rt != null) { _rt.Release(); Destroy(_rt); _rt = null; }
+        if (_readTex != null) Destroy(_readTex);
+        if (_singleMesh != null) Destroy(_singleMesh);
+        if (_batch16Mesh != null) Destroy(_batch16Mesh);
+        if (_groundMesh != null) Destroy(_groundMesh);
+    }
+
+    private static Texture2D BuildCheckerTexture()
+    {
+        Texture2D tex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
+        Color32[] px = new Color32[64 * 64];
+        for (int y = 0; y < 64; y++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                bool checker = ((x / 8) + (y / 8)) % 2 == 0;
+                byte v = checker ? (byte)235 : (byte)175;
+                px[y * 64 + x] = new Color32(v, v, v, 255);
+            }
+        }
+        tex.SetPixels32(px);
+        tex.Apply();
+        return tex;
+    }
+
+    // Procedural faceted pillar/crown proxy mesh (108 triangles)
+    private static Mesh BuildProxyMesh()
+    {
+        List<Vector3> verts = new List<Vector3>();
+        List<Vector3> norms = new List<Vector3>();
+        List<Vector2> uvs = new List<Vector2>();
+        List<int> tris = new List<int>();
+
+        int segs = 9;
+        float[] radii = new float[] { 0.42f, 0.35f, 0.95f, 0.12f };
+        float[] heights = new float[] { 0.0f, 1.4f, 2.2f, 4.1f };
+        for (int r = 0; r < radii.Length - 1; r++)
+        {
+            for (int s = 0; s < segs; s++)
+            {
+                float a0 = (s / (float)segs) * Mathf.PI * 2f;
+                float a1 = ((s + 1) / (float)segs) * Mathf.PI * 2f;
+                Vector3 p00 = new Vector3(Mathf.Cos(a0) * radii[r], heights[r], Mathf.Sin(a0) * radii[r]);
+                Vector3 p10 = new Vector3(Mathf.Cos(a1) * radii[r], heights[r], Mathf.Sin(a1) * radii[r]);
+                Vector3 p01 = new Vector3(Mathf.Cos(a0) * radii[r + 1], heights[r + 1], Mathf.Sin(a0) * radii[r + 1]);
+                Vector3 p11 = new Vector3(Mathf.Cos(a1) * radii[r + 1], heights[r + 1], Mathf.Sin(a1) * radii[r + 1]);
+                Vector3 n = Vector3.Cross(p01 - p00, p10 - p00).normalized;
+                int b = verts.Count;
+                verts.Add(p00); verts.Add(p10); verts.Add(p01); verts.Add(p11);
+                norms.Add(n); norms.Add(n); norms.Add(n); norms.Add(n);
+                uvs.Add(new Vector2(0f, 0f)); uvs.Add(new Vector2(1f, 0f));
+                uvs.Add(new Vector2(0f, 1f)); uvs.Add(new Vector2(1f, 1f));
+                tris.Add(b); tris.Add(b + 2); tris.Add(b + 1);
+                tris.Add(b + 1); tris.Add(b + 2); tris.Add(b + 3);
+            }
+        }
+        Mesh m = new Mesh();
+        m.name = "CS1TurboLab_Proxy";
+        m.SetVertices(verts);
+        m.SetNormals(norms);
+        m.SetUVs(0, uvs);
+        m.SetTriangles(tris, 0);
+        m.RecalculateBounds();
+        return m;
+    }
+
+    private static Mesh BuildCombined16Mesh(Mesh src)
+    {
+        Vector3[] sv = src.vertices;
+        Vector3[] sn = src.normals;
+        Vector2[] su = src.uv;
+        int[] st = src.triangles;
+
+        Vector3[] v = new Vector3[sv.Length * BatchCap16];
+        Vector3[] n = new Vector3[sn.Length * BatchCap16];
+        Vector2[] u = new Vector2[su.Length * BatchCap16];
+        Color[] c = new Color[sv.Length * BatchCap16];
+        int[] t = new int[st.Length * BatchCap16];
+
+        for (int k = 0; k < BatchCap16; k++)
+        {
+            int vo = k * sv.Length;
+            int to = k * st.Length;
+            float alphaIdx = k / 15f;
+            for (int i = 0; i < sv.Length; i++)
+            {
+                v[vo + i] = sv[i];
+                n[vo + i] = sn[i];
+                u[vo + i] = su[i];
+                c[vo + i] = new Color(1f, 1f, 1f, alphaIdx);
+            }
+            for (int i = 0; i < st.Length; i++)
+            {
+                t[to + i] = st[i] + vo;
+            }
+        }
+        Mesh m = new Mesh();
+        m.name = "CS1TurboLab_ProxyBatch16";
+        m.vertices = v;
+        m.normals = n;
+        m.uv = u;
+        m.colors = c;
+        m.triangles = t;
+        m.bounds = new Bounds(new Vector3(0f, 4f, 8f), new Vector3(220f, 40f, 220f));
+        return m;
+    }
+
+    private static Mesh BuildGroundMesh(float size)
+    {
+        float h = size * 0.5f;
+        Mesh m = new Mesh();
+        m.vertices = new Vector3[]
+        {
+            new Vector3(-h, 0f, -h),
+            new Vector3( h, 0f, -h),
+            new Vector3(-h, 0f,  h),
+            new Vector3( h, 0f,  h)
+        };
+        m.normals = new Vector3[] { Vector3.up, Vector3.up, Vector3.up, Vector3.up };
+        m.uv = new Vector2[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(0, 1), new Vector2(1, 1) };
+        m.triangles = new int[] { 0, 2, 1, 1, 2, 3 };
+        m.RecalculateBounds();
+        return m;
+    }
+}
