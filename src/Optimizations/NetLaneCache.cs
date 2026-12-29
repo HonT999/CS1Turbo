@@ -52,14 +52,17 @@ namespace CS1Turbo.Optimizations
             public NetLaneProps LaneProps;
             public NetLaneProps.Prop[] PropsArray;
             public NetInfo.Direction FinalDirection;
-            public ushort LaneFlags;
+            public int WatchedLaneMask;
+            public int MaskedLaneFlags;
             public float LaneLength;
             public Vector3 BezA;
             public Vector3 BezB;
             public Vector3 BezC;
             public Vector3 BezD;
-            public NetNode.FlagsLong StartFlags;
-            public NetNode.FlagsLong EndFlags;
+            public long WatchedStartMask;
+            public long MaskedStartFlags;
+            public long WatchedEndMask;
+            public long MaskedEndFlags;
             public float StartAngle;
             public float EndAngle;
             public bool Invert;
@@ -67,6 +70,7 @@ namespace CS1Turbo.Optimizations
             public bool SegBit22Set;
 
             public int PoolStart;
+            public int PoolCapacity;
             public int EntryCount;
             public int CombinedLayerMask;
             public bool BypassToVanilla;
@@ -131,6 +135,8 @@ namespace CS1Turbo.Optimizations
                 _slots[i].LaneInfo = null;
                 _slots[i].LaneProps = null;
                 _slots[i].PropsArray = null;
+                _slots[i].PoolStart = 0;
+                _slots[i].PoolCapacity = 0;
                 _slots[i].EntryCount = 0;
             }
             for (int i = 0; i < pc; i++)
@@ -360,6 +366,16 @@ namespace CS1Turbo.Optimizations
             }
         }
 
+        internal static bool MaskedFlagsEqual(
+            int watchedLaneMask, int maskedLaneFlags, int laneFlags,
+            long watchedStartMask, long maskedStartFlags, long startFlags,
+            long watchedEndMask, long maskedEndFlags, long endFlags)
+        {
+            return (laneFlags & watchedLaneMask) == maskedLaneFlags &&
+                (startFlags & watchedStartMask) == maskedStartFlags &&
+                (endFlags & watchedEndMask) == maskedEndFlags;
+        }
+
         private static bool MatchesFingerprint(
             ref CachedLaneSlot s,
             ref NetLane lane,
@@ -383,14 +399,15 @@ namespace CS1Turbo.Optimizations
                 ReferenceEquals(s.LaneProps, lp) &&
                 ReferenceEquals(s.PropsArray, propsArr) &&
                 s.FinalDirection == laneInfo.m_finalDirection &&
-                s.LaneFlags == lane.m_flags &&
+                MaskedFlagsEqual(
+                    s.WatchedLaneMask, s.MaskedLaneFlags, (int)lane.m_flags,
+                    s.WatchedStartMask, s.MaskedStartFlags, (long)startFlags,
+                    s.WatchedEndMask, s.MaskedEndFlags, (long)endFlags) &&
                 s.LaneLength == lane.m_length &&
                 s.BezA.x == lane.m_bezier.a.x && s.BezA.y == lane.m_bezier.a.y && s.BezA.z == lane.m_bezier.a.z &&
                 s.BezB.x == lane.m_bezier.b.x && s.BezB.y == lane.m_bezier.b.y && s.BezB.z == lane.m_bezier.b.z &&
                 s.BezC.x == lane.m_bezier.c.x && s.BezC.y == lane.m_bezier.c.y && s.BezC.z == lane.m_bezier.c.z &&
                 s.BezD.x == lane.m_bezier.d.x && s.BezD.y == lane.m_bezier.d.y && s.BezD.z == lane.m_bezier.d.z &&
-                s.StartFlags == startFlags &&
-                s.EndFlags == endFlags &&
                 s.StartAngle == startAngle &&
                 s.EndAngle == endAngle &&
                 s.Invert == invert &&
@@ -411,10 +428,16 @@ namespace CS1Turbo.Optimizations
             bool invert,
             ref NetSegment seg,
             out int combinedLayerMask,
-            out bool bypassToVanilla)
+            out bool bypassToVanilla,
+            out int watchedLaneMask,
+            out long watchedStartMask,
+            out long watchedEndMask)
         {
             combinedLayerMask = 0;
             bypassToVanilla = false;
+            watchedLaneMask = 0;
+            watchedStartMask = 0L;
+            watchedEndMask = 0L;
             int outCount = 0;
 
             bool dirReversed = IsDirectionReversed(laneInfo.m_finalDirection);
@@ -430,6 +453,21 @@ namespace CS1Turbo.Optimizations
                 NetLaneProps.Prop def = propsArr[p];
                 if (def == null) continue;
                 if (lane.m_length < def.m_minLength) continue;
+                // Record every flag bit referenced by this prop/tree definition BEFORE CheckFlags
+                // so future state transitions (false -> true or true -> false) always invalidate.
+                watchedLaneMask |= ((int)def.m_flagsRequired | (int)def.m_flagsForbidden);
+                long reqStart = (long)def.startFlagsRequired | (long)def.startFlagsForbidden;
+                long reqEnd = (long)def.endFlagsRequired | (long)def.endFlagsForbidden;
+                if (dirReversed)
+                {
+                    watchedStartMask |= reqEnd;
+                    watchedEndMask |= reqStart;
+                }
+                else
+                {
+                    watchedStartMask |= reqStart;
+                    watchedEndMask |= reqEnd;
+                }
                 if (!def.CheckFlags((NetLane.Flags)lane.m_flags, effStartFlags, effEndFlags)) continue;
 
                 int repeat = ComputeRepeatCount(lane.m_length, def.m_repeatDistance);
@@ -699,25 +737,81 @@ namespace CS1Turbo.Optimizations
                 CacheMisses++;
                 int combinedMask;
                 bool bypass;
+                int watchedLaneMask;
+                long watchedStartMask;
+                long watchedEndMask;
                 int count = BuildEntries(ref __instance, segmentID, laneID, laneInfo, propsArr,
                     startFlags, endFlags, startAngle, endAngle, invert, ref segs[segmentID],
-                    out combinedMask, out bypass);
+                    out combinedMask, out bypass, out watchedLaneMask, out watchedStartMask, out watchedEndMask);
 
-                if (slotIdx < 0 || slotIdx >= MaxCachedLanes)
+                bool existingSlot = (slotIdx >= 0 && slotIdx < MaxCachedLanes);
+                int oldPoolStart = 0;
+                int oldPoolCap = 0;
+                int oldEntryCount = 0;
+                if (existingSlot)
                 {
-                    if (_slotCursor >= MaxCachedLanes || _poolCursor + count > MaxPooledEntries)
+                    oldPoolStart = _slots[slotIdx].PoolStart;
+                    oldPoolCap = _slots[slotIdx].PoolCapacity;
+                    oldEntryCount = _slots[slotIdx].EntryCount;
+                }
+
+                int poolStart;
+                int poolCap;
+                if (bypass)
+                {
+                    if (existingSlot)
+                    {
+                        for (int i = 0; i < oldEntryCount; i++)
+                        {
+                            _pool[oldPoolStart + i].FinalProp = null;
+                            _pool[oldPoolStart + i].FinalTree = null;
+                        }
+                        poolStart = oldPoolStart;
+                        poolCap = oldPoolCap;
+                    }
+                    else
+                    {
+                        if (_slotCursor >= MaxCachedLanes)
+                            ClearActiveSlotsOnly();
+                        slotIdx = _slotCursor++;
+                        poolStart = _poolCursor;
+                        poolCap = 0;
+                    }
+                }
+                else if (existingSlot && count <= oldPoolCap)
+                {
+                    // Reuse the slot's existing pool slice in place (no _poolCursor growth).
+                    poolStart = oldPoolStart;
+                    poolCap = oldPoolCap;
+                    for (int i = 0; i < count; i++)
+                        _pool[poolStart + i] = _scratch[i];
+                    for (int i = count; i < oldEntryCount; i++)
+                    {
+                        _pool[poolStart + i].FinalProp = null;
+                        _pool[poolStart + i].FinalTree = null;
+                    }
+                }
+                else
+                {
+                    if (existingSlot)
+                    {
+                        for (int i = 0; i < oldEntryCount; i++)
+                        {
+                            _pool[oldPoolStart + i].FinalProp = null;
+                            _pool[oldPoolStart + i].FinalTree = null;
+                        }
+                    }
+                    if ((!existingSlot && _slotCursor >= MaxCachedLanes) || _poolCursor + count > MaxPooledEntries)
+                    {
                         ClearActiveSlotsOnly();
-                    slotIdx = _slotCursor++;
-                }
-                else if (_poolCursor + count > MaxPooledEntries)
-                {
-                    ClearActiveSlotsOnly();
-                    slotIdx = _slotCursor++;
-                }
-
-                int poolStart = _poolCursor;
-                if (!bypass && count > 0)
-                {
+                        slotIdx = _slotCursor++;
+                    }
+                    else if (!existingSlot)
+                    {
+                        slotIdx = _slotCursor++;
+                    }
+                    poolStart = _poolCursor;
+                    poolCap = count;
                     for (int i = 0; i < count; i++)
                         _pool[poolStart + i] = _scratch[i];
                     _poolCursor = poolStart + count;
@@ -730,20 +824,24 @@ namespace CS1Turbo.Optimizations
                 _slots[slotIdx].LaneProps = lp;
                 _slots[slotIdx].PropsArray = propsArr;
                 _slots[slotIdx].FinalDirection = laneInfo.m_finalDirection;
-                _slots[slotIdx].LaneFlags = __instance.m_flags;
+                _slots[slotIdx].WatchedLaneMask = watchedLaneMask;
+                _slots[slotIdx].MaskedLaneFlags = (int)__instance.m_flags & watchedLaneMask;
                 _slots[slotIdx].LaneLength = __instance.m_length;
                 _slots[slotIdx].BezA = __instance.m_bezier.a;
                 _slots[slotIdx].BezB = __instance.m_bezier.b;
                 _slots[slotIdx].BezC = __instance.m_bezier.c;
                 _slots[slotIdx].BezD = __instance.m_bezier.d;
-                _slots[slotIdx].StartFlags = startFlags;
-                _slots[slotIdx].EndFlags = endFlags;
+                _slots[slotIdx].WatchedStartMask = watchedStartMask;
+                _slots[slotIdx].MaskedStartFlags = (long)startFlags & watchedStartMask;
+                _slots[slotIdx].WatchedEndMask = watchedEndMask;
+                _slots[slotIdx].MaskedEndFlags = (long)endFlags & watchedEndMask;
                 _slots[slotIdx].StartAngle = startAngle;
                 _slots[slotIdx].EndAngle = endAngle;
                 _slots[slotIdx].Invert = invert;
                 _slots[slotIdx].SegTreeInfoIndex = segTreeIdx;
                 _slots[slotIdx].SegBit22Set = segBit22;
                 _slots[slotIdx].PoolStart = poolStart;
+                _slots[slotIdx].PoolCapacity = poolCap;
                 _slots[slotIdx].EntryCount = bypass ? 0 : count;
                 _slots[slotIdx].CombinedLayerMask = combinedMask;
                 _slots[slotIdx].BypassToVanilla = bypass;

@@ -113,7 +113,7 @@ function Get-Allocs([Reflection.MethodInfo]$fn) {
 $flags = [Reflection.BindingFlags]'Public,NonPublic,Static'
 $nlcType = $relAsm.GetType('CS1Turbo.Optimizations.NetLaneCache', $true)
 $nnoType = $relAsm.GetType('CS1Turbo.Optimizations.NetNameOverlayCull', $true)
-$nlcHot = @('Pre_RenderInstance', 'RenderCachedSlot', 'MatchesFingerprint', 'BuildEntries',
+$nlcHot = @('Pre_RenderInstance', 'RenderCachedSlot', 'MaskedFlagsEqual', 'MatchesFingerprint', 'BuildEntries',
             'IsDirectionReversed', 'ComputeRepeatCount', 'ComputeSegmentOffset', 'WrapPi',
             'SelectColor', 'RecordError', 'InvalidateLane', 'InvalidateSegmentLanes')
 $nnoHot = @('Pre_RenderName', 'ShouldCullDistance', 'ShouldCullViewport', 'RecordError')
@@ -155,6 +155,20 @@ $cDef = [UnityEngine.Color]::red; $cS = [UnityEngine.Color]::green; $cE = [Unity
 if ($selFn.Invoke($null, @([byte]0, $cDef, $cS, $cE)) -ne $cDef) { throw 'ColorMode=0 mismatch' }
 if ($selFn.Invoke($null, @([byte]1, $cDef, $cS, $cE)) -ne $cS)   { throw 'ColorMode=1 mismatch' }
 if ($selFn.Invoke($null, @([byte]2, $cDef, $cS, $cE)) -ne $cE)   { throw 'ColorMode=2 mismatch' }
+
+$maskFn = $nlcType.GetMethod('MaskedFlagsEqual', $flags)
+if (-not [bool]$maskFn.Invoke($null, @([int]0x03, [int]0x01, [int]0x05, [long]0x10, [long]0x10, [long]0x10, [long]0x20, [long]0x00, [long]0x04))) {
+    throw 'Unwatched dynamic lane/node flag bits must still match'
+}
+if ([bool]$maskFn.Invoke($null, @([int]0x03, [int]0x01, [int]0x01, [long]0x10, [long]0x10, [long]0x00, [long]0x20, [long]0x00, [long]0x00))) {
+    throw 'Watched start node flag toggle must mismatch'
+}
+if ([bool]$maskFn.Invoke($null, @([int]0x03, [int]0x01, [int]0x01, [long]0x10, [long]0x10, [long]0x10, [long]0x20, [long]0x00, [long]0x20))) {
+    throw 'Watched end node flag toggle must mismatch'
+}
+if ([bool]$maskFn.Invoke($null, @([int]0x03, [int]0x01, [int]0x03, [long]0x10, [long]0x10, [long]0x10, [long]0x20, [long]0x00, [long]0x00))) {
+    throw 'Watched lane flag toggle must mismatch'
+}
 
 $nlcType.GetMethod('ResetPatchState', $flags).Invoke($null, @()) | Out-Null
 $errNlc = $nlcType.GetMethod('RecordError', $flags)

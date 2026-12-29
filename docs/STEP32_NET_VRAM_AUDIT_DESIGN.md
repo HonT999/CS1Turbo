@@ -118,3 +118,45 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchNet
 ```
 
 Runs `BASE` (`TI+BPC, SSC=OFF`) → `NLC` (`+NetLaneCache`) → `NLC+NNO` (`+NetNameOverlayCull`) in one `Cities.exe` launch with frozen-tick Day/Night screenshots and 13-col VRAM/PCIe telemetry.
+
+## 9. Verified Live 3-Arm A/B Results (`c68b2f4fc33b`) & Post-Run Cache Fix
+
+Run: `benchmarks/backup/NetOptAB/c68b2f4fc33b` — single `Cities.exe` launch, Dense Center, `10s` warmup + `30s` active `1×`, `MaximumQuality + CrispNordic`, LS OFF, **`VALID`** (`GcGen0Delta = 1` symmetric across all 3 arms!).
+
+| Metric | `DC_BASE` (`TI+BPC`) | `DC_NLC` (`+NLC`) | `DC_NLC_NNO` (`+NLC+NNO`) | `d_NLC` | `d_NNO` | `d_ALL` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`FPS`** | `33.10` | `33.68` | **`34.14`** | `+0.58` | `+0.46` | **`+1.04 (+3.1%)`** |
+| **`FPS` (GC-free `< 90 ms`)** | `33.26` | `33.80` | **`34.27`** | `+0.54` | `+0.47` | **`+1.01`** |
+| **`FrameTimeMs`** | `30.21` | `29.69` | **`29.29`** | `−0.52` | `−0.40` | **`−0.92 (−3.0%)`** |
+| **`P50ms`** | `29.12` | `28.53` | **`28.11`** | `−0.59` | `−0.42` | **`−1.01 (−3.5%)`** |
+| **`P99ms`** | `45.55` | `43.20` | `45.42` | `−2.35` | `+2.22` | `−0.13` |
+| **`P999ms`** | `177.58` | `50.35` | `56.55` | `−127.23` | `+6.20` | `−121.03` |
+| **`Low1` / `Low01`** | `16.38 / 5.63` | `18.44 / 10.84` | `17.33 / 10.12` | `+2.06 / +5.21` | `−1.11 / −0.72` | `+0.95 / +4.49` |
+| **`Over33`** | `177` | `172` | **`139`** | `−5` | `−33` | **`−38 (−21.5%)`** |
+| **`GpuActiveMs`** | `20.13` | `19.80` | **`19.48`** | `−0.33` | `−0.32` | **`−0.65 (−3.2%)`** |
+| **`GpuSpanMs` / `GpuBubbleMs`** | `30.06 / 9.93` | `29.68 / 9.89` | **`29.03 / 9.55`** | `−0.38 / −0.04` | `−0.65 / −0.34` | **`−1.03 / −0.38`** |
+| **`PresentApiMs`** | `1.12` | `0.98` | `1.11` | `−0.14` | `+0.13` | `−0.01` |
+| **`MainCpuCyclesM`** | `105.35` | `103.99` | **`102.38`** | `−1.36` | `−1.61` | **`−2.97`** |
+| **`MainCpuExecMs`** | `13.11` | `11.72` | **`11.49`** | `−1.39` | `−0.23` | **`−1.62 (−12.4%)`** |
+| **`MainWaitMs`** | `17.22` | `18.13` | `17.95` | `+0.91` | `−0.18` | `+0.73` |
+| **`OsNonMainCpuMs`** | `28.67` | `26.96` | `27.59` | `−1.71` | `+0.63` | `−1.08` |
+| **`CameraMainMs`** | `7.9613` | `7.9908` | `7.7641` | `+0.030` | `−0.227` | `−0.197` |
+| **`NetMgrEndMs`** | `3.6364` | `3.1767` | **`3.0194`** | `−0.460` | `−0.157` | **`−0.617 (−17.0%)`** |
+| **`NetLaneMs`** | `1.0534` | `0.6506` | **`0.5560`** | `−0.403` | `−0.095` | **`−0.497 (−47.2%)`** |
+| **`NetNameMs`** | `0.3526` | `0.3516` | **`0.1847`** | `−0.001` | `−0.167` | **`−0.168 (−47.6%)`** |
+| **`NetRealSubmissions`** | `404` | `402` | **`299`** | `−2` | `−103` | **`−105 (−26.0%)`** |
+| **`RealSubmissions`** | `1,436` | `1,430` | **`1,316`** | `−6` | `−114` | **`−120 (−8.4%)`** |
+| **`TopSpikeMs` (`gc0=1`)** | `182.18` (`177.6` PM) | `145.43` (`134.2` PM) | `141.59` (`141.1` PM) | `−36.75` | `−3.84` | `−40.59` |
+| **`AdapterDedAvgMB`** | `3,842.4` | `3,853.6` | `3,860.2` | `+11.2` | `+6.6` | `+17.8` |
+| **`CitiesLocalAvgMB` / `Evicted`** | `1,518.4 / 616.0` | `1,530.4 / 613.7` | `1,535.8 / 611.3` | `+12.0 / −2.3` | `+5.4 / −2.4` | `+17.4 / −4.7` |
+| **`CitiesSharedAvgMB` / `CopyMax%`** | `59.0 / 0.0%` | `59.0 / 0.0%` | `59.0 / 0.0%` | `0.0 / 0.0%` | `0.0 / 0.0%` | `0.0 / 0.0%` |
+
+- **Cache & Cull Telemetry:**
+  - `NetLaneCache`: `hits_delta = 1,348,737` (`DC_NLC`) / `1,101,645` (`DC_NLC_NNO`), `empty_skips_delta = 470,954 / 458,962`, `fingerprint_mismatches_delta = 24,683 / 14,095`, `bypasses_delta = 0`, `evictions_delta = 0`, `cached_lanes = 1,479`, `cached_entries = 39,780 → 63,490`.
+  - `NetNameOverlayCull`: `kept_delta = 52,479`, `culled_distance_delta = 88,494`, `culled_viewport_delta = 10,903` (`culled_total_delta = 99,397`).
+- **Visual Verification (frozen tick `5493040`):** `VisualDiff(day=1.5401, night=0.5178)` — `DC_BASE_{day,night}.png` vs `DC_NET_{day,night}.png` are visually indistinguishable; all readable street names, road props, street lamps, traffic lights, and trees are 100% preserved.
+- **Post-Run `NetLaneCache` Hardening Fix (applied offline):**
+  - Live telemetry exposed two subtle inefficiencies: (1) raw 64-bit `NetNode.FlagsLong` / 16-bit `NetLane.m_flags` comparison triggered `24,683 / 14,095` false rebuilds on dynamic node bits unreferenced by any `NetLaneProps.Prop`, and (2) rebuilds unconditionally appended to `_poolCursor` instead of reusing the slot's existing slice (`cached_entries` grew `39,780 → 63,490`).
+  - Replaced raw flag fields in `CachedLaneSlot` with per-lane `WatchedLaneMask`/`MaskedLaneFlags`, `WatchedStartMask`/`MaskedStartFlags`, `WatchedEndMask`/`MaskedEndFlags` (OR'd for every `def != null && lane.m_length >= def.m_minLength` **before** `CheckFlags`, swapped when `dirReversed`) plus `MaskedFlagsEqual(...)` (zero-alloc IL-verified + unit-tested).
+  - Added `PoolCapacity` to `CachedLaneSlot` (reset to `0` in `ClearActiveSlotsOnly()`) so rebuilds reuse the existing pool slice in place whenever `!bypass && count <= PoolCapacity` (clearing stale object refs), and `bypass` clears old refs without advancing `_poolCursor`.
+- **Verdict: PASS** — keep both `EnableNetLaneCache` and `EnableNetNameOverlayCull` as **opt-in default OFF** experimental features. Combined with `TI + BPC`, cumulative gain is roughly **`+18–19%` native FPS** over `v1.2.3` in Dense Center. Breaking `GpuActive < 18.0 ms` now requires GPU/draw-call reduction via LOD instancing (`VehicleLodInstancer` recommended next as Step 3.3, followed by `BuildingLodInstancer` as Step 3.4).
