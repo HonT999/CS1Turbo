@@ -95,13 +95,12 @@ public class InstancingLabRunner : MonoBehaviour
     private Texture2D _readTex;
     private string _outDir;
     private bool _autoRun = false;
-    private bool _done = false;
     private bool _bundleLoadedOk = false;
     private string _bundleReport = "not_found";
 
     private readonly List<LabCaseResult> _results = new List<LabCaseResult>();
 
-    private void Start()
+    private System.Collections.IEnumerator Start()
     {
         string[] args = Environment.GetCommandLineArgs();
         for (int i = 0; i < args.Length; i++)
@@ -115,14 +114,13 @@ public class InstancingLabRunner : MonoBehaviour
         SetupScene();
         TryVerifyAssetBundle();
         BuildData();
-        RunSuite();
+        yield return null;
+        yield return StartCoroutine(RunSuite());
 
-        _done = true;
         if (_autoRun)
         {
-            bool allPass = EvaluatePass();
+            yield return null;
             Application.Quit();
-            Environment.Exit(allPass ? 0 : 1);
         }
     }
 
@@ -137,7 +135,7 @@ public class InstancingLabRunner : MonoBehaviour
         _cam.fieldOfView = 45f;
         _cam.clearFlags = CameraClearFlags.SolidColor;
         _cam.backgroundColor = new Color(0.18f, 0.24f, 0.34f, 1f);
-        _cam.hdr = false;
+        _cam.allowHDR = false;
 
         GameObject sunObj = new GameObject("LabSun");
         _sun = sunObj.AddComponent<Light>();
@@ -196,8 +194,8 @@ public class InstancingLabRunner : MonoBehaviour
         string[] candidates = new string[]
         {
             Path.Combine(Directory.GetCurrentDirectory(), "cs1turbo-lab-win.bundle"),
-            Path.Combine(Directory.GetCurrentDirectory(), "..", "Bundles", "cs1turbo-lab-win.bundle"),
-            Path.Combine(Directory.GetCurrentDirectory(), "Builds", "Bundles", "cs1turbo-lab-win.bundle")
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), ".."), Path.Combine("Bundles", "cs1turbo-lab-win.bundle")),
+            Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), "Builds"), Path.Combine("Bundles", "cs1turbo-lab-win.bundle"))
         };
         for (int i = 0; i < candidates.Length; i++)
         {
@@ -294,14 +292,14 @@ public class InstancingLabRunner : MonoBehaviour
             args[0] = (uint)_singleMesh.GetIndexCount(0);
             args[1] = (uint)TotalInstances;
             args[2] = (uint)_singleMesh.GetIndexStart(0);
-            args[3] = (uint)_singleMesh.GetBaseVertex(0);
+            args[3] = 0u; // Mesh.GetBaseVertex() was added in Unity 2017.3; lab proxy mesh has baseVertex = 0
             args[4] = 0u;
             _argsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
             _argsBuffer.SetData(args);
         }
     }
 
-    private void RunSuite()
+    private System.Collections.IEnumerator RunSuite()
     {
         RenderingPath[] paths = new RenderingPath[] { RenderingPath.DeferredLighting, RenderingPath.Forward };
         for (int p = 0; p < paths.Length; p++)
@@ -365,6 +363,7 @@ public class InstancingLabRunner : MonoBehaviour
                     ComparePixels(refPixels, curPixels, out r.meanAbsDiff, out r.maxChannelDiff, out r.pctWithinTol, out r.litCoveragePct, out r.shadowCoveragePct);
                 }
                 _results.Add(r);
+                yield return null;
             }
         }
 
@@ -459,17 +458,6 @@ public class InstancingLabRunner : MonoBehaviour
         pctWithin = 100.0 * within / n;
         litPct = 100.0 * lit / n;
         shadowPct = 100.0 * shadow / n;
-    }
-
-    private bool EvaluatePass()
-    {
-        for (int i = 0; i < _results.Count; i++)
-        {
-            LabCaseResult r = _results[i];
-            if (!r.shaderSupported) return false;
-            if (r.meanAbsDiff > 3.0) return false;
-        }
-        return true;
     }
 
     private void WriteJsonReport()

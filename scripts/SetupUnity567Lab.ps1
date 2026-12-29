@@ -90,14 +90,26 @@ To activate Unity 5.6.7f1 officially (including accounts created via Google SSO)
     $playerExe = Join-Path $labProj 'Builds\Player\InstancingLab.exe'
     if (-not (Test-Path -LiteralPath $playerExe)) { throw "Missing player output: $playerExe" }
     Write-Host 'Running InstancingLab.exe on RX 6500 XT (-force-d3d11 -autorun)...' -ForegroundColor Cyan
-    $run = Start-Process -FilePath $playerExe -WorkingDirectory (Split-Path -Parent $playerExe) -ArgumentList '-force-d3d11', '-autorun', '-screen-width', '800', '-screen-height', '600', '-screen-fullscreen', '0' -Wait -PassThru
     $resJson = Join-Path $labProj 'Builds\Player\LabResults\lab_results.json'
-    if (Test-Path -LiteralPath $resJson) {
-        $j = Get-Content -LiteralPath $resJson -Raw | ConvertFrom-Json
-        Write-Host "`nGPU: $($j.gpu_name) | API: $($j.gpu_api) | SM: $($j.gpu_shader_level) | VRAM: $($j.gpu_vram_mb) MB | Instancing: $($j.supports_instancing) | Bundle: $($j.asset_bundle_check)" -ForegroundColor Green
-        $j.results | Format-Table -AutoSize | Out-Host
+    if (Test-Path -LiteralPath $resJson) { Remove-Item -LiteralPath $resJson -Force }
+    $run = Start-Process -FilePath $playerExe -WorkingDirectory (Split-Path -Parent $playerExe) -ArgumentList '-force-d3d11', '-autorun', '-screen-width', '800', '-screen-height', '600', '-screen-fullscreen', '0' -PassThru
+    if (-not $run.WaitForExit(60000)) {
+        try { $run.Kill() } catch {}
+        throw "InstancingLab.exe timed out after 60s and was terminated."
     }
+    if (-not (Test-Path -LiteralPath $resJson)) {
+        throw "Missing lab results JSON: $resJson (player exit=$($run.ExitCode))"
+    }
+    $j = Get-Content -LiteralPath $resJson -Raw | ConvertFrom-Json
+    Write-Host "`nGPU: $($j.gpu_name) | API: $($j.gpu_api) | SM: $($j.gpu_shader_level) | VRAM: $($j.gpu_vram_mb) MB | Instancing: $($j.supports_instancing) | Bundle: $($j.asset_bundle_check)" -ForegroundColor Green
+    $j.results | Format-Table -AutoSize | Out-Host
     if ($run.ExitCode -ne 0) { throw "InstancingLab reported failure (exit=$($run.ExitCode))" }
+    if (-not $j.asset_bundle_ok) { throw "AssetBundle verification failed: $($j.asset_bundle_check)" }
+    if (@($j.results).Count -ne 8) { throw "Expected 8 lab result rows, got $(@($j.results).Count)" }
+    foreach ($r in $j.results) {
+        if (-not $r.supported) { throw "Unsupported lab case: $($r.path) / $($r.mode)" }
+        if ([double]$r.mean_abs_diff -gt 3.0) { throw "Parity failure: $($r.path) / $($r.mode) mean_abs_diff=$($r.mean_abs_diff) > 3.0" }
+    }
 }
 
 if (-not $DownloadOnly -and -not $Install -and -not $BuildAndRun) {

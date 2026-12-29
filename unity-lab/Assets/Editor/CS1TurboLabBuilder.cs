@@ -77,6 +77,12 @@ public static class CS1TurboLabBuilder
         }
         EditorSceneManager.SaveScene(scene, ScenePath);
 
+        PlayerSettings.displayResolutionDialog = ResolutionDialogSetting.Disabled;
+        PlayerSettings.defaultIsFullScreen = false;
+        PlayerSettings.defaultScreenWidth = 800;
+        PlayerSettings.defaultScreenHeight = 600;
+        PlayerSettings.runInBackground = true;
+
         BuildPlayerOptions opts = new BuildPlayerOptions();
         opts.scenes = new string[] { ScenePath };
         opts.locationPathName = Path.Combine(PlayerDir, "InstancingLab.exe");

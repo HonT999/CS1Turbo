@@ -273,7 +273,19 @@ Shader "CS1TurboLab/DrawMeshInstancedIndirect"
                     o.vec = wPos - _LightPositionRange.xyz;
                     o.pos = mul(UNITY_MATRIX_VP, float4(wPos, 1.0));
                 #else
-                    float4 clipPos = UnityClipSpaceShadowCasterPos(float4(wPos, 1.0), normalize(wNrm));
+                    // Avoid UnityClipSpaceShadowCasterPos() because it multiplies by unity_ObjectToWorld
+                    // (which is NOT reset to identity for DrawMeshInstancedIndirect without procedural:setup in Unity 5.6).
+                    float4 wp = float4(wPos, 1.0);
+                    if (unity_LightShadowBias.z != 0.0)
+                    {
+                        float3 wn = normalize(wNrm);
+                        float3 wl = normalize(UnityWorldSpaceLightDir(wp.xyz));
+                        float shadowCos = dot(wn, wl);
+                        float shadowSine = sqrt(1.0 - shadowCos * shadowCos);
+                        float normalBias = unity_LightShadowBias.z * shadowSine;
+                        wp.xyz -= wn * normalBias;
+                    }
+                    float4 clipPos = mul(UNITY_MATRIX_VP, wp);
                     o.pos = UnityApplyLinearShadowBias(clipPos);
                 #endif
                 return o;

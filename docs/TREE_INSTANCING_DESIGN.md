@@ -1,92 +1,162 @@
-# CS1 Turbo v1.3 — Krok 2.2: Technický návrh `TreeInstancer` & `TreeBillboardInstanced` (Unity 5.6.7f1 DX11)
+# CS1 Turbo v1.3 — `TreeInstancer` & `TreeBillboardInstanced` Architecture (Unity 5.6.7f1 DX11)
 
-> **Stav:** Technický návrh (čistě clean-room). Implementace ve hře je podmíněna výsledky **Kroku 2.0 (`-RenderDiag`)** a **Varianty A** — nenasazovat před potvrzením skutečného ROI.  
-> **Cíl:** Nahradit nebatchované near stromy (`Custom/Trees/Default`, `SGL=0, MLT=0, INS=0`) a vzdálené LOD batche (`TreeInfo.m_lodMesh1/4/8/16`, max 16/draw) skutečným **DX11 GPU instancingem** (`Graphics.DrawMeshInstancedIndirect`) s vlastními clean-room shadery.
-
----
-
-## 1. Ověřený vanilla stav (`Assembly-CSharp.dll` + `resources.assets`)
-
-- **`TreeManager.EndRenderingImpl(CameraInfo)`:**
-  - Iteruje viditelné `RenderGroup` buňky a v nich grid `540 × 540` (`TreeManager.m_treeGrid`, linked list přes `TreeInstance.m_nextGridTree`).
-  - Pro každý **near** strom volá `TreeInstance.RenderInstance` → `Graphics.DrawMesh` (1 draw call na každý strom, protože shader `Custom/Trees/Default` **nepodporuje ani `MULTI_INSTANCE`**!).
-  - Pro **LOD** stromy ukládá pozice/barvy/objectIndices/disableRuined do `TreeInfo.m_lod*` a splachuje `TreeInstance.RenderLod` po dávkách **`1/4/8/16`**.
-- **Dense Center baseline (`snapshot_Center.json`):** `87` near (`Default`) + `152` LOD (`2 357` LOD instancí, průměr `15,51`/batch) = **`239` reálných `DrawMesh` volání** (v zalesněných pohledech násobně víc).
-- **`TreeManager.OnPostRender()`:** generuje tree billboard atlas (`Custom/Trees/Render`). Ten zůstane plně zachován (včetně kompatibility s `TreeAtlasThrottle` a `Theme Mixer`).
+> **Status:** Implementation-ready clean-room architecture, backed by verified **RX 6500 XT Unity `5.6.7f1` DX11 lab results** ([`UNITY567_LAB_RESULTS.md`](UNITY567_LAB_RESULTS.md)) and Mono.Cecil IL disassembly of `Assembly-CSharp.dll`.  
+> **Not yet implemented in `src/`.** Must remain isolated, **`[Experimental]`**, and **default `false`**.  
+> **Synthetic Lab Disclaimer:** Unity lab benchmarks measure `2,048` proxy meshes in a minimal scene (`512×512`, 1 dir light, 2 cascades). They **prove DX11/shader/AssetBundle/shadow feasibility and pixel parity**, NOT in-game *Cities: Skylines* FPS gains.
 
 ---
 
-## 2. Clean-room architektura (`TreeInstancer` + `TreeBillboardInstanced`)
+## 1. Feasibility Verdict (Grounded in Verified RX 6500 XT Lab Results)
 
-### A. Datový layout instance (`48 B`, zarovnáno na `float4`)
+**Verdict: FEASIBLE — HIGH confidence at DX11/shader/AssetBundle/DeferredLighting level.**
+
+From `unity-lab\Builds\Player\LabResults\lab_results.json` (`AMD Radeon RX 6500 XT`, `Direct3D11`, SM `50`, Unity `5.6.7f1`, `2,048` instances + `1` ground plane, `DeferredLighting` = CS1 Legacy Deferred):
+
+| Mode | C# `submitted_draws` | Est. DX11 HW Batches (incl. ground) | `avg_submit_ms` | `avg_total_ms` | Implied FPS | Speedup vs Classic | `mean_abs_diff` | `max_channel_diff` | `pct_within_tol6` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Classic_DrawMesh` | 2,049 | 2,049 | 1.0516 | 7.6080 | 131.4 | 1.00× | 0.000 | 0 | 100.00% |
+| `VanillaStyle_Batch16` | 129 | 129 | 0.2155 | 1.1153 | 896.6 | 6.82× | 0.000 | 54 | 100.00% |
+| `GPU_DrawMeshInstanced` | 4 | 8 (`7`+`1`)* | 0.0853 | 0.6825 | 1,465.2 | **11.15×** | 0.000 | 2 | 100.00% |
+| **`GPU_DrawMeshInstancedIndirect`** | **2** | **2 (`1`+`1`)** | **0.0020** | **0.3579** | **2,794.1** | **21.26×** | **0.000** | 54 | **100.00%** |
+
+*\*Unity `5.6` `UNITY_MAX_INSTANCE_COUNT = 500`: `DrawMeshInstanced` internally splits arrays > 500 into `500`-element shader-constant chunks (`1023+1023+2` = `7` HW chunks + `1` ground = `8`; optimal `500`-aligned slicing = `5` chunks + `1` ground = `6`).*
+
+### Primary Backend Decision: `Graphics.DrawMeshInstancedIndirect` (+ `DrawMeshInstanced` Optional Fallback)
+
+- **Why `DrawMeshInstancedIndirect` wins as primary backend:**
+  1. **`42.7×` lower CPU submit** than `DrawMeshInstanced` (`0.0020 ms` vs `0.0853 ms`; **`525.8×`** vs Classic `1.0516 ms`).
+  2. **`1.91×` faster total frame time** than `DrawMeshInstanced` (`0.3579 ms` vs `0.6825 ms`; **`21.26×`** vs Classic `7.6080 ms`).
+  3. **`1` DX11 hardware instanced draw per prefab** regardless of count — completely eliminates Unity `5.6`'s `500`-instance chunking.
+  4. **Zero `INSTANCING_ON` variant stripping risk** — uses `StructuredBuffer<CS1TreeInstanceData>` + `SV_InstanceID` directly (no `#pragma multi_compile_instancing` dependency).
+  5. **Shadow parity already solved & verified** — see Section 3 (`mean_abs_diff = 0.000`, `100.00%` within tol 6; only `3/262,144` grazing edge pixels differ >6 due to HLSL `sin/cos` vs C# `Quaternion.Euler`, matching `VanillaStyle_Batch16` identically).
+- **When to keep `DrawMeshInstanced` as a secondary option:** Simpler SM 3.5 shader, no `ComputeBuffer`, `max_channel_diff <= 2` (`0` pixels > tol 6), zero custom shadow-bias workaround, already `11.15×` faster than Classic — useful as an automatic fallback if `!SystemInfo.supportsComputeShaders` or `shaderLevel < 45` (though RX 6500 XT supports SM 50 + compute).
+- **Teardown safety lesson from the lab:** Unity `5.6` DX11 player exited with `0xC0000005` during native `Application.Quit()` teardown after flushing outputs. CS1 `TreeInstancer` **must** explicitly release all `ComputeBuffer`s and cloned `Material`s during `OnLevelUnloading`, `RemoveHarmony`, disable, and `OnApplicationQuit` — before DX11 device teardown.
+
+---
+
+## 2. Live Dense Center `-RenderDiag` Context
+
+From [`STEP20_RENDERDIAG_ANALYSIS.md`](STEP20_RENDERDIAG_ANALYSIS.md) (`Center_Active1x`) and [`STEP21_BUILDINGPROPS_RESULTS.md`](STEP21_BUILDINGPROPS_RESULTS.md) (`BPC_OFF`/`BPC_ON`):
+
+| Metric | Value | Notes |
+| --- | ---: | --- |
+| `TreeManager` real Unity submissions | **277** (`102` near `Default` + `175` LOD) | `~16.2%` of all `1,713–1,714` scene submissions |
+| `actual_lod_draws_frame` / `lod_instances_frame` | `176.10` / **`2,749.14`** | `~15.6` instances/LOD draw (vanilla max `16`) |
+| `unique_prefabs_frame` | **`9.00`** (`0` index overflows) | Near-ideal instancing ratio (`277` → `~18` draws, or `~9` combined!) |
+| Loaded tree prefabs (census) | **`45 / 45`** `Custom/Trees/Default` | Single shared shader family across every loaded tree! |
+| CPU-readable meshes (census) | `0 / 45` (`45/45` have mesh) | **Not a blocker** — GPU instancing consumes GPU mesh buffers directly |
+| `TreeManager.EndRendering` (Main Thread) | `0.4570 ms` (Step 2.0) / `0.4470–0.4538 ms` (Step 2.1) | Small direct Main-Thread win; primary goal is RenderThread/DX11 submission reduction |
+| `TreeManager.BeginRendering` (Main Thread) | `0.0691 ms` (Step 2.0) | Atlas generation untouched (`TreeAtlasThrottle` compatible) |
+
+---
+
+## 3. Clean-Room AssetBundle & Shader Pipeline
+
+1. **Build in isolated `unity-lab/` with Unity `5.6.7f1` (`Direct3D11`):**
+   - Verified baseline bundle: `unity-lab\Builds\Bundles\cs1turbo-lab-win.bundle` (**`18,778` bytes**, `asset_bundle_check: "loaded(4/4_supported)"`, `0` compile errors/warnings).
+   - Production bundle: `cs1turbo-trees-win.bundle` containing clean-room shaders:
+     - `CS1Turbo/TreeInstancedIndirect` (`#pragma target 4.5`, near 3D meshes)
+     - `CS1Turbo/TreeBillboardInstancedIndirect` (`#pragma target 4.5`, LOD billboard meshes / cross-cards)
+     - *(Optional)* `CS1Turbo/TreeInstancedDMI` (`#pragma target 3.5` + `#pragma multi_compile_instancing` fallback)
+2. **Variant preservation:** Embed a dummy instanced material (`enableInstancing = true`, mirroring `Assets/Generated/CS1Turbo_InstancedKeepVariant.mat`) in the bundle so Unity `5.6` never strips `INSTANCING_ON` variants from the optional DMI fallback shader.
+3. **Mandatory passes for CS1 Legacy Deferred (`DeferredLighting`):**
+   - `Pass { Tags { "LightMode" = "PrePassBase" } }` — vertex transform via `StructuredBuffer<CS1TreeInstanceData>[SV_InstanceID]`, deterministic wind sway from `_Time.y * colorWind.a`, `clip(alpha - _Cutoff)`, write packed world normal + specular power.
+   - `Pass { Tags { "LightMode" = "PrePassFinal" } }` — sample `_MainTex`, multiply linear `colorWind.rgb`, ruined-terrain tint (respecting `disableRuined`), combine `_LightBuffer` + `UNITY_LIGHTMODEL_AMBIENT`, fog (`#pragma multi_compile_fog`).
+   - `Pass { Tags { "LightMode" = "ShadowCaster" } }` — **Critical Unity 5.6 `Indirect` fix (verified in lab!):** Do **NOT** call `UnityClipSpaceShadowCasterPos()`, because it multiplies input by `unity_ObjectToWorld` which Unity `5.6` does **not** reset to identity for `DrawMeshInstancedIndirect` without `procedural:setup`. Instead compute normal-offset shadow bias directly in **world space** and project via `UNITY_MATRIX_VP` (`mul(UNITY_MATRIX_VP, float4(biasedWorldPos, 1.0))` + `UnityApplyLinearShadowBias`).
+4. **Runtime loading:** Load bundle once on feature enable, extract shaders, immediately call `bundle.Unload(false)`, validate `shader != null && shader.isSupported`. Cache one cloned `Material` per active `TreeInfo` copying `_MainTex`, `_Cutoff`, and required texture/color properties from `treeInfo.m_material` (near) or `treeInfo.m_lodMaterial` (LOD).
+
+### Instance Data Layout (`48 B`, `float4`-aligned)
 
 ```hlsl
 struct CS1TreeInstanceData
 {
-    float4 posScale;     // xyz = world position, w = uniform scale
-    float4 colorWind;    // rgb = linear tint * brightness, a = wind sway factor
-    float4 dataRotRuined;// x = disableRuined, y = sin(yaw), z = cos(yaw), w = lodBlend
+    float4 posScale;      // xyz = world position (LOD includes m_center.y*(scale-1)), w = uniform scale
+    float4 colorWind;     // rgb = defaultColor * brightness (linear for LOD), a = windSpeed
+    float4 indexRuined;   // xy = objectIndex.xy, z = objectIndex.z (-1 standalone), w = disableRuined (0/1)
 };
 ```
 
-- **Near 3D stromy (`TreeInstancer`):** `Graphics.DrawMeshInstancedIndirect(treeInfo.m_mesh, 0, instMaterial, bounds, argsBuffer, 0, null, castMode, receiveShadows, treeLayer, null)`.
-  - Dva `ComputeBuffer`y na aktivní `TreeInfo` (nebo sdílený pool): **casters** a **non-casters** (pro integraci se selektivním shadow-caster filtrem).
-  - Počet draw calls na viditelný druh stromu: **`1` (bez stínů) nebo `2` (se shadow-budget splitem)** místo desítek `Default` volání.
-- **Vzdálené billboardy (`TreeBillboardInstanced`):** stejný `CS1TreeInstanceData` buffer, sdílený `treeInfo.m_lodMaterial` atlas texture (`_MainTex`), vykreslený přes quad/cross-card mesh v jediném `DrawMeshInstancedIndirect` volání pro každý druh stromu místo `m_lodMesh16` (`152` → `~10–20` volání).
-
-### B. Clean-room Unity `5.6.7f1` Legacy Deferred shadery
-
-Žádné kopírování shaderů z `LightAndShadeCS1` ani Colossal Order. Oba shadery (`CS1Turbo/TreeInstanced`, `CS1Turbo/TreeBillboardInstanced`) se zkompilují v izolovaném projektu `unity-lab/` pro **Direct3D 11 (`#pragma target 4.5`)**:
-
-1. **`Pass { Tags { "LightMode" = "PrePassBase" } }`** — transformace `SV_InstanceID` z `StructuredBuffer<CS1TreeInstanceData>`, rotace kolem osy Y (`sin/cos`), jednoduchý deterministický sway větru z `_Time.y` × `colorWind.a`, alpha-clip (`clip(alpha - _Cutoff)`), zápis packed world normal + specular power.
-2. **`Pass { Tags { "LightMode" = "PrePassFinal" } }`** — vzorkování `_MainTex`, násobení lineární `colorWind.rgb`, ruined terrain tint podle `dataRotRuined.x` (pokud není zakázáno), kombinace s `_LightBuffer` a `UNITY_LIGHTMODEL_AMBIENT`, fog podpora (`#pragma multi_compile_fog`).
-3. **`Pass { Tags { "LightMode" = "ShadowCaster" } }`** — stejná vertex transformace + `clip()`, bez zbytečných texture/lighting výpočtů.
-4. **Kompatibilita s `CS1` Legacy Deferred:** nevyžaduje `INSTANCING_ON` ani `#pragma multi_compile_instancing` (používá přímo `StructuredBuffer` + `SV_InstanceID`), čímž odpadá riziko stripped variant v AssetBundle.
+*(Vanilla CS1 near trees use `Quaternion.identity` — NO per-tree yaw rotation! Removing unused `sin/cos` saves ALU and avoids edge rounding differences.)*
 
 ---
 
-## 3. Spatial Culling (DX11-only gate)
+## 4. Exact CS1 Interception Points (Mono.Cecil Verified)
 
-- **Etapa 1 (CPU group visibility — bezpečná, zero compute dependency):**
-  - Sbírá stromy pouze z viditelných `RenderGroup` buněk (`RenderManager.m_renderedGroups`).
-  - Plní předalokovaná `TreeInstanceData[]` pole (zero per-frame alloc) a jednou za snímek volá `buffer.SetData(...)` jen pro aktivní druhy.
-- **Etapa 2 (volitelný DX11 ComputeShader cull):**
-  - Ukládá celé město v chunkových `ComputeBuffer`ech (reupload jen při změně checksumu chunku → např. `Move It`, stavba/kácení).
-  - Na GPU počítá frustum + distance + LOD split a zapisuje `IndirectArguments`.
-  - **Bezpečnostní omezení:** výhradně `SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 && SystemInfo.supportsComputeShaders` (v Unity 5.6 na OpenGL Core zápis do `IndirectArguments` z compute shaderu padá).
+Verified directly in `Assembly-CSharp.dll`:
 
----
+- **`TreeManager::EndRenderingImpl(RenderManager.CameraInfo cameraInfo)`**
+  - Walks `RenderManager.instance.m_renderedGroups` (filtering `m_instanceMask & (1 << (m_treeLayer & 31))`) → `540×540` `m_treeGrid` linked lists → calls `TreeInstance::RenderInstance(cameraInfo, treeID, m_instanceMask)` (3-arg).
+  - Flushes remaining `info.m_lodCount != 0` across `PrefabCollection<TreeInfo>.PrefabCount()` via `TreeInstance::RenderLod(cameraInfo, info)`.
+  - If `InfoManager.CurrentMode == InfoMode.None`, renders `m_burningTrees` via `TreeManager::RenderFireEffect`.
+- **`TreeInstance::RenderInstance(RenderManager.CameraInfo cameraInfo, uint treeID, int layerMask)` (3-arg)**
+  - Skips `GrowState == 0`, `(m_flags & 4) != 0`, and `!cameraInfo.Intersect(pos, m_generatedInfo.m_size.y * m_maxScale)`.
+  - Computes `scale`, `brightness` from `Randomizer(treeID)`, sets `objectIndex = RenderManager.DefaultColorLocation` with `z = -1f`, calls 7-arg `RenderInstance(..., disableRuined: false)`.
+- **`TreeInstance::RenderInstance(RenderManager.CameraInfo cameraInfo, TreeInfo info, Vector3 position, float scale, float brightness, Vector4 objectIndex, bool disableRuined)` (7-arg static)** — **PRIMARY COLLECTION HOOK**
+  - Called by **standalone map trees** (`TreeManager.EndRenderingImpl`), **building props/trees** (`BuildingAI.RenderProps` `IL_05dd`), AND **network lane trees**!
+  - Near vs LOD condition (`IL_000c..IL_002f`):
+    `isNear = (cameraInfo == null || info.m_lodMesh1 == null || cameraInfo.CheckRenderDistance(position, info.m_lodRenderDistance));`
+  - **LOD Y-center adjustment (`IL_00f4..IL_0115`):** `position.y += info.m_generatedInfo.m_center.y * (scale - 1f);`
+  - **Wind & color (`IL_005f..IL_0079`, `IL_011b..IL_0184`):**
+    `c = info.m_defaultColor * brightness; c.a = WeatherManager.instance.GetWindSpeed(position);` (LOD stores `c.linear`!).
 
-## 4. Rozpočet VRAM & PCIe 3.0 ×4 (RX 6500 XT 4 GB)
+### Hook Strategy & Zero Double-Rendering Invariant
 
-| Položka | Velikost | Poznámka |
-|---|---:|---|
-| `10 000` near stromů (`48 B`) | `~0,47 MB` | Triviální |
-| `50 000` billboard stromů (`48 B`) | `~2,29 MB` | Při uploadu celého města |
-| `262 144` max stromů CS1 (`48 B`) | `12,0 MB` | Absolutní teoretické maximum |
-| `IndirectArguments` buffery (`20 B`/druh) | `< 0,01 MB` | Zanedbatelné |
-| AssetBundle (`2` shadery DX11) | `< 0,2 MB` | Uvolněn hned po načtení shaderů (`bundle.Unload(false)`) |
-
-- **Idle eviction:** buffery pro nepoužívané druhy stromů uvolnit po `60 s`; kompletní `Release()` při `OnLevelUnloading` a `Full Rollback`.
-- **PCIe šířka pásma:** Etapa 1 uploaduje jen viditelné stromy (~`100–300 KB/frame` = `< 0,02 ms` přes PCIe 3.0 ×4); Etapa 2 jen při editaci chunku.
-
----
-
-## 5. Invalidace, fallback & kompatibilita
-
-- **Fallback:** při `!SystemInfo.supportsInstancing`, non-DX11, chybějícím AssetBundle, shader `!isSupported`, nepodporovaném vlastním shaderu na assetu (custom modovaný strom s jiným shaderem) nebo výjimce plynule propadne zpět na vanilla `TreeInstance.RenderInstance` / `RenderLod` bez zmizení jediného stromu.
-- **Výjimky ze zkratky:** hořící stromy (`m_burningTrees` fire efekt), stromy na budovách/silnicích (pokud nejsou v `m_treeGrid`), Info views (`InfoManager.CurrentMode != None`), editory a snow varianta (pokud není implementována v shaderu).
-- **Kompatibilita:**
-  - `FPSBooster`: nulový překryv (nezasahuje do `TreeManager`).
-  - `ULOD` / `Render It!` / `Theme Mixer` / `Lumina`: respektuje `m_lodRenderDistance`, `TreeInfo` barvy, `RenderSettings` a aktivní info režim.
-  - `Move It` / `TreeAnarchy` / `CSM` (multiplayer sync): při Etapě 1 čte živý `m_trees` každý snímek (nulové zastaralé cache!); při Etapě 2 přepočítává checksum chunku bez potřeby hooků na mutační API.
-- **Default:** samostatný experimentální checkbox **`OFF`**, respektuje `Safe Mode` a `Full Rollback`.
+1. **Prefix on 7-arg `TreeInstance::RenderInstance`** (`Priority.Low`):
+   - Eligibility gate: runtime enabled, `!tripped`, `InfoManager.CurrentMode == InfoMode.None`, `info != null && info.m_prefabInitialized`, `info.m_mesh != null`, `info.m_material != null`, `shader.name == "Custom/Trees/Default"`, `cameraInfo != null`, capacity available.
+   - If **NOT** eligible → return `true` (pure vanilla path — handles modded custom shaders, info views, editors, overflow).
+   - If eligible → append one `CS1TreeInstanceData` struct into that `TreeInfo`'s pre-allocated CPU staging array (zero heap allocation!) for either **Near** or **LOD**, and **return `false`** (skips `Graphics.DrawMesh` AND skips incrementing `info.m_lodCount`, guaranteeing **zero double-rendering**!).
+   - *(Note: On `TreeManager.EndRenderingImpl` flush, reset staging counts immediately after issuing draws so any building/net trees submitted outside `EndRenderingImpl` are either flushed in a dedicated `EndRendering` hook or bypassed to vanilla — i.e., **gate interception to an active `_inTreeEndRendering` flag** in Phase 1 so building/net trees never stay buffered until next frame! Phase 2 can optionally include `BuildingAI.RenderProps` trees by flushing at `RenderManager.LateUpdate` / `Camera.onPreCull`.)*
+2. **Postfix on `TreeManager::EndRenderingImpl`**:
+   - For each active `TreeInfo` with staged count `> 0`:
+     - Upload active slice via `ComputeBuffer.SetData(...)` (pre-allocated buffer; grow only when needed up to capped pool size).
+     - Write `instanceCount` into `argsBuffer` (`uint[5] = { indexCount, instanceCount, startIndex, 0u, 0u }`).
+     - Issue **1** `Graphics.DrawMeshInstancedIndirect` call for **Near** (`treeInfo.m_mesh`) and **1** for **LOD** (`treeInfo.m_lodMesh1` or clean-room quad/billboard mesh using `treeInfo.m_lodMaterial`), respecting `treeInfo.m_prefabDataLayer` and `castShadows` / `receiveShadows`.
+     - Update `TreeManager.m_drawCallData` (`m_defaultCalls`/`m_lodCalls` += actual hardware draws, `m_batchedCalls` += `count - 1`) so `-RenderDiag` telemetry remains accurate.
+     - Reset staging count to `0`.
+   - Vanilla `m_burningTrees` → `RenderFireEffect` remains **100% untouched** inside `TreeManager::EndRenderingImpl`.
 
 ---
 
-## 6. Rozhodovací brána před implementací
+## 5. VRAM Budget, Invalidation, Compatibility & Safety
 
-1. Dokončit živý běh **Kroku 2.0 (`DiagRender130.ps1 -Run`)** a ověřit přesné `incl_avg_ms` / `excl_avg_ms` pro `TreeManager.EndRendering`, `TreeManager.BeginRendering` a `unique_prefabs_frame`.
-2. Vyhodnotit výsledky **Varianty A** (`BuildingProps` cache, `FarBuilding`, selektivní shadow-caster budget).
-3. Ověřit výsledky izolovaného **Unity `5.6.7f1` testovacího prostředí (`unity-lab/`)** na RX 6500 XT (podpora `PrePassBase`/`PrePassFinal`/`ShadowCaster`, pixelová parita a DX11 stabilita).
-4. Teprve pokud `TreeManager` vykazuje jasný přínos (`>= 1,5–2 ms` v Dense Center), přikročit k čistému prototypu `TreeInstancer`.
+| Item | Size | Notes |
+| --- | ---: | --- |
+| `10,000` visible trees (`48 B`) | `~0.47 MB` | Typical Dense Center is `~3,000` (`~0.14 MB`) |
+| `262,144` CS1 max trees (`48 B`) | `12.0 MB` | Theoretical cap (far below RX 6500 XT 4 GB) |
+| `IndirectArguments` buffers (`20 B`/prefab) | `< 0.01 MB` | Negligible |
+| AssetBundle (`cs1turbo-trees-win.bundle`) | `~20–40 KB` | Unloaded immediately (`Unload(false)`) |
+
+- **Zero stale cache (Stage 1):** Reads live `TreeInstance.RenderInstance` stream each frame — zero cache invalidation needed for **`Move It`**, **`TreeAnarchy`**, terrain sculpting, or **`CSM` multiplayer sync**!
+- **Mod compatibility:**
+  - `ULOD` / `Render It!`: reads `info.m_lodRenderDistance` live every call.
+  - `Lumina` / `Theme Mixer`: `TreeManager.OnPostRender` billboard atlas and `RenderSettings`/lighting stay untouched (`TreeAtlasThrottle` compatible).
+  - `FPSBooster`: zero hook overlap (`FPSBooster` does not patch `TreeManager.EndRenderingImpl` or `TreeInstance.RenderInstance`).
+  - Custom tree mods (non-`Custom/Trees/Default` shaders): automatically bypass to vanilla.
+  - Snowfall / burning trees: `m_burningTrees` fire overlay untouched; check shader parity for snow variant before shipping.
+- **Safety & lifecycle:**
+  - Standalone **`[Experimental]`** checkbox, **default `false`**.
+  - Disabled automatically by `Safe Mode`, Unclean Shutdown Guard, and `Full Rollback to Vanilla`.
+  - Wrapped in `SafetyGuard` (`MaxConsecutiveErrors = 3` → permanent session trip back to pure vanilla).
+  - Explicit `ReleaseAllBuffers()` on `OnLevelUnloading`, `RemoveHarmony`, disable, and `OnApplicationQuit`.
+  - Split Near buffers into **casters** vs **non-casters** ready for future Selective Shadow-Caster integration (do NOT modify shadow casters inside `TreeInstancer` itself!).
+
+---
+
+## 6. Realistic Expected Impact vs Remaining Bottlenecks & Decision Gate
+
+- **Do NOT expect `21×` FPS in-game.** The lab's `21.26×` applies only to the `2,048` tree draw loop in isolation.
+- In real Dense Center captures ([`STEP20`](STEP20_RENDERDIAG_ANALYSIS.md), [`STEP21`](STEP21_BUILDINGPROPS_RESULTS.md)):
+  - **What `TreeInstancer` directly attacks:** `TreeManager` submits **`277 / 1,713–1,714` (`~16.2%`)** of all real Unity submissions across only `9` unique prefabs (cutting `277` → `~18` submissions before shadow/deferred pass multiplication), plus `~0.45 ms` Main-Thread CPU.
+  - **What remains untouched:**
+    - `GpuActive`: **`18.66–22.80 ms`** (caps pure CPU/draw-submission wins at ~`44–53 FPS`)
+    - `NetManager.EndRendering`: **`3.46–3.51 ms`** (`410` submissions)
+    - `BuildingManager.EndRendering`: **`408–412` submissions** (`2.40 ms` excl + `2.47–3.26 ms` `RenderProps`)
+    - `VehicleManager`: **`2.04–2.10 ms`** (`109` submissions)
+    - `CitizenManager`: **`1.64–1.66 ms`** (`109` submissions)
+    - **Unverified per-OS-thread CPU split:** Both `STEP20` and `STEP21` predated Wave 2's Win32 `Toolhelp32+GetThreadTimes` fix, so we still do **not** know how much of `ProcAllThreadsCpu - MainCpuExec` (`~30–34 ms/frame`) belongs to Unity's RenderThread (`GfxDeviceWorker`) vs sim/driver threads.
+
+### Decision Gate Before Implementing `TreeInstancer`
+
+1. Run **one** short live `-RenderDiag` capture using Wave 2's fixed **`Toolhelp32+GetThreadTimes`** build to measure true per-OS-thread CPU times (`RenderThread` vs `SimulationThread` vs driver workers).
+2. If RenderThread (`GfxDeviceWorker`) is confirmed saturated, prototype **`TreeInstancer`** (`DrawMeshInstancedIndirect`, default OFF, standalone `[Experimental]` checkbox, full offline tests + locked Dense Center A/B benchmark with PresentMon + visual screenshot parity check) in its own Step 2.2 branch checkpoint.
+3. Combine/compare against **Selective Shadow-Caster** (separate future step) to address the `18.66–22.80 ms` `GpuActive` ceiling.
