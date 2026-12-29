@@ -9,6 +9,7 @@ param(
     [switch]$Recover,
     [switch]$SelfTest,
     [switch]$NearOnly,
+    [switch]$AllSources,
     [switch]$IncludePaused,
     [switch]$CaptureScreenshots,
     [switch]$UseBenchRequest,
@@ -63,7 +64,7 @@ function Set-XmlElement([xml]$doc, [System.Xml.XmlElement]$parent, [string]$name
     }
     $node.InnerText = $value
 }
-function Update-ArmConfigXml([string]$sourceXmlText, [bool]$enableInstancer, [bool]$includeLod) {
+function Update-ArmConfigXml([string]$sourceXmlText, [bool]$enableInstancer, [bool]$includeLod, [bool]$allSources = $false) {
     [xml]$doc = $sourceXmlText
     $rootNode = $doc.TurboConfig
     if ($null -eq $rootNode) { throw 'Invalid CS1Turbo_Config.xml: missing <TurboConfig> root.' }
@@ -78,10 +79,11 @@ function Update-ArmConfigXml([string]$sourceXmlText, [bool]$enableInstancer, [bo
     Set-XmlElement $doc $rootNode 'EnableDynamicResolution' 'false'
     Set-XmlElement $doc $rootNode 'EnableBuildingPropsCache' 'false'
     Set-XmlElement $doc $rootNode 'EnableTreeInstancer' ($(if ($enableInstancer) { 'true' } else { 'false' }))
+    Set-XmlElement $doc $rootNode 'EnableTreeInstancerAllSources' ($(if ($enableInstancer -and $allSources) { 'true' } else { 'false' }))
     Set-XmlElement $doc $rootNode 'EnableTreeInstancerLod' ($(if ($includeLod) { 'true' } else { 'false' }))
     return $doc.OuterXml
 }
-function Build-BenchRequestJson([string]$scenario, [int]$tiMode, [int]$warmup, [int]$measure) {
+function Build-BenchRequestJson([string]$scenario, [int]$tiMode, [int]$warmup, [int]$measure, [int]$allSources = 0) {
     # tiMode: 0=OFF, 1=Near-only, 2=Near+LOD
     @"
 {
@@ -96,7 +98,8 @@ function Build-BenchRequestJson([string]$scenario, [int]$tiMode, [int]$warmup, [
   "warmupSec": $warmup,
   "measureSec": $measure,
   "autoQuit": false,
-  "treeInstancer": $tiMode
+  "treeInstancer": $tiMode,
+  "treeInstancerAllSources": $allSources
 }
 "@
 }
@@ -229,7 +232,7 @@ function Read-HwTailSummary([string]$path) {
     }
     return [pscustomobject]@{ VramDedMB = -1; VramSharedMB = -1; Gpu3dPct = -1; CpuPct = -1 }
 }
-function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyMode) {
+function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyMode, [switch]$AllSourcesMode) {
     $errs = New-Object 'System.Collections.Generic.List[string]'
     if ($null -eq $onJson -or -not $onJson.PSObject.Properties['tree_instancer'] -or $null -eq $onJson.tree_instancer) {
         $errs.Add('missing tree_instancer object in TI_ON JSON')
@@ -240,6 +243,11 @@ function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyM
     if (-not $backend -or $backend -eq 'None') { $errs.Add("backend is '$backend' (expected Indirect or DrawMeshInstanced)") }
     if ($ti.PSObject.Properties['patched'] -and (-not [bool]$ti.patched)) { $errs.Add('patched != true') }
     if (-not [bool]$ti.enabled) { $errs.Add('enabled != true') }
+    if ($AllSourcesMode) {
+        if (-not ($ti.PSObject.Properties['all_sources_enabled'] -and [bool]$ti.all_sources_enabled)) {
+            $errs.Add('all_sources_enabled != true (required with -AllSources)')
+        }
+    }
     if ([bool]$ti.tripped) { $errs.Add('tripped == true') }
     if ($ti.PSObject.Properties['flush_errors'] -and [long]$ti.flush_errors -gt 0) { $errs.Add("flush_errors=$($ti.flush_errors) > 0") }
     if ([int]$ti.near_instances -le 0) { $errs.Add("near_instances=$($ti.near_instances) <= 0") }
@@ -315,6 +323,7 @@ function Format-AbSummary($fm, $diagJson) {
         RealSubmissions        = [int]$diagJson.draw_call_data_snapshot.total_real_submissions
         BatchedSavedInstances  = [int]$diagJson.draw_call_data_snapshot.total_batched_saved_instances
         TiEnabled              = if ($ti) { [bool]$ti.enabled } else { $false }
+        TiAllSources           = if ($ti -and $ti.PSObject.Properties['all_sources_enabled']) { [bool]$ti.all_sources_enabled } else { $false }
         TiPatched              = if ($ti -and $ti.PSObject.Properties['patched']) { [bool]$ti.patched } else { $false }
         TiBundleOk             = if ($ti -and $ti.PSObject.Properties['bundle_ok']) { [bool]$ti.bundle_ok } else { $false }
         TiBackend              = if ($ti) { "$($ti.backend)" } else { 'N/A' }
@@ -322,6 +331,9 @@ function Format-AbSummary($fm, $diagJson) {
         TiLodBatches           = if ($ti) { [int]$ti.lod_batches } else { 0 }
         TiNearInstances        = if ($ti) { [int]$ti.near_instances } else { 0 }
         TiLodInstances         = if ($ti) { [int]$ti.lod_instances } else { 0 }
+        TiNearPreTreeMgr       = if ($ti -and $ti.PSObject.Properties['near_staged_before_tree_mgr']) { [int]$ti.near_staged_before_tree_mgr } else { 0 }
+        TiNearInTreeMgr        = if ($ti -and $ti.PSObject.Properties['near_staged_in_tree_mgr']) { [int]$ti.near_staged_in_tree_mgr } else { 0 }
+        TiCameraMismatch       = if ($ti -and $ti.PSObject.Properties['fallbacks_by_reason'] -and $ti.fallbacks_by_reason.PSObject.Properties['camera_mismatch']) { [long]$ti.fallbacks_by_reason.camera_mismatch } else { 0L }
         TiVanillaFallbacks     = if ($ti) { [long]$ti.vanilla_fallbacks } else { 0 }
         TiFlushErrors          = if ($ti -and $ti.PSObject.Properties['flush_errors']) { [long]$ti.flush_errors } else { 0 }
         TiTripped              = if ($ti) { [bool]$ti.tripped } else { $false }
@@ -382,17 +394,18 @@ if ($SelfTest) {
     [xml]$outOff = Update-ArmConfigXml $sampleXml $false $true
     [xml]$outOnFull = Update-ArmConfigXml $sampleXml $true $true
     [xml]$outOnNear = Update-ArmConfigXml $sampleXml $true $false
-    if ($outOff.TurboConfig.EnableTreeInstancer -ne 'false' -or $outOnFull.TurboConfig.EnableTreeInstancer -ne 'true' -or $outOnFull.TurboConfig.EnableTreeInstancerLod -ne 'true' -or $outOnNear.TurboConfig.EnableTreeInstancerLod -ne 'false') {
+    [xml]$outOnAll = Update-ArmConfigXml $sampleXml $true $false $true
+    if ($outOff.TurboConfig.EnableTreeInstancer -ne 'false' -or $outOff.TurboConfig.EnableTreeInstancerAllSources -ne 'false' -or $outOnFull.TurboConfig.EnableTreeInstancer -ne 'true' -or $outOnFull.TurboConfig.EnableTreeInstancerLod -ne 'true' -or $outOnNear.TurboConfig.EnableTreeInstancerLod -ne 'false' -or $outOnAll.TurboConfig.EnableTreeInstancerAllSources -ne 'true') {
         throw 'XML toggle self-test failed'
     }
     if ($outOnFull.TurboConfig.EnableBuildingPropsCache -ne 'false' -or $outOnFull.TurboConfig.Profile -ne 'MaximumQuality' -or $outOnFull.TurboConfig.VisualPreset -ne 'CrispNordic') {
         throw 'XML preset/isolation self-test failed'
     }
-    # 2. BenchRequest JSON generator (0/1/2)
-    $r0 = (Build-BenchRequestJson 'TI_OFF' 0 15 45) | ConvertFrom-Json
-    $r1 = (Build-BenchRequestJson 'TI_NEAR' 1 15 45) | ConvertFrom-Json
-    $r2 = (Build-BenchRequestJson 'TI_FULL' 2 15 45) | ConvertFrom-Json
-    if ($r0.treeInstancer -ne 0 -or $r1.treeInstancer -ne 1 -or $r2.treeInstancer -ne 2 -or $r2.autoQuit -ne $false) {
+    # 2. BenchRequest JSON generator (0/1/2 + treeInstancerAllSources 0/1)
+    $r0 = (Build-BenchRequestJson 'TI_OFF' 0 15 45 0) | ConvertFrom-Json
+    $r1 = (Build-BenchRequestJson 'TI_NEAR' 1 15 45 1) | ConvertFrom-Json
+    $r2 = (Build-BenchRequestJson 'TI_FULL' 2 15 45 1) | ConvertFrom-Json
+    if ($r0.treeInstancer -ne 0 -or $r0.treeInstancerAllSources -ne 0 -or $r1.treeInstancer -ne 1 -or $r1.treeInstancerAllSources -ne 1 -or $r2.treeInstancer -ne 2 -or $r2.treeInstancerAllSources -ne 1 -or $r2.autoQuit -ne $false) {
         throw 'BenchRequest JSON self-test failed'
     }
     # 3. Frame metrics & A/B comparison matching real RenderDiagProfiler + Toolhelp32 + tree_instancer schema
@@ -479,6 +492,7 @@ if ($SelfTest) {
         tree_instancer = [pscustomobject]@{ enabled = $true; patched = $false; backend = 'None'; near_batches = 0; lod_batches = 0; near_instances = 0; lod_instances = 0; flush_errors = 0; tripped = $false }
     }
     if ((Get-TreeInstancerValidationErrors $djBadOn $djOff).Count -eq 0) { throw 'Fail-fast self-test failed: backend=None must be rejected' }
+    if ((Get-TreeInstancerValidationErrors $djOn $djOff -AllSourcesMode).Count -eq 0) { throw 'Fail-fast self-test failed: -AllSourcesMode must reject missing/false all_sources_enabled' }
     Write-Host 'BenchTreeInstancer130 synthetic self-test: PASS'
     return
 }
@@ -509,7 +523,7 @@ if ($ReprocessDir) {
         $rpLookup[$pName] = $summary
         $rpJson[$pName] = $dj
     }
-    $vErrs = @(Get-TreeInstancerValidationErrors $rpJson['TI_ON_Active1x'] $rpJson['TI_OFF_Active1x'] -NearOnlyMode:$NearOnly)
+    $vErrs = @(Get-TreeInstancerValidationErrors $rpJson['TI_ON_Active1x'] $rpJson['TI_OFF_Active1x'] -NearOnlyMode:$NearOnly -AllSourcesMode:$AllSources)
     $status = if ($vErrs.Count -gt 0) { 'INVALID' } else { 'VALID' }
     $cmpActive = @(Compare-Arms $rpLookup['TI_OFF_Active1x'] $rpLookup['TI_ON_Active1x'])
     Write-Host "=== REPROCESSED (READ-ONLY) [$status]: $rpDir ===" -ForegroundColor $(if ($status -eq 'VALID') { 'Cyan' } else { 'Red' })
@@ -547,7 +561,7 @@ Check-Saves
 $diagHash = Digest $diagDll
 $poseNote = if (Test-Path -LiteralPath $poseFile) { 'FOUND' } else { 'will be saved on first F8' }
 $modeNote = if ($NearOnly) { 'NearOnly' } else { 'Near+LOD' }
-Write-Host "Preflight OK [TreeInstancerAB]. Mode=$modeNote, Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, Pose=$poseNote, Profile=MaximumQuality+CrispNordic, LS=OFF." -ForegroundColor Green
+Write-Host "Preflight OK [TreeInstancerAB]. Mode=$modeNote, AllSources=$($AllSources.IsPresent), Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, Pose=$poseNote, Profile=MaximumQuality+CrispNordic, LS=OFF." -ForegroundColor Green
 if (!$Run) { Write-Host 'Read-only preflight. Live A/B benchmark requires -Run (in elevated PowerShell).' -ForegroundColor Cyan; return }
 
 if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -611,16 +625,18 @@ try {
     $armJson = @{}
     $includeLod = (-not $NearOnly)
     $onMode = if ($NearOnly) { 1 } else { 2 }
+    $onAllSrc = $AllSources.IsPresent
+    $onAllSrcInt = if ($onAllSrc) { 1 } else { 0 }
     foreach ($arm in @(
-        @{ Key = 'TI_OFF'; Enabled = $false; Mode = 0;       Note = 'TreeInstancer = OFF (baseline)' },
-        @{ Key = 'TI_ON';  Enabled = $true;  Mode = $onMode; Note = "TreeInstancer = ON ($modeNote)" }
+        @{ Key = 'TI_OFF'; Enabled = $false; Mode = 0;       AllSrc = $false; AllSrcInt = 0; Note = 'TreeInstancer = OFF (baseline)' },
+        @{ Key = 'TI_ON';  Enabled = $true;  Mode = $onMode; AllSrc = $onAllSrc; AllSrcInt = $onAllSrcInt; Note = "TreeInstancer = ON ($modeNote, AllSources=$onAllSrc)" }
     )) {
         if (Get-Process Cities, LosslessScaling -ErrorAction SilentlyContinue) { throw 'Close Cities and Lossless Scaling before starting next arm.' }
-        $armXml = Update-ArmConfigXml $origCfgRaw $arm.Enabled $includeLod
+        $armXml = Update-ArmConfigXml $origCfgRaw $arm.Enabled $includeLod $arm.AllSrc
         Set-Content -LiteralPath $cfg -Value $armXml -Encoding UTF8
 
         if ($UseBenchRequest) {
-            Set-Content -LiteralPath $benchReqFile -Value (Build-BenchRequestJson "$($arm.Key)_Active1x" $arm.Mode $WarmupSec $ActiveSec) -Encoding UTF8
+            Set-Content -LiteralPath $benchReqFile -Value (Build-BenchRequestJson "$($arm.Key)_Active1x" $arm.Mode $WarmupSec $ActiveSec $arm.AllSrcInt) -Encoding UTF8
         } elseif (Test-Path -LiteralPath $benchReqFile) {
             Remove-Item -LiteralPath $benchReqFile -Force -ErrorAction SilentlyContinue
         }
@@ -720,7 +736,7 @@ try {
         $proc = $null
     }
 
-    $vErrs = @(Get-TreeInstancerValidationErrors $armJson['TI_ON_Active1x'] $armJson['TI_OFF_Active1x'] -NearOnlyMode:$NearOnly)
+    $vErrs = @(Get-TreeInstancerValidationErrors $armJson['TI_ON_Active1x'] $armJson['TI_OFF_Active1x'] -NearOnlyMode:$NearOnly -AllSourcesMode:$AllSources)
     $valStatus = if ($vErrs.Count -gt 0) { 'INVALID' } else { 'VALID' }
     foreach ($row in $armResults) {
         $row | Add-Member -NotePropertyName ValidationStatus -NotePropertyValue $valStatus -Force

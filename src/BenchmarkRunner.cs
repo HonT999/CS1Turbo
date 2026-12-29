@@ -33,6 +33,7 @@ namespace CS1Turbo
         public int TreeAtlas = -1;
         public int BuildingPropsCache = -1;
         public int TreeInstancer = -1; // -1 = keep config, 0 = off, 1 = near-only, 2 = near+LOD
+        public int TreeInstancerAllSources = -1; // -1 = keep config, 0 = off, 1 = on
 
         public void ApplyPhaseAOverrides(TurboConfig cfg)
         {
@@ -55,12 +56,13 @@ namespace CS1Turbo
                 cfg.EnableTreeInstancer = true;
                 cfg.EnableTreeInstancerLod = true;
             }
+            if (TreeInstancerAllSources == 0 || TreeInstancerAllSources == 1) cfg.EnableTreeInstancerAllSources = TreeInstancerAllSources == 1;
         }
 
         public static void ApplyStartupOverrides(TurboConfig cfg)
         {
             BenchRequest req = TryLoad();
-            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1)) return;
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1 && req.TreeInstancerAllSources == -1)) return;
             // Restart-required patches must see the scenario before installation.
             // Keep these overrides in memory; never save the benchmark config.
             cfg.Enabled = req.TurboEnabled;
@@ -101,6 +103,7 @@ namespace CS1Turbo
                 req.TreeAtlas = GetOptionalToggle(raw, "treeAtlas");
                 req.BuildingPropsCache = GetOptionalToggle(raw, "buildingPropsCache");
                 req.TreeInstancer = GetOptionalTriState(raw, "treeInstancer");
+                req.TreeInstancerAllSources = GetOptionalToggle(raw, "treeInstancerAllSources");
                 return req;
             }
             catch (Exception ex)

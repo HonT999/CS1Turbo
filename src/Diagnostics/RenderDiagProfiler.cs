@@ -1520,11 +1520,19 @@ namespace CS1Turbo.Diagnostics
                 out fbLodDis, out fbNotElig, out fbCap, out fbExc, out fbReplay,
                 out regPrefabs, out nearEligPrefabs, out lodEligPrefabs, out rejPrefabs);
 
+            bool allSourcesEnabled;
+            int nearPreTm, nearInTm, lodPreTm, lodInTm;
+            long fbCamMismatch;
+            TreeInstancer.GetSourceTelemetrySnapshot(
+                out allSourcesEnabled, out nearPreTm, out nearInTm,
+                out lodPreTm, out lodInTm, out fbCamMismatch);
+
             string safeErr = (loadError ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             json.AppendLine("  \"tree_instancer\": {");
             json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
             json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
             json.AppendLine("    \"lod_enabled\": " + (lodEnabled ? "true" : "false") + ",");
+            json.AppendLine("    \"all_sources_enabled\": " + (allSourcesEnabled ? "true" : "false") + ",");
             json.AppendLine("    \"backend\": \"" + (backend ?? "None").Replace("\"", "'") + "\",");
             json.AppendLine("    \"bundle_ok\": " + (bundleOk ? "true" : "false") + ",");
             json.AppendLine("    \"bundle_assets_count\": " + bundleAssetsCount + ",");
@@ -1535,6 +1543,10 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"lod_instanced_draws\": " + lodBatches + ",");
             json.AppendLine("    \"near_instances\": " + nearInsts + ",");
             json.AppendLine("    \"lod_instances\": " + lodInsts + ",");
+            json.AppendLine("    \"near_staged_before_tree_mgr\": " + nearPreTm + ",");
+            json.AppendLine("    \"near_staged_in_tree_mgr\": " + nearInTm + ",");
+            json.AppendLine("    \"lod_staged_before_tree_mgr\": " + lodPreTm + ",");
+            json.AppendLine("    \"lod_staged_in_tree_mgr\": " + lodInTm + ",");
             json.AppendLine("    \"vanilla_fallbacks\": " + fallbacks + ",");
             json.AppendLine("    \"flush_errors\": " + flushErrors + ",");
             json.AppendLine("    \"tree_real_submissions\": " + treeRealSubmissions + ",");
@@ -1545,6 +1557,7 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"fallbacks_by_reason\": {");
             json.AppendLine("      \"outside_window\": " + fbOutside + ",");
             json.AppendLine("      \"null_arg\": " + fbNullArg + ",");
+            json.AppendLine("      \"camera_mismatch\": " + fbCamMismatch + ",");
             json.AppendLine("      \"info_mode\": " + fbInfoMode + ",");
             json.AppendLine("      \"prefab_rejected\": " + fbPrefabRej + ",");
             json.AppendLine("      \"lod_disabled\": " + fbLodDis + ",");

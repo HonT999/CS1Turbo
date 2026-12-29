@@ -69,6 +69,7 @@ namespace CS1Turbo
         public bool EnableTreeAtlasThrottle = false;
         public bool EnableBuildingPropsCache = false;
         public bool EnableTreeInstancer = false;
+        public bool EnableTreeInstancerAllSources = false;
         public bool EnableTreeInstancerLod = true;
         public float BuildingLodMultiplier = 0.85f;
         public float TreeLodMultiplier = 0.78f;
@@ -287,6 +288,7 @@ namespace CS1Turbo
                 EnableTreeAtlasThrottle = false;
                 EnableBuildingPropsCache = false;
                 EnableTreeInstancer = false;
+                EnableTreeInstancerAllSources = false;
                 EnableTreeInstancerLod = false;
                 EnableAdaptiveQuality = false;
                 EnableCpuNameThrottle = false;

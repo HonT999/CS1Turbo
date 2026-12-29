@@ -188,3 +188,58 @@ Second live Forest `-NearOnly` smoke capture (`benchmarks/backup/TreeInstancerSm
   Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -PoseName Forest -CaptureScreenshots
   ```
+
+## 8. Live Forest `-NearOnly` Smoke `18ed39a72fd3` — Visual & Functional PASS
+
+Third live Forest `-NearOnly` smoke capture (`benchmarks/backup/TreeInstancerSmoke/18ed39a72fd3`, saved `CS1Turbo_DiagCamera_Forest.json`, HDR `UNITY_HDR_ON` + `GammaToLinear` + luminance-preserving bark tint):
+- **Validation:** `VALID` (`validation.txt`: `prefabs(reg=3,near_elig=3,lod_elig=0,rej=0) fallbacks_in_window=506 reasons(outside_window=0,lod_disabled=506,prefab_rejected=0,not_eligible=0,capacity=0,info_mode=0,null_arg=0,exception=0,flush_replay=0)`).
+- **Visual Parity (`VisualDiff(day=3.77, night=1.29)`):** Inspected all 4 screenshots (`SMOKE_OFF_day.png`, `SMOKE_ON_day.png`, `SMOKE_OFF_night.png`, `SMOKE_ON_night.png`) — exact tree positions, scales, green foliage, sharp `_XYCAMap` leaf cutouts, trunks, ground shadows, and dark night foliage with zero glow, zero missing trees, and zero duplicates.
+- **GPU Instancing & Performance (`1,542` vs `1,591` frames, RX 6500 XT):**
+  - `backend=Indirect`, `patched=true`, `enabled=true`, `bundle_ok=true`, `flush_errors=0`, `tripped=false`.
+  - `108` near instances submitted in `2` Indirect draw calls (`TreeManager.default`: `108 -> 2`, `TreeManager.real_submissions`: `140 -> 34`, `total_real_submissions`: `321 -> 215`).
+  - `Camera.main(PreCull..Post)`: `1.7736 ms -> 1.4538 ms` (**-18.0%**).
+  - `avg_frame_wall_ms`: `10.169 ms -> 9.834 ms` (**+3.4% FPS**).
+  - `process_all_threads_cpu_ms_frame`: `9.626 ms -> 7.975 ms`.
+  - `TreeManager.EndRendering`: `0.6270 ms -> 0.6356 ms`.
+  - `exit.txt`: `SMOKE_OFF exit 1`, `SMOKE_ON exit 1` (zero `0xC0000005` crash).
+
+## 9. Steps 2–4 — Widened Capture Window (`BeginRenderingImpl -> EndRenderingImpl`), Opt-In `EnableTreeInstancerAllSources` & Compatibility Audit
+
+### Verified Call Order & All 7 `TreeInstance.RenderInstance` Callers (`Assembly-CSharp.dll`)
+
+`RenderManager.LateUpdate`:
+1. `InfoManager.UpdateInfoMode` -> `RenderManager.UpdateCameraInfo` -> `RenderManager.UpdateColorMap`
+2. `IRenderableManager.BeginRendering` (incl. `TreeManager.BeginRenderingImpl`, which runs `m_renderCamera.Render()`/`OnPostRender()` using `Graphics.DrawMeshNow`, NOT `TreeInstance.RenderInstance`)
+3. `RenderGroup.Render` / `MegaRenderGroup.Render`
+4. `IRenderableManager.EndRendering`:
+   - `ToolManager.EndRenderingImpl`: `TreeTool.RenderGeometry` & `DefaultTool.RenderGeometry` pass `cameraInfo = null`; Asset Editor `m_editPrefabInfo.RenderMesh` passes `cameraInfo` (guarded by `IsAssetEditorActive()`).
+   - `NetManager.EndRenderingImpl`: `NetLane.RenderInstance` -> `TreeInstance.RenderInstance(7-arg)`.
+   - `BuildingManager.EndRenderingImpl`: `BuildingAI.RenderProps` (or `BuildingPropsCache.RenderSlice`) -> `TreeInstance.RenderInstance(7-arg)`.
+   - `TreeManager.EndRenderingImpl`: `TreeInstance.RenderInstance(3-arg)` -> `TreeInstance.RenderInstance(7-arg)`, then flushes vanilla `TreeInfo.m_lodCount` via `TreeInstance.RenderLod`.
+5. `LightSystem.EndRendering` (no `TreeInstance.RenderInstance` calls).
+
+### Architecture & Safety Guards
+
+- **Separate opt-in toggle:** `TurboConfig.EnableTreeInstancerAllSources` (default `false`), exposed in both `CS1TurboMod.OnSettingsUI` and `TurboPanel`, reset to `false` in `Vanilla` profile, `SafeMode`, `DisableExperimentalOptimizations`, and `FullRollbackToVanilla`.
+- **Postfix window opening:** `TreeInstancer.BeginRenderingPostfix` (`Priority.Last`) opens `_inAllSourcesWindow` and binds `_activeCameraInfo = __0` *after* `TreeManager.BeginRenderingImpl` finishes its atlas pass and LOD setup. If an aborted frame calls `BeginRenderingPostfix` again before `EndRenderingFinalizer`, `BeginFrameStaging` resets all staged counts defensively (zero cross-frame duplication/leak).
+- **Camera, tool & editor isolation:** `RenderInstancePrefix` verifies `ReferenceEquals(cameraInfo, _activeCameraInfo)` (rejecting secondary/preview cameras via `camera_mismatch` and `null` tool calls via `null_arg`); `IsAssetEditorActive()` keeps Asset Editor out of the all-sources window; `_replaying` bypasses replay calls cleanly during flush fallback.
+- **Zero-alloc telemetry (`#if RENDER_DIAG` only):** Adds `all_sources_enabled`, `near_staged_before_tree_mgr`, `near_staged_in_tree_mgr`, `lod_staged_before_tree_mgr`, `lod_staged_in_tree_mgr`, and `fallbacks_by_reason.camera_mismatch` (all excluded from standard release DLL).
+
+### Mod Compatibility Matrix
+
+| Mod / Subsystem | Result | Reason |
+|---|---|---|
+| `BuildingPropsCache` | Compatible | `BuildingPropsCache.RenderSlice` routes trees through vanilla `TreeInstance.RenderInstance(7-arg)`; completely orthogonal and composable. |
+| `Network Anarchy` / road mods | Compatible | `TreeInstancer` installs **zero** Harmony patches on `NetManager`, `NetLane`, `BuildingManager`, or `BuildingAI` (verified in `V13Step22Checks.ps1` IL check). |
+| `CSM` (multiplayer) | Compatible | Strictly client-side rendering; zero simulation state mutated; `InfoMode != None` bypasses to vanilla. |
+| `FPSBooster` / visual mods | Compatible | Strict `_activeCameraInfo` match, `Custom/Trees/Default` shader gate, automatic vanilla fallback on unsupported shaders/exceptions, `SafeMode` & `FullRollback` preserved. |
+| `TreeAtlasThrottle` | Compatible | `TreeAtlasThrottle` wraps `BeginRenderingImpl` (`Priority.First` prefix / `Priority.Last` finalizer); `TreeInstancer.BeginRenderingPostfix` only opens the capture window after atlas work finishes. |
+
+### Step 5 — Next Live Test (Dense Center `-NearOnly -AllSources`, Locked `CS1Turbo_DiagCamera.json`)
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTreeInstancer130.ps1 -Run -NearOnly -AllSources -CaptureScreenshots
+```
+
+LOD/billboard instancing (Step 6) stays gated until Step 5 confirms visual parity and non-zero `near_staged_before_tree_mgr` in Dense Center.

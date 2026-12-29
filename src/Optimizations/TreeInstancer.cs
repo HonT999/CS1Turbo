@@ -87,6 +87,7 @@ namespace CS1Turbo.Optimizations
             public Color DefaultColor;
             public bool NearEligible;
             public bool LodEligible;
+            public bool HasLodMesh;
             public bool HasGpuResources;
             public bool TestOnly;
         }
@@ -132,16 +133,20 @@ namespace CS1Turbo.Optimizations
         private static BackendKind _backend = BackendKind.None;
         private static bool _isLinearColorSpace = true;
         private static bool _runtimeEnabled = false;
+        private static bool _allSourcesEnabled = false;
         private static bool _lodEnabled = true;
         private static bool _isPatched = false;
         private static bool _tripped = false;
         private static bool _inTreeEndRendering = false;
+        private static bool _inAllSourcesWindow = false;
+        private static bool _replaying = false;
         private static bool _useTestOverride = false;
         private static int _testInfoMode = 0;
+        private static bool _testAssetEditor = false;
         private static int _mainThreadId = -1;
         private static int _nearTotalThisFrame = 0;
         private static int _lodTotalThisFrame = 0;
-        private static RenderManager.CameraInfo _lastCameraInfo;
+        private static RenderManager.CameraInfo _activeCameraInfo;
 
         // Bounded cold-path prefab rejection cache & registration telemetry
         private static readonly TreeInfo[] _rejectedPrefabs = new TreeInfo[MaxTrackedPrefabs];
@@ -168,6 +173,8 @@ namespace CS1Turbo.Optimizations
         private static long _fbOutsideWindowLast = 0;
         private static long _fbNullArgCur = 0;
         private static long _fbNullArgLast = 0;
+        private static long _fbCameraMismatchCur = 0;
+        private static long _fbCameraMismatchLast = 0;
         private static long _fbInfoModeCur = 0;
         private static long _fbInfoModeLast = 0;
         private static long _fbPrefabRejectedCur = 0;
@@ -182,9 +189,18 @@ namespace CS1Turbo.Optimizations
         private static long _fbExceptionLast = 0;
         private static long _fbFlushReplayCur = 0;
         private static long _fbFlushReplayLast = 0;
+        private static int _nearStagedBeforeTreeMgrCur = 0;
+        private static int _nearStagedBeforeTreeMgrLast = 0;
+        private static int _nearStagedInTreeMgrCur = 0;
+        private static int _nearStagedInTreeMgrLast = 0;
+        private static int _lodStagedBeforeTreeMgrCur = 0;
+        private static int _lodStagedBeforeTreeMgrLast = 0;
+        private static int _lodStagedInTreeMgrCur = 0;
+        private static int _lodStagedInTreeMgrLast = 0;
 
         public static bool IsPatched { get { return _isPatched; } }
         public static bool IsRuntimeEnabled { get { return _runtimeEnabled; } }
+        public static bool IsAllSourcesEnabled { get { return _allSourcesEnabled; } }
         public static bool IsLodEnabled { get { return _lodEnabled; } }
         public static bool IsTripped { get { return _tripped; } }
         public static bool BundleOk { get { return _bundleOk; } }
@@ -202,6 +218,9 @@ namespace CS1Turbo.Optimizations
         public static int LodBatchesLastFrame { get { return _lodBatchesLastFrame; } }
         public static int NearInstancesLastFrame { get { return _nearInstancesLastFrame; } }
         public static int LodInstancesLastFrame { get { return _lodInstancesLastFrame; } }
+        public static int NearStagedBeforeTreeMgrLastFrame { get { return _nearStagedBeforeTreeMgrLast; } }
+        public static int NearStagedInTreeMgrLastFrame { get { return _nearStagedInTreeMgrLast; } }
+        public static long CameraMismatchFallbacksLastFrame { get { return _fbCameraMismatchLast; } }
         public static long VanillaFallbacksLastFrame { get { return _vanillaFallbacksLastFrame; } }
         public static long NearInstancesTotal { get { return _nearInstancesTotal; } }
         public static long LodInstancesTotal { get { return _lodInstancesTotal; } }
@@ -231,6 +250,11 @@ namespace CS1Turbo.Optimizations
             bool enable = cfg != null && cfg.Enabled && cfg.EnableTreeInstancer &&
                 _isPatched && _backend != BackendKind.None && !_tripped && !CS1TurboRuntime.SafeModeActive;
             _lodEnabled = cfg != null && cfg.EnableTreeInstancerLod;
+            _allSourcesEnabled = enable && cfg != null && cfg.EnableTreeInstancerAllSources;
+            if (!_allSourcesEnabled)
+            {
+                _inAllSourcesWindow = false;
+            }
             if (!enable && _runtimeEnabled)
             {
                 _runtimeEnabled = false;
@@ -247,8 +271,11 @@ namespace CS1Turbo.Optimizations
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             _tripped = false;
             _inTreeEndRendering = false;
+            _inAllSourcesWindow = false;
+            _replaying = false;
             _useTestOverride = false;
-            _lastCameraInfo = null;
+            _testAssetEditor = false;
+            _activeCameraInfo = null;
             bool patchesInstalled = false;
             bool runOk = SafetyGuard.RunSafe("TreeInstancer.Install", delegate
             {
@@ -265,6 +292,11 @@ namespace CS1Turbo.Optimizations
 
                 const BindingFlags instFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
                 const BindingFlags statFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+
+                MethodInfo beginRender = typeof(TreeManager).GetMethod("BeginRenderingImpl", instFlags, null,
+                    new Type[] { typeof(RenderManager.CameraInfo) }, null);
+                if (beginRender == null || beginRender.ReturnType != typeof(void))
+                    throw new MissingMethodException("TreeManager", "BeginRenderingImpl");
 
                 MethodInfo endRender = typeof(TreeManager).GetMethod("EndRenderingImpl", instFlags, null,
                     new Type[] { typeof(RenderManager.CameraInfo) }, null);
@@ -285,6 +317,10 @@ namespace CS1Turbo.Optimizations
                 if (renderInst == null || renderInst.ReturnType != typeof(void))
                     throw new MissingMethodException("TreeInstance", "RenderInstance(7-arg)");
 
+                HarmonyMethod beginPost = new HarmonyMethod(typeof(TreeInstancer).GetMethod("BeginRenderingPostfix", BindingFlags.Static | BindingFlags.Public));
+                beginPost.priority = Priority.Last;
+                harmony.Patch(beginRender, null, beginPost, null, null);
+
                 HarmonyMethod endPre = new HarmonyMethod(typeof(TreeInstancer).GetMethod("EndRenderingPrefix", BindingFlags.Static | BindingFlags.Public));
                 endPre.priority = Priority.First;
                 HarmonyMethod endFin = new HarmonyMethod(typeof(TreeInstancer).GetMethod("EndRenderingFinalizer", BindingFlags.Static | BindingFlags.Public));
@@ -297,6 +333,7 @@ namespace CS1Turbo.Optimizations
 
                 patchesInstalled = true;
                 SafetyGuard.Log("TreeInstancer installed (backend=" + _backend + ", lod=" + cfg.EnableTreeInstancerLod +
+                    ", allSources=" + cfg.EnableTreeInstancerAllSources +
                     ", indirect=" + (_shaderNearIndirect != null && _shaderNearIndirect.isSupported) +
                     ", dmi=" + (_shaderNearDmi != null && _shaderNearDmi.isSupported) +
                     ", lodIndirect=" + (_shaderLodIndirect != null && _shaderLodIndirect.isSupported) + ").");
@@ -312,10 +349,14 @@ namespace CS1Turbo.Optimizations
         {
             _isPatched = false;
             _runtimeEnabled = false;
+            _allSourcesEnabled = false;
             _tripped = false;
             _inTreeEndRendering = false;
+            _inAllSourcesWindow = false;
+            _replaying = false;
             _useTestOverride = false;
-            _lastCameraInfo = null;
+            _testAssetEditor = false;
+            _activeCameraInfo = null;
             ReleaseAllBuffers();
             _shaderNearIndirect = null;
             _shaderNearDmi = null;
@@ -492,6 +533,9 @@ namespace CS1Turbo.Optimizations
         public static void ReleaseAllBuffers()
         {
             _inTreeEndRendering = false;
+            _inAllSourcesWindow = false;
+            _replaying = false;
+            _activeCameraInfo = null;
             bool hadGpu = false;
             for (int i = 0; i < MaxTrackedPrefabs; i++)
             {
@@ -528,6 +572,8 @@ namespace CS1Turbo.Optimizations
             _fbOutsideWindowLast = 0;
             _fbNullArgCur = 0;
             _fbNullArgLast = 0;
+            _fbCameraMismatchCur = 0;
+            _fbCameraMismatchLast = 0;
             _fbInfoModeCur = 0;
             _fbInfoModeLast = 0;
             _fbPrefabRejectedCur = 0;
@@ -542,6 +588,14 @@ namespace CS1Turbo.Optimizations
             _fbExceptionLast = 0;
             _fbFlushReplayCur = 0;
             _fbFlushReplayLast = 0;
+            _nearStagedBeforeTreeMgrCur = 0;
+            _nearStagedBeforeTreeMgrLast = 0;
+            _nearStagedInTreeMgrCur = 0;
+            _nearStagedInTreeMgrLast = 0;
+            _lodStagedBeforeTreeMgrCur = 0;
+            _lodStagedBeforeTreeMgrLast = 0;
+            _lodStagedInTreeMgrCur = 0;
+            _lodStagedInTreeMgrLast = 0;
         }
 
         // Kept non-inlined so offline CLR4 unit tests with hadGpu==false never JIT Unity ECalls.
@@ -589,19 +643,16 @@ namespace CS1Turbo.Optimizations
         // =====================================================================
         // Hot Rendering Hooks (ZERO newobj / newarr / box)
         // =====================================================================
-        public static void EndRenderingPrefix(RenderManager.CameraInfo __0)
+        private static void BeginFrameStaging(RenderManager.CameraInfo cam)
         {
-            if (!_runtimeEnabled || _tripped) return;
-            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
-
-            _inTreeEndRendering = true;
-            _lastCameraInfo = __0;
+            _activeCameraInfo = cam;
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _vanillaFallbacksCurFrame = 0;
             _fbOutsideWindowFrame = _fbOutsideWindowAccum;
             _fbOutsideWindowAccum = 0;
             _fbNullArgCur = 0;
+            _fbCameraMismatchCur = 0;
             _fbInfoModeCur = 0;
             _fbPrefabRejectedCur = 0;
             _fbLodDisabledCur = 0;
@@ -609,6 +660,10 @@ namespace CS1Turbo.Optimizations
             _fbCapacityCur = 0;
             _fbExceptionCur = 0;
             _fbFlushReplayCur = 0;
+            _nearStagedBeforeTreeMgrCur = 0;
+            _nearStagedInTreeMgrCur = 0;
+            _lodStagedBeforeTreeMgrCur = 0;
+            _lodStagedInTreeMgrCur = 0;
             int cnt = _prefabCount;
             for (int i = 0; i < cnt; i++)
             {
@@ -623,13 +678,42 @@ namespace CS1Turbo.Optimizations
             }
         }
 
+        // Postfix so TreeManager.BeginRenderingImpl (including m_renderCamera.Render()/OnPostRender())
+        // has already finished before opening the widened all-sources capture window.
+        public static void BeginRenderingPostfix(RenderManager.CameraInfo __0)
+        {
+            if (!_runtimeEnabled || !_allSourcesEnabled || _tripped || __0 == null) return;
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
+            if (IsAssetEditorActive()) return;
+
+            BeginFrameStaging(__0);
+            _inAllSourcesWindow = true;
+            _inTreeEndRendering = false;
+        }
+
+        public static void EndRenderingPrefix(RenderManager.CameraInfo __0)
+        {
+            if (!_runtimeEnabled || _tripped) return;
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
+
+            _inTreeEndRendering = true;
+            if (_allSourcesEnabled && _inAllSourcesWindow && ReferenceEquals(__0, _activeCameraInfo))
+            {
+                // Preserve BuildingAI & NetLane trees already staged inside BeginRendering -> EndRendering.
+                return;
+            }
+            BeginFrameStaging(__0);
+            _inAllSourcesWindow = false;
+        }
+
         // Void Harmony finalizer preserves any exception thrown by EndRenderingImpl untouched.
         public static void EndRenderingFinalizer()
         {
-            if (!_inTreeEndRendering) return;
+            if (!_inTreeEndRendering && !_inAllSourcesWindow) return;
             _inTreeEndRendering = false;
-            RenderManager.CameraInfo cam = _lastCameraInfo;
-            _lastCameraInfo = null;
+            _inAllSourcesWindow = false;
+            RenderManager.CameraInfo cam = _activeCameraInfo;
+            _activeCameraInfo = null;
             if (!_runtimeEnabled || _tripped) return;
             if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
 
@@ -677,6 +761,7 @@ namespace CS1Turbo.Optimizations
             _vanillaFallbacksLastFrame = _vanillaFallbacksCurFrame;
             _fbOutsideWindowLast = _fbOutsideWindowFrame;
             _fbNullArgLast = _fbNullArgCur;
+            _fbCameraMismatchLast = _fbCameraMismatchCur;
             _fbInfoModeLast = _fbInfoModeCur;
             _fbPrefabRejectedLast = _fbPrefabRejectedCur;
             _fbLodDisabledLast = _fbLodDisabledCur;
@@ -684,6 +769,10 @@ namespace CS1Turbo.Optimizations
             _fbCapacityLast = _fbCapacityCur;
             _fbExceptionLast = _fbExceptionCur;
             _fbFlushReplayLast = _fbFlushReplayCur;
+            _nearStagedBeforeTreeMgrLast = _nearStagedBeforeTreeMgrCur;
+            _nearStagedInTreeMgrLast = _nearStagedInTreeMgrCur;
+            _lodStagedBeforeTreeMgrLast = _lodStagedBeforeTreeMgrCur;
+            _lodStagedInTreeMgrLast = _lodStagedInTreeMgrCur;
             _nearInstancesTotal += nearInsts;
             _lodInstancesTotal += lodInsts;
             _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
@@ -692,71 +781,79 @@ namespace CS1Turbo.Optimizations
         private static void ReplayUnflushedToVanilla(RenderManager.CameraInfo cam)
         {
             if (cam == null) return;
-            int cnt = _prefabCount;
-            for (int i = 0; i < cnt; i++)
+            _replaying = true;
+            try
             {
-                TreeInfo info = _prefabs[i].Info;
-                if (info == null || _prefabs[i].TestOnly)
+                int cnt = _prefabCount;
+                for (int i = 0; i < cnt; i++)
                 {
+                    TreeInfo info = _prefabs[i].Info;
+                    if (info == null || _prefabs[i].TestOnly)
+                    {
+                        _prefabs[i].NearCount = 0;
+                        _prefabs[i].LodCount = 0;
+                        continue;
+                    }
+                    int nc = _prefabs[i].NearCount;
+                    TreeInstanceData[] ns = _prefabs[i].NearStaging;
+                    float[] nb = _prefabs[i].NearRawBrightness;
+                    if (nc > 0 && ns != null && nb != null)
+                    {
+                        for (int k = 0; k < nc; k++)
+                        {
+                            Vector3 pos;
+                            pos.x = ns[k].PosScale.x;
+                            pos.y = ns[k].PosScale.y;
+                            pos.z = ns[k].PosScale.z;
+                            Vector4 objIdx;
+                            objIdx.x = ns[k].IndexRuined.x;
+                            objIdx.y = ns[k].IndexRuined.y;
+                            objIdx.z = ns[k].IndexRuined.z;
+                            objIdx.w = 0f;
+                            try
+                            {
+                                TreeInstance.RenderInstance(cam, info, pos, ns[k].PosScale.w, nb[k], objIdx, ns[k].IndexRuined.w > 0.5f);
+                            }
+                            catch { }
+                            _vanillaFallbacksCurFrame++;
+                            _fbFlushReplayCur++;
+                        }
+                    }
                     _prefabs[i].NearCount = 0;
-                    _prefabs[i].LodCount = 0;
-                    continue;
-                }
-                int nc = _prefabs[i].NearCount;
-                TreeInstanceData[] ns = _prefabs[i].NearStaging;
-                float[] nb = _prefabs[i].NearRawBrightness;
-                if (nc > 0 && ns != null && nb != null)
-                {
-                    for (int k = 0; k < nc; k++)
-                    {
-                        Vector3 pos;
-                        pos.x = ns[k].PosScale.x;
-                        pos.y = ns[k].PosScale.y;
-                        pos.z = ns[k].PosScale.z;
-                        Vector4 objIdx;
-                        objIdx.x = ns[k].IndexRuined.x;
-                        objIdx.y = ns[k].IndexRuined.y;
-                        objIdx.z = ns[k].IndexRuined.z;
-                        objIdx.w = 0f;
-                        try
-                        {
-                            TreeInstance.RenderInstance(cam, info, pos, ns[k].PosScale.w, nb[k], objIdx, ns[k].IndexRuined.w > 0.5f);
-                        }
-                        catch { }
-                        _vanillaFallbacksCurFrame++;
-                        _fbFlushReplayCur++;
-                    }
-                }
-                _prefabs[i].NearCount = 0;
 
-                int lc = _prefabs[i].LodCount;
-                TreeInstanceData[] ls = _prefabs[i].LodStaging;
-                float[] lb = _prefabs[i].LodRawBrightness;
-                float offY = _prefabs[i].LodCenterOffsetY;
-                if (lc > 0 && ls != null && lb != null)
-                {
-                    for (int k = 0; k < lc; k++)
+                    int lc = _prefabs[i].LodCount;
+                    TreeInstanceData[] ls = _prefabs[i].LodStaging;
+                    float[] lb = _prefabs[i].LodRawBrightness;
+                    float offY = _prefabs[i].LodCenterOffsetY;
+                    if (lc > 0 && ls != null && lb != null)
                     {
-                        float s = ls[k].PosScale.w;
-                        Vector3 pos;
-                        pos.x = ls[k].PosScale.x;
-                        pos.y = ls[k].PosScale.y - offY * (s - 1f);
-                        pos.z = ls[k].PosScale.z;
-                        Vector4 objIdx;
-                        objIdx.x = ls[k].IndexRuined.x;
-                        objIdx.y = ls[k].IndexRuined.y;
-                        objIdx.z = ls[k].IndexRuined.z;
-                        objIdx.w = 0f;
-                        try
+                        for (int k = 0; k < lc; k++)
                         {
-                            TreeInstance.RenderInstance(cam, info, pos, s, lb[k], objIdx, ls[k].IndexRuined.w > 0.5f);
+                            float s = ls[k].PosScale.w;
+                            Vector3 pos;
+                            pos.x = ls[k].PosScale.x;
+                            pos.y = ls[k].PosScale.y - offY * (s - 1f);
+                            pos.z = ls[k].PosScale.z;
+                            Vector4 objIdx;
+                            objIdx.x = ls[k].IndexRuined.x;
+                            objIdx.y = ls[k].IndexRuined.y;
+                            objIdx.z = ls[k].IndexRuined.z;
+                            objIdx.w = 0f;
+                            try
+                            {
+                                TreeInstance.RenderInstance(cam, info, pos, s, lb[k], objIdx, ls[k].IndexRuined.w > 0.5f);
+                            }
+                            catch { }
+                            _vanillaFallbacksCurFrame++;
+                            _fbFlushReplayCur++;
                         }
-                        catch { }
-                        _vanillaFallbacksCurFrame++;
-                        _fbFlushReplayCur++;
                     }
+                    _prefabs[i].LodCount = 0;
                 }
-                _prefabs[i].LodCount = 0;
+            }
+            finally
+            {
+                _replaying = false;
             }
         }
 
@@ -769,11 +866,11 @@ namespace CS1Turbo.Optimizations
             Vector4 objectIndex,
             bool disableRuined)
         {
-            if (!_runtimeEnabled || _tripped || _backend == BackendKind.None)
+            if (_replaying || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
                 return true;
             if (Thread.CurrentThread.ManagedThreadId != _mainThreadId)
                 return true;
-            if (!_inTreeEndRendering)
+            if (!_inTreeEndRendering && !(_allSourcesEnabled && _inAllSourcesWindow))
             {
                 _fbOutsideWindowAccum++;
                 return true;
@@ -784,6 +881,14 @@ namespace CS1Turbo.Optimizations
                 _fbNullArgCur++;
                 return true;
             }
+            if (!ReferenceEquals(cameraInfo, _activeCameraInfo))
+            {
+                _vanillaFallbacksCurFrame++;
+                _fbCameraMismatchCur++;
+                return true;
+            }
+            if (!info.m_prefabInitialized)
+                return true;
 
             try
             {
@@ -802,13 +907,23 @@ namespace CS1Turbo.Optimizations
                     return true;
                 }
 
-                bool isNear = cameraInfo.CheckRenderDistance(position, info.m_lodRenderDistance);
+                bool isNear = !_prefabs[slotIdx].HasLodMesh || cameraInfo.CheckRenderDistance(position, info.m_lodRenderDistance);
                 float wind = 0f;
                 if (WeatherManager.exists)
                     wind = WeatherManager.instance.GetWindSpeed(position);
 
                 if (TryStageInstance(slotIdx, !isNear, position, scale, brightness, objectIndex, disableRuined, wind))
                 {
+                    if (isNear)
+                    {
+                        if (_inTreeEndRendering) _nearStagedInTreeMgrCur++;
+                        else _nearStagedBeforeTreeMgrCur++;
+                    }
+                    else
+                    {
+                        if (_inTreeEndRendering) _lodStagedInTreeMgrCur++;
+                        else _lodStagedBeforeTreeMgrCur++;
+                    }
                     return false; // Suppress vanilla draw ONLY after staging succeeded.
                 }
 
@@ -835,6 +950,14 @@ namespace CS1Turbo.Optimizations
         {
             if (_useTestOverride) return _testInfoMode == 0;
             return !InfoManager.exists || InfoManager.instance.CurrentMode == InfoManager.InfoMode.None;
+        }
+
+        private static bool IsAssetEditorActive()
+        {
+            if (_useTestOverride) return _testAssetEditor;
+            return ToolManager.exists &&
+                ToolManager.instance.m_properties != null &&
+                (ToolManager.instance.m_properties.m_mode & ItemClass.Availability.AssetEditor) != 0;
         }
 
         private static bool TryStageInstance(
@@ -1175,6 +1298,7 @@ namespace CS1Turbo.Optimizations
 
             PrefabSlot slot = new PrefabSlot();
             slot.Info = info;
+            slot.HasLodMesh = hasLodMesh;
             slot.NearMesh = info.m_mesh;
             slot.NearLayer = info.m_prefabDataLayer;
             slot.LodMesh = info.m_lodMesh1;
@@ -1446,6 +1570,22 @@ namespace CS1Turbo.Optimizations
             rejectedPrefabs = _rejectedPrefabCount;
         }
 
+        internal static void GetSourceTelemetrySnapshot(
+            out bool allSourcesEnabled,
+            out int nearBeforeTreeMgr,
+            out int nearInTreeMgr,
+            out int lodBeforeTreeMgr,
+            out int lodInTreeMgr,
+            out long fbCameraMismatch)
+        {
+            allSourcesEnabled = _allSourcesEnabled;
+            nearBeforeTreeMgr = _nearStagedBeforeTreeMgrLast;
+            nearInTreeMgr = _nearStagedInTreeMgrLast;
+            lodBeforeTreeMgr = _lodStagedBeforeTreeMgrLast;
+            lodInTreeMgr = _lodStagedInTreeMgrLast;
+            fbCameraMismatch = _fbCameraMismatchLast;
+        }
+
         internal static void SetPatchedStateForTest(bool patched, int backendKind)
         {
             _isPatched = patched;
@@ -1461,11 +1601,15 @@ namespace CS1Turbo.Optimizations
             _tripped = false;
             _isPatched = false;
             _runtimeEnabled = false;
+            _allSourcesEnabled = false;
             _lodEnabled = true;
             _inTreeEndRendering = false;
+            _inAllSourcesWindow = false;
+            _replaying = false;
             _useTestOverride = false;
             _testInfoMode = 0;
-            _lastCameraInfo = null;
+            _testAssetEditor = false;
+            _activeCameraInfo = null;
             _backend = BackendKind.None;
             _bundleOk = false;
             _bundleBytes = 0;
@@ -1484,17 +1628,23 @@ namespace CS1Turbo.Optimizations
         {
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             _runtimeEnabled = enabled;
+            _allSourcesEnabled = false;
             _lodEnabled = lodEnabled;
             _backend = (BackendKind)backendKind;
             _inTreeEndRendering = inEndRendering;
+            _inAllSourcesWindow = false;
+            _replaying = false;
             _useTestOverride = true;
             _testInfoMode = infoMode;
+            _testAssetEditor = false;
+            _activeCameraInfo = null;
             _nearTotalThisFrame = 0;
             _lodTotalThisFrame = 0;
             _vanillaFallbacksCurFrame = 0;
             _fbOutsideWindowAccum = 0;
             _fbOutsideWindowFrame = 0;
             _fbNullArgCur = 0;
+            _fbCameraMismatchCur = 0;
             _fbInfoModeCur = 0;
             _fbPrefabRejectedCur = 0;
             _fbLodDisabledCur = 0;
@@ -1502,6 +1652,73 @@ namespace CS1Turbo.Optimizations
             _fbCapacityCur = 0;
             _fbExceptionCur = 0;
             _fbFlushReplayCur = 0;
+            _nearStagedBeforeTreeMgrCur = 0;
+            _nearStagedInTreeMgrCur = 0;
+            _lodStagedBeforeTreeMgrCur = 0;
+            _lodStagedInTreeMgrCur = 0;
+        }
+
+        internal static void ConfigureAllSourcesForTest(bool allSources, bool assetEditor)
+        {
+            _allSourcesEnabled = allSources;
+            _testAssetEditor = assetEditor;
+            _useTestOverride = true;
+            if (!allSources) _inAllSourcesWindow = false;
+        }
+
+        internal static bool SimulateStageWithCameraForTest(
+            RenderManager.CameraInfo cam,
+            int slotIdx,
+            bool isLod,
+            Vector3 pos,
+            float scale,
+            float brightness,
+            Vector4 objectIndex,
+            bool disableRuined)
+        {
+            if (_replaying || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
+                return false;
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId)
+                return false;
+            if (!_inTreeEndRendering && !(_allSourcesEnabled && _inAllSourcesWindow))
+            {
+                _fbOutsideWindowAccum++;
+                return false;
+            }
+            if (cam == null)
+            {
+                _vanillaFallbacksCurFrame++;
+                _fbNullArgCur++;
+                return false;
+            }
+            if (!ReferenceEquals(cam, _activeCameraInfo))
+            {
+                _vanillaFallbacksCurFrame++;
+                _fbCameraMismatchCur++;
+                return false;
+            }
+            if (!IsInfoModeNone())
+            {
+                _vanillaFallbacksCurFrame++;
+                _fbInfoModeCur++;
+                return false;
+            }
+            if (TryStageInstance(slotIdx, isLod, pos, scale, brightness, objectIndex, disableRuined, 0f))
+            {
+                if (!isLod)
+                {
+                    if (_inTreeEndRendering) _nearStagedInTreeMgrCur++;
+                    else _nearStagedBeforeTreeMgrCur++;
+                }
+                else
+                {
+                    if (_inTreeEndRendering) _lodStagedInTreeMgrCur++;
+                    else _lodStagedBeforeTreeMgrCur++;
+                }
+                return true;
+            }
+            _vanillaFallbacksCurFrame++;
+            return false;
         }
 
         internal static void RegisterTestPrefab(int slotIdx, bool nearEligible, bool lodEligible, int nearCap, int lodCap)
@@ -1572,8 +1789,9 @@ namespace CS1Turbo.Optimizations
             _nearInstancesLastFrame = nearInsts;
             _lodInstancesLastFrame = lodInsts;
             _vanillaFallbacksLastFrame = _vanillaFallbacksCurFrame;
-            _fbOutsideWindowLast = _fbOutsideWindowAccum;
+            _fbOutsideWindowLast = _fbOutsideWindowFrame + _fbOutsideWindowAccum;
             _fbNullArgLast = _fbNullArgCur;
+            _fbCameraMismatchLast = _fbCameraMismatchCur;
             _fbInfoModeLast = _fbInfoModeCur;
             _fbPrefabRejectedLast = _fbPrefabRejectedCur;
             _fbLodDisabledLast = _fbLodDisabledCur;
@@ -1581,6 +1799,10 @@ namespace CS1Turbo.Optimizations
             _fbCapacityLast = _fbCapacityCur;
             _fbExceptionLast = _fbExceptionCur;
             _fbFlushReplayLast = _fbFlushReplayCur;
+            _nearStagedBeforeTreeMgrLast = _nearStagedBeforeTreeMgrCur;
+            _nearStagedInTreeMgrLast = _nearStagedInTreeMgrCur;
+            _lodStagedBeforeTreeMgrLast = _lodStagedBeforeTreeMgrCur;
+            _lodStagedInTreeMgrLast = _lodStagedInTreeMgrCur;
             _nearInstancesTotal += nearInsts;
             _lodInstancesTotal += lodInsts;
             _vanillaFallbacksTotal += _vanillaFallbacksCurFrame;
@@ -1590,6 +1812,7 @@ namespace CS1Turbo.Optimizations
             _fbOutsideWindowAccum = 0;
             _fbOutsideWindowFrame = 0;
             _fbNullArgCur = 0;
+            _fbCameraMismatchCur = 0;
             _fbInfoModeCur = 0;
             _fbPrefabRejectedCur = 0;
             _fbLodDisabledCur = 0;
@@ -1597,6 +1820,13 @@ namespace CS1Turbo.Optimizations
             _fbCapacityCur = 0;
             _fbExceptionCur = 0;
             _fbFlushReplayCur = 0;
+            _nearStagedBeforeTreeMgrCur = 0;
+            _nearStagedInTreeMgrCur = 0;
+            _lodStagedBeforeTreeMgrCur = 0;
+            _lodStagedInTreeMgrCur = 0;
+            _inTreeEndRendering = false;
+            _inAllSourcesWindow = false;
+            _activeCameraInfo = null;
         }
 
         internal static bool SimulateErrorForTest(Exception ex)

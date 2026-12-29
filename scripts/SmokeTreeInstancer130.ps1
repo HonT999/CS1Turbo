@@ -10,6 +10,7 @@ param(
     [switch]$Recover,
     [switch]$SelfTest,
     [switch]$NearOnly,
+    [switch]$AllSources,
     [switch]$CaptureScreenshots,
     [string]$PoseName = '',
     [string]$ValidateJson = '',
@@ -60,7 +61,7 @@ function Set-XmlElement([xml]$doc, [System.Xml.XmlElement]$parent, [string]$name
     if ($null -eq $node) { $node = $doc.CreateElement($name); [void]$parent.AppendChild($node) }
     $node.InnerText = $value
 }
-function Update-ArmConfigXml([string]$sourceXmlText, [bool]$enableInstancer, [bool]$includeLod) {
+function Update-ArmConfigXml([string]$sourceXmlText, [bool]$enableInstancer, [bool]$includeLod, [bool]$allSources = $false) {
     [xml]$doc = $sourceXmlText
     $rootNode = $doc.TurboConfig
     if ($null -eq $rootNode) { throw 'Invalid CS1Turbo_Config.xml: missing <TurboConfig> root.' }
@@ -75,6 +76,7 @@ function Update-ArmConfigXml([string]$sourceXmlText, [bool]$enableInstancer, [bo
     Set-XmlElement $doc $rootNode 'EnableDynamicResolution' 'false'
     Set-XmlElement $doc $rootNode 'EnableBuildingPropsCache' 'false'
     Set-XmlElement $doc $rootNode 'EnableTreeInstancer' ($(if ($enableInstancer) { 'true' } else { 'false' }))
+    Set-XmlElement $doc $rootNode 'EnableTreeInstancerAllSources' ($(if ($enableInstancer -and $allSources) { 'true' } else { 'false' }))
     Set-XmlElement $doc $rootNode 'EnableTreeInstancerLod' ($(if ($includeLod) { 'true' } else { 'false' }))
     return $doc.OuterXml
 }
@@ -84,7 +86,7 @@ function Get-ManagerMetric($diagJson, [string]$mgrName, [string]$field) {
     if ($null -eq $m -or $null -eq $m.PSObject.Properties[$field]) { return 0 }
     return [int]$m.$field
 }
-function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyMode) {
+function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyMode, [switch]$AllSourcesMode) {
     $errs = New-Object 'System.Collections.Generic.List[string]'
     if ($null -eq $onJson -or -not $onJson.PSObject.Properties['tree_instancer'] -or $null -eq $onJson.tree_instancer) {
         $errs.Add('missing tree_instancer object in TI_ON JSON')
@@ -95,6 +97,11 @@ function Get-TreeInstancerValidationErrors($onJson, $offJson, [switch]$NearOnlyM
     if (-not $backend -or $backend -eq 'None') { $errs.Add("backend is '$backend' (expected Indirect or DrawMeshInstanced)") }
     if ($ti.PSObject.Properties['patched'] -and (-not [bool]$ti.patched)) { $errs.Add('patched != true') }
     if (-not [bool]$ti.enabled) { $errs.Add('enabled != true') }
+    if ($AllSourcesMode) {
+        if (-not ($ti.PSObject.Properties['all_sources_enabled'] -and [bool]$ti.all_sources_enabled)) {
+            $errs.Add('all_sources_enabled != true (required with -AllSources)')
+        }
+    }
     if ([bool]$ti.tripped) { $errs.Add('tripped == true') }
     if ($ti.PSObject.Properties['flush_errors'] -and [long]$ti.flush_errors -gt 0) { $errs.Add("flush_errors=$($ti.flush_errors) > 0") }
     if ([int]$ti.near_instances -le 0) { $errs.Add("near_instances=$($ti.near_instances) <= 0") }
@@ -127,12 +134,16 @@ function Format-FallbackBreakdown($ti) {
     $lodEl = if ($ti.PSObject.Properties['lod_eligible_prefabs']) { [int]$ti.lod_eligible_prefabs } else { -1 }
     $rej = if ($ti.PSObject.Properties['rejected_prefabs']) { [int]$ti.rejected_prefabs } else { -1 }
     $fbTot = if ($ti.PSObject.Properties['vanilla_fallbacks']) { [long]$ti.vanilla_fallbacks } else { -1 }
-    $head = "prefabs(reg=$reg,near_elig=$nearEl,lod_elig=$lodEl,rej=$rej) fallbacks_in_window=$fbTot"
+    $allSrc = if ($ti.PSObject.Properties['all_sources_enabled']) { [bool]$ti.all_sources_enabled } else { $false }
+    $preTm = if ($ti.PSObject.Properties['near_staged_before_tree_mgr']) { [int]$ti.near_staged_before_tree_mgr } else { 0 }
+    $inTm = if ($ti.PSObject.Properties['near_staged_in_tree_mgr']) { [int]$ti.near_staged_in_tree_mgr } else { 0 }
+    $head = "all_sources=$allSrc sources(pre_tm=$preTm,in_tm=$inTm) prefabs(reg=$reg,near_elig=$nearEl,lod_elig=$lodEl,rej=$rej) fallbacks_in_window=$fbTot"
     if (-not $ti.PSObject.Properties['fallbacks_by_reason'] -or $null -eq $ti.fallbacks_by_reason) {
         return "$head reasons=<missing>"
     }
     $r = $ti.fallbacks_by_reason
-    return ("$head reasons(outside_window=$($r.outside_window),lod_disabled=$($r.lod_disabled),prefab_rejected=$($r.prefab_rejected),not_eligible=$($r.not_eligible),capacity=$($r.capacity),info_mode=$($r.info_mode),null_arg=$($r.null_arg),exception=$($r.exception),flush_replay=$($r.flush_replay))")
+    $camMis = if ($r.PSObject.Properties['camera_mismatch']) { [long]$r.camera_mismatch } else { 0L }
+    return ("$head reasons(outside_window=$($r.outside_window),camera_mismatch=$camMis,lod_disabled=$($r.lod_disabled),prefab_rejected=$($r.prefab_rejected),not_eligible=$($r.not_eligible),capacity=$($r.capacity),info_mode=$($r.info_mode),null_arg=$($r.null_arg),exception=$($r.exception),flush_replay=$($r.flush_replay))")
 }
 function Measure-ViewportMeanDiff([string]$pathA, [string]$pathB) {
     if (-not (Test-Path -LiteralPath $pathA) -or -not (Test-Path -LiteralPath $pathB)) { return -1.0 }
@@ -239,7 +250,7 @@ function Restore-State {
 if ($ValidateJson) {
     $onObj = Get-Content -LiteralPath $ValidateJson -Raw | ConvertFrom-Json
     $offObj = if ($ValidateBaselineJson) { Get-Content -LiteralPath $ValidateBaselineJson -Raw | ConvertFrom-Json } else { $null }
-    $vErrs = @(Get-TreeInstancerValidationErrors $onObj $offObj -NearOnlyMode:$NearOnly)
+    $vErrs = @(Get-TreeInstancerValidationErrors $onObj $offObj -NearOnlyMode:$NearOnly -AllSourcesMode:$AllSources)
     if ($vErrs.Count -gt 0) {
         Write-Host ("INVALID: " + ($vErrs -join '; ')) -ForegroundColor Red
         exit 2
@@ -275,8 +286,28 @@ if ($SelfTest) {
     if ((Get-TreeInstancerValidationErrors $goodNear $goodOff -NearOnlyMode).Count -ne 0) { throw 'SelfTest failed: goodNear should pass in -NearOnly' }
     if ((Get-TreeInstancerValidationErrors $goodNear $goodOff).Count -eq 0) { throw 'SelfTest failed: goodNear must fail full Near+LOD validation' }
     [xml]$x = Update-ArmConfigXml '<TurboConfig><Enabled>false</Enabled></TurboConfig>' $true $false
-    if ($x.TurboConfig.EnableTreeInstancer -ne 'true' -or $x.TurboConfig.EnableTreeInstancerLod -ne 'false' -or $x.TurboConfig.EnableBuildingPropsCache -ne 'false') {
+    if ($x.TurboConfig.EnableTreeInstancer -ne 'true' -or $x.TurboConfig.EnableTreeInstancerAllSources -ne 'false' -or $x.TurboConfig.EnableTreeInstancerLod -ne 'false' -or $x.TurboConfig.EnableBuildingPropsCache -ne 'false') {
         throw 'SelfTest failed: XML update incorrect'
+    }
+    [xml]$xAll = Update-ArmConfigXml '<TurboConfig><Enabled>false</Enabled></TurboConfig>' $true $false $true
+    if ($xAll.TurboConfig.EnableTreeInstancer -ne 'true' -or $xAll.TurboConfig.EnableTreeInstancerAllSources -ne 'true' -or $xAll.TurboConfig.EnableTreeInstancerLod -ne 'false') {
+        throw 'SelfTest failed: XML -AllSources update incorrect'
+    }
+    [xml]$xOffAll = Update-ArmConfigXml '<TurboConfig><Enabled>false</Enabled></TurboConfig>' $false $false $true
+    if ($xOffAll.TurboConfig.EnableTreeInstancerAllSources -ne 'false') {
+        throw 'SelfTest failed: XML OFF arm must force EnableTreeInstancerAllSources=false'
+    }
+    if ((Get-TreeInstancerValidationErrors $goodNear $goodOff -NearOnlyMode -AllSourcesMode).Count -eq 0) {
+        throw 'SelfTest failed: -AllSourcesMode must reject missing/false all_sources_enabled'
+    }
+    $goodNearAll = [pscustomobject]@{
+        tree_instancer = [pscustomobject]@{
+            enabled = $true; patched = $true; all_sources_enabled = $true; backend = 'Indirect'; tripped = $false; flush_errors = 0; near_batches = 9; lod_batches = 0; near_instances = 98; lod_instances = 0
+        }
+        draw_call_data_snapshot = [pscustomobject]@{ managers = @([pscustomobject]@{ name = 'TreeManager'; default = 9; lod = 172; real_submissions = 181 }) }
+    }
+    if ((Get-TreeInstancerValidationErrors $goodNearAll $goodOff -NearOnlyMode -AllSourcesMode).Count -ne 0) {
+        throw 'SelfTest failed: goodNearAll should pass -NearOnlyMode -AllSourcesMode'
     }
     $defPose = Resolve-CameraPosePath 'C:\tmp\cs1' ''
     $forestPose = Resolve-CameraPosePath 'C:\tmp\cs1' 'Forest'
@@ -285,13 +316,14 @@ if ($SelfTest) {
     if ($forestPose -ne 'C:\tmp\cs1\CS1Turbo_DiagCamera_Forest.json') { throw "SelfTest failed: forest pose path $forestPose" }
     if ($sanitizedPose -ne 'C:\tmp\cs1\CS1Turbo_DiagCamera_My_Forest_1.json') { throw "SelfTest failed: sanitized pose path $sanitizedPose" }
     $fbSample = [pscustomobject]@{
-        registered_prefabs = 3; near_eligible_prefabs = 3; lod_eligible_prefabs = 0; rejected_prefabs = 1; vanilla_fallbacks = 42
+        all_sources_enabled = $true; near_staged_before_tree_mgr = 55; near_staged_in_tree_mgr = 12
+        registered_prefabs = 3; near_eligible_prefabs = 3; lod_eligible_prefabs = 0; rejected_prefabs = 1; vanilla_fallbacks = 43
         fallbacks_by_reason = [pscustomobject]@{
-            outside_window = 100; lod_disabled = 40; prefab_rejected = 2; not_eligible = 0; capacity = 0; info_mode = 0; null_arg = 0; exception = 0; flush_replay = 0
+            outside_window = 100; camera_mismatch = 1; lod_disabled = 40; prefab_rejected = 2; not_eligible = 0; capacity = 0; info_mode = 0; null_arg = 0; exception = 0; flush_replay = 0
         }
     }
     $fbLine = Format-FallbackBreakdown $fbSample
-    if ($fbLine -notmatch 'outside_window=100' -or $fbLine -notmatch 'lod_disabled=40' -or $fbLine -notmatch 'prefab_rejected=2' -or $fbLine -notmatch 'reg=3') {
+    if ($fbLine -notmatch 'all_sources=True' -or $fbLine -notmatch 'pre_tm=55' -or $fbLine -notmatch 'in_tm=12' -or $fbLine -notmatch 'camera_mismatch=1' -or $fbLine -notmatch 'outside_window=100' -or $fbLine -notmatch 'lod_disabled=40' -or $fbLine -notmatch 'prefab_rejected=2' -or $fbLine -notmatch 'reg=3') {
         throw "SelfTest failed: Format-FallbackBreakdown output unexpected: $fbLine"
     }
     try {
@@ -337,7 +369,8 @@ $diagHash = Digest $diagDll
 $poseLabel = if ($useCustomPose) { $PoseName.Trim() } else { 'DenseCenter(default)' }
 $poseNote = if (Test-Path -LiteralPath $poseFile) { "FOUND ($poseFile)" } else { "will be saved on first F8 ($poseFile)" }
 $modeNote = if ($NearOnly) { 'NearOnly' } else { 'Near+LOD' }
-Write-Host "Preflight OK [TreeInstancerSmoke]. Mode=$modeNote, PoseName=$poseLabel, Warmup=${WarmupSec}s, Capture=${ActiveSec}s, Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, Pose=$poseNote, LS=OFF." -ForegroundColor Green
+$allSourcesNote = $AllSources.IsPresent
+Write-Host "Preflight OK [TreeInstancerSmoke]. Mode=$modeNote, AllSources=$allSourcesNote, PoseName=$poseLabel, Warmup=${WarmupSec}s, Capture=${ActiveSec}s, Live=v1.2.3 RC ($rcHash), DiagDLL=$diagHash, Pose=$poseNote, LS=OFF." -ForegroundColor Green
 if (!$Run) { Write-Host 'Read-only preflight. Live smoke test requires -Run (in elevated PowerShell).' -ForegroundColor Cyan; return }
 
 if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -397,11 +430,11 @@ try {
     $includeLod = (-not $NearOnly)
     $diagObjs = @{}
     foreach ($arm in @(
-        @{ Key = 'SMOKE_OFF'; Enabled = $false; Note = 'TreeInstancer = OFF (baseline)' },
-        @{ Key = 'SMOKE_ON';  Enabled = $true;  Note = "TreeInstancer = ON ($modeNote)" }
+        @{ Key = 'SMOKE_OFF'; Enabled = $false; AllSrc = $false; Note = 'TreeInstancer = OFF (baseline)' },
+        @{ Key = 'SMOKE_ON';  Enabled = $true;  AllSrc = $AllSources.IsPresent; Note = "TreeInstancer = ON ($modeNote, AllSources=$($AllSources.IsPresent))" }
     )) {
         if (Get-Process Cities, LosslessScaling -ErrorAction SilentlyContinue) { throw 'Close Cities and Lossless Scaling before next arm.' }
-        Set-Content -LiteralPath $cfg -Value (Update-ArmConfigXml $origCfgRaw $arm.Enabled $includeLod) -Encoding UTF8
+        Set-Content -LiteralPath $cfg -Value (Update-ArmConfigXml $origCfgRaw $arm.Enabled $includeLod $arm.AllSrc) -Encoding UTF8
         if (Test-Path -LiteralPath $benchReqFile) { Remove-Item -LiteralPath $benchReqFile -Force -ErrorAction SilentlyContinue }
 
         $launchTime = (Get-Date).AddSeconds(-2)
@@ -472,7 +505,7 @@ try {
             $fbSummary = Format-FallbackBreakdown $ti
             Write-Host $fbSummary -ForegroundColor Cyan
             $valLines = New-Object 'System.Collections.Generic.List[string]'
-            $vErrs = @(Get-TreeInstancerValidationErrors $diagObjs['SMOKE_ON'] $diagObjs['SMOKE_OFF'] -NearOnlyMode:$NearOnly)
+            $vErrs = @(Get-TreeInstancerValidationErrors $diagObjs['SMOKE_ON'] $diagObjs['SMOKE_OFF'] -NearOnlyMode:$NearOnly -AllSourcesMode:$AllSources)
             if ($vErrs.Count -gt 0) {
                 $validationFailed = $true
                 $valLines.Add("INVALID: " + ($vErrs -join '; '))

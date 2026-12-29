@@ -76,6 +76,12 @@ namespace CS1Turbo
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
+            grp.AddCheckbox("GPU Tree Instancer: Building & Road Trees [Experimental] (restart)", cfg.EnableTreeInstancerAllSources, delegate(bool val)
+            {
+                cfg.EnableTreeInstancerAllSources = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
                 cfg.ShowOverlay = val;
@@ -170,12 +176,13 @@ namespace CS1Turbo
         {
             bool changed = cfg.EnableUiGcReduction || cfg.EnableFastFrustumCull ||
                 cfg.EnableTreeAtlasThrottle || cfg.EnableBuildingPropsCache ||
-                cfg.EnableTreeInstancer || cfg.EnableDynamicResolution;
+                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
             cfg.EnableTreeAtlasThrottle = false;
             cfg.EnableBuildingPropsCache = false;
             cfg.EnableTreeInstancer = false;
+            cfg.EnableTreeInstancerAllSources = false;
             cfg.EnableDynamicResolution = false;
             return changed;
         }
