@@ -124,3 +124,49 @@ Každá optimalizace musí samostatně projít všemi branami, jinak zůstane mi
 - **Žádné duplikování `FPSBooster` patchů** ani přepis vanilla UI smyček (`BehaviourUpdater` / `UIView.Render` — samostatná kapitola pro GC mody).
 - **Žádné spekulativní zásahy do `EndRenderingImpl`** bez změřené instrukční/IL příčiny a přínosu.
 - **Žádné nové diagnostické režimy v release binarce** (profilovací nástroje vždy striktně za compile flagem mimo standardní build).
+
+---
+
+## 4. Aktuální stav vývoje `v1.3-rendering` (k 29. 12. 2026, kódový checkpoint `0e61aa4`)
+
+> **Stabilní baseline nedotčena:** `main == v1.2.3 == 57ebacbda2a53044cdf82a4a86feb1a99ba7f390` (tag objekt `ab31b08`). Živá `v1.2.3 RC` DLL (`693C373D74723C83581291A95BA53D5A40D2F63A5FE409F2122468DD1C698EEE`) i savy (`66E63563...`) jsou nedotčeny. Všechny experimentální přepínače `v1.3` jsou **výchozí `false`**.
+
+### 4.1 Dokončené etapy a naměřené výsledky
+
+Hardware: Ryzen 5 3600 | RX 6500 XT 4 GB (PCIe 3.0 ×4) | 32 GB RAM | 1080p / 144 Hz | `MaximumQuality + CrispNordic` | **nativní FPS (LS OFF)**.
+
+| Etapa / Commit / Tag | Stav | Měření (`Dense Center`, pokud není uvedeno jinak) | Klíčový závěr |
+| --- | :---: | --- | --- |
+| **Fáze 1** (`54261ad`, `v1.3-phase1-checkpoint`) | **DONE** | Read-only audit shaderů, `RenderManager`, matice proveditelnosti (`docs/PHASE1_RENDERING_RESEARCH.md`). | Vanilla CS1 shadery nemají `INSTANCING_ON` (`0` výskytů v `resources`), vlastní clean-room Unity `5.6.7f1` shadery nutné. |
+| **Krok 2.0** (`af545de` / `6b5efe6`, `v1.3-step20-checkpoint`) | **DONE** | Compile-gated `-RenderDiag` (`0bfa379c1b75`): `NetManager 3.51 ms`, `BuildingAI.RenderProps 3.42 ms`, `VehicleManager 2.10 ms`. | Diagnostický kód zcela vyloučen z Release DLL. |
+| **Krok 2.1 — `BuildingPropsCache`** (`01be3ae`, `v1.3-step21-verified`) | **PASS** (opt-in OFF) | `a6d072ce95d3` (45 s): `29.96 → 30.80 FPS (+2.8%)`, `BuildingAI.RenderProps 3.26 → 2.47 ms (−24.2%)`, `MainCpuExec 16.82 → 15.79 ms (−6.1%)`, `P99 49.97 → 47.98 ms`, `Over33 −13.3%`. | 12-float affine matrix fingerprint, `0` hot alokací. |
+| **Unity `5.6.7f1` DX11 Lab** (`67d3324`, `v1.3-unity-lab-verified`) | **DONE** | `2,048` instancí (`DeferredLighting`): `Classic 7.608 ms` → `Batch16 1.115 ms` → `DMI 0.683 ms (11.15×)` → `Indirect 0.358 ms (21.26×, 0.0020 ms submit)`, `mean_abs_diff = 0.000`. | `Indirect` obchází Unity 5.6 limit `UNITY_MAX_INSTANCE_COUNT = 500`. |
+| **Krok 2.2 — `TreeInstancer`** (`54c94b4`, `v1.3-step22-ab-verified`) | **PASS** (opt-in OFF) | `a6380bb1f175` (45 s, Near+LOD+`AllSources`): `31.86 → 34.55 FPS (+8.4%)`, `GpuActive 21.11 → 19.35 ms (−8.3%)`, `P99 45.59 → 40.88 ms (−10.3%)`, `Over33 344 → 198 (−42.4%)`, `TreeRealSubmissions 270 → 15 (−94.4%, 6 near + 9 lod, 0 fallbacků)`, `VisualDiff day=2.76 / night=1.03`. | Embedded clean-room bundle `assets/bundles/cs1turbo-trees-win.bundle` (`22,780 B`, 15/15 HDR/SDR lab testů). |
+| **Kombinovaná validace (`TI + BPC`)** (`a3b613d`, `v1.3-combined-ab-verified`) | **PASS** | `2935e8f70cc5` (single-launch 6 fází): **DC** `30.62 → 34.15 (TI) → 35.31 FPS (+15.3%)`, `GpuActive 21.59 → 19.14 ms (−11.3%)`, `P99 48.79 → 41.16 ms (−15.6%)`, `Over33 300 → 104 (−65.3%)`, `HwVramDed −14.0 MB`; **Outskirts** `59.04 → 63.82 (+8.1%) → 63.14 FPS (+6.9%, 1× 142 ms Boehm GC)`, `GpuActive 11.53 → 10.65 ms`, `HwVramDed −36.7 MB`. | `TI` a `BPC` se čistě sčítají bez konfliktů i bez ztráty kvality. |
+| **Krok 3.1 — `SelectiveShadowCaster`** (`f0c01cb`) | **HOLD** (exp. OFF) | `9baf2b5f2a77` (45 s, `TI+BPC` vs `TI+BPC+SSC`, frozen tick `5493040` `VisualDiff day=1.5989 / night=0.5210`): `34.55 → 35.06 FPS (+1.5%, bez GC 34.64 → 35.30)`, `GpuActive 19.55 → 18.88 ms (−0.67 ms / −3.4%)`, `P99 44.30 → 41.87 ms`, `SscTotalSkipped = 344,497`, VRAM `3911.1 → 3913.8 MB`. | Nedosáhl cíle `GpuActive < 18.0 ms` → ponechat jen experimentálně vypnuté, neintegrovat do standardního buildu. |
+| **Krok 3.2a — Net/VRAM/PCIe/OS-Thread/LOD Audit** (`a70f3d3`) | **DONE** | `90dc889e2283` (30 s, `TI+BPC`, `SSC=OFF`): `33.56 FPS`, `GpuActive 19.99 ms`, `GpuSpan 29.79 ms`, **`GpuBubble 9.80 ms`**; `CitiesDed 2,300.7 MB`, `CitiesLocal 1,467.5 MB`, `CitiesEvicted 833.2 MB`, `CitiesShared = CitiesNonLocal = 53.3 MB`, `CitiesGpuCopy = 0.0%` / `AdapterGpuCopy = 0.0%`. | ~640 MB adapter `SharedUsage` patří jiným procesům; `tid 18244 (15.47 ms/f, 78% kernel) = mono.dll+0x15892C` (sim/sync, nikoli RenderThread), skutečný Unity RenderThread `Cities.exe+0x6E1E40 = 4.20 ms/f`, AMD driver `amdxx64.dll+0xDA7D30 = 1.82 ms/f`. **LOD census:** `Vehicles 81/81` combined (`0` four-color, **`77/81 = 95%`** na `Vehicle/Default=57` + `Vehicle/Train=20`, `5,618` overflowů/30 s); `Buildings 685/745` combined (`621/685 = 90.7%` na `Building/Default`, `455` overflowů/30 s). |
+| **Krok 3.2b — `NetLaneCache` + `NetNameOverlayCull`** (`9256ef8` & `0e61aa4`) | **PASS** (opt-in OFF) | `c68b2f4fc33b` (single-launch 3 ramena, symetrická `1` GC Gen0 pauza, frozen tick `5493040` `VisualDiff day=1.5401 / night=0.5178`): `33.10 → 33.68 (+0.58) → 34.14 FPS (+1.04 / +3.1%, bez GC 33.26 → 34.27)`, `FrameTime 30.21 → 29.29 ms (−0.92 ms)`, `Over33 177 → 139 (−21.5%)`, `GpuActive 20.13 → 19.48 ms (−0.65 ms)`, `GpuBubble 9.93 → 9.55 ms`, `MainCpuExec 13.11 → 11.49 ms (−12.4%)`, `NetMgrEnd 3.636 → 3.019 ms (−17.0%)`, `NetLaneMs 1.053 → 0.556 ms (−47.2%)`, `NetNameMs 0.353 → 0.185 ms (−47.6%)`, `NetRealSubmissions 404 → 299 (−26.0%)`, `RealSubmissions 1,436 → 1,316 (−8.4%)`, `CitiesShared 59.0 MB` flat, `CitiesCopyMax = 0.0%`. | Kumulativní přínos `TI + BPC + NLC + NNO` ≈ **`+18–19 %` nativních FPS** nad `v1.2.3`. |
+
+> **Poznámka k poslednímu commitu `0e61aa4` (`NetLaneCache` hardening):** Oprava `24,683 / 14,095` falešných mismatchů a růstu `cached_entries 39,780 → 63,490` pomocí per-lane `WatchedLaneMask` / `WatchedStartMask` / `WatchedEndMask` + `MaskedFlagsEqual(...)` + in-place `PoolCapacity` reuse prošla všemi offline testy (`V13Step32bChecks`, `V13Step32aChecks`, `V13Step20Checks`, `17` hot metod `0 newobj/newarr/box`), **ale dosud nebyla živě ověřena ve hře** (ověří se v rámci baseline Kroku 3.3).
+
+### 4.2 Úspěšné vs. pozastavené/zamítnuté experimenty a známá rizika
+
+- **PASS (opt-in OFF):** `BuildingPropsCache`, `TreeInstancer` (Near+LOD+`AllSources`), `NetLaneCache`, `NetNameOverlayCull`.
+- **HOLD / nezahrnovat do standardního buildu:** `SelectiveShadowCaster` (`−0.67 ms` GPU Active, nedosahuje `< 18.0 ms`). Dřívější zamítnuté `v1.2.x` experimenty (`FastFrustumCull`, `4 → 2` kaskády, `BuildingLodMultiplier 0.65`) nevracet bez nových důkazů.
+- **Známá rizika a limity:**
+  - **Mono 2.0 Boehm GC STW pauzy (`140–227 ms`)** způsobují většinu `Low1 / Low01 / P99.9` propadů (potvrzeno 1:1 přes `gc_collections` + `top_frame_spikes`).
+  - **Unity 5.6 native DX11 teardown (`0xC0000005`):** objevuje se až po čistém vypnutí modu (`InstancingLab.exe` i občas při ukončení `Cities.exe` vedle `MoveIt` unload NRE).
+  - **In-place mutace propů mody:** `BuildingPropsCache` nemusí zachytit tichou změnu polí uvnitř existující instance `BuildingInfo.Prop` bez výměny pole nebo invalidace.
+  - **`FlowerAvenueCurve` drobné ztmavení (`~0.76×`):** jemný efekt `backPush` stínění těsně řazených LOD billboardů v aleji (nechat být, hlídat v dalším vizuálním porovnání).
+  - **Skripty (PS 5.1):** používat `Parse-Num` proti české desetinné čárce z `Import-Csv` a nikdy nepočítat `@($genericList).Count`; `scripts/build.ps1` bez `-NoDeploy -Isolated` může nasadit DLL.
+
+### 4.3 Aktualizovaný další postup
+
+1. **Krok 3.3 (následující, čeká na schválení) — `VehicleLodInstancer`** (`DrawMeshInstancedIndirect`, cíl **`GpuActive < 18.0 ms`**):
+   - Proč první: `81/81` combined prefabů, `0` four-color, **`77/81 (95%)`** jen na 2 shaderech (`Vehicle/Default`: `57`, `Vehicle/Train`: `20`), `5,618` overflowů / 30 s, `~82` draw calls / `~979` instancí, nepotřebuje `ID_HeightMap` ani `ID_WaterHeightMap`.
+   - **3.3a:** IL & shader audit `Vehicle.RenderLod`, `m_lodTransforms`, `m_lodLightStates`, `m_lodColors` (`Vehicle/Default` + `Vehicle/Train`).
+   - **3.3b:** Clean-room Unity `5.6.7f1` `CS1Turbo_VehicleLodIndirect.shader` + AssetBundle + HDR Day/Night lab proof vč. předních/brzdových/výstražných světel.
+   - **3.3c:** Opt-in `VehicleLodInstancer.cs` (`EnableVehicleLodInstancer = false`), zero-alloc, bezpečný vanilla fallback, DX11 teardown, offline testy `V13Step33Checks.ps1`.
+   - **3.3d:** Krátký smoke + single-launch A/B proti `TI+BPC+NLC+NNO` + **živé ověření `0e61aa4` `NetLaneCache` fixu** (`NlcMismatchesDelta`, `cached_entries`).
+2. **Krok 3.4 (po vyhodnocení 3.3) — `BuildingLodInstancer`:**
+   - `203` LOD draw calls (`621/685 = 90.7%` na `Custom/Buildings/Building/Default`), ale vyšší složitost kvůli `104` prefabům, nočním oknům (`_XYSMap`/`_ACIMap`) a `ID_HeightMap` / `ID_WaterHeightMap`.
