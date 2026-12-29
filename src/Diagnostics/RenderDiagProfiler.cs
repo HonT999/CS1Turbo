@@ -46,7 +46,14 @@ namespace CS1Turbo.Diagnostics
             UIView_LateUpdate = 15,
             UIView_Render = 16,
             CameraMain_Render = 17,
-            Count = 18
+            NetSegment_RenderInstance = 18,
+            NetNode_RenderInstance = 19,
+            NetLane_RenderInstance = 20,
+            NetSegment_RenderLod = 21,
+            NetNode_RenderLod = 22,
+            NetManager_EndOverlay = 23,
+            NetManager_RenderName = 24,
+            Count = 25
         }
 
         private static readonly string[] ZoneNames = new string[]
@@ -68,10 +75,17 @@ namespace CS1Turbo.Diagnostics
             "LightSystem.EndRendering",
             "UIView.LateUpdate",
             "UIView.Render",
-            "Camera.main(PreCull..Post)"
+            "Camera.main(PreCull..Post)",
+            "NetSegment.RenderInstance",
+            "NetNode.RenderInstance",
+            "NetLane.RenderInstance",
+            "NetSegment.RenderLod",
+            "NetNode.RenderLod",
+            "NetManager.EndOverlay",
+            "NetManager.RenderName"
         };
 
-        private const int ZoneCount = 18;
+        private const int ZoneCount = 25;
         private const int MaxDepth = 32;
         private const int MaxSamples = 4096;
         private const int MaxOtherCameras = 16;
@@ -124,6 +138,22 @@ namespace CS1Turbo.Diagnostics
         private static long _startSscKeptCitizenLod;
         private static long _startSscSkippedPropNearFlat;
         private static long _startSscKeptPropNear;
+
+        // Zero-alloc NetManager sub-zone breakdown counters (primitive longs, reset per capture)
+        private static long _netLaneCalls = 0;
+        private static long _netLaneEmptyCalls = 0;
+        private static long _netLaneWithPropsCalls = 0;
+        private static long _netLanePropDefsScanned = 0;
+        private static long _netNameCalls = 0;
+        private static long _netNameNullData = 0;
+        private static long _netNameDirtyRefreshes = 0;
+        private static long _netNameNullMesh = 0;
+        private static long _netNameOutsideViewport = 0;
+        private static long _netNameDistLt100 = 0;
+        private static long _netNameDist100_250 = 0;
+        private static long _netNameDist250_450 = 0;
+        private static long _netNameDist450_800 = 0;
+        private static long _netNameDistGt800 = 0;
 
         // Frame gap decomposition (wall-clock ticks)
         private static long _lastUpdateTicks = 0;
@@ -209,6 +239,8 @@ namespace CS1Turbo.Diagnostics
             public bool UsedWin32;
             public string State;
             public string WaitReason;
+            public string StartModule;
+            public string ThreadDesc;
         }
 
         private struct OsThreadDiff
@@ -227,6 +259,8 @@ namespace CS1Turbo.Diagnostics
             public string StateStart;
             public string StateEnd;
             public string WaitReasonEnd;
+            public string StartModule;
+            public string ThreadDesc;
         }
 
         private static readonly Dictionary<int, OsThreadSample> _startOsThreads = new Dictionary<int, OsThreadSample>();
@@ -244,6 +278,9 @@ namespace CS1Turbo.Diagnostics
         private const uint THREAD_QUERY_INFORMATION = 0x0040;
         private const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
         private const uint TH32CS_SNAPTHREAD = 0x00000004;
+        private const uint GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 0x0004;
+        private const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x0002;
+        private const int ThreadQuerySetWin32StartAddress = 9;
         private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -260,8 +297,10 @@ namespace CS1Turbo.Diagnostics
 
         internal static string LastOsThreadMethod { get { return _osThreadMethod; } }
 
-        // Cached RenderManager.m_renderables reflection
+        // Cached RenderManager.m_renderables & NetManager private field reflection
         private static readonly FieldInfo _renderablesField = typeof(RenderManager).GetField("m_renderables", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo _roadNameAlphaField = typeof(NetManager).GetField("m_roadNameAlpha", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo _roadNamesVisibleField = typeof(NetManager).GetField("m_roadNamesVisibleSetting", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
         // Paths
         private static string CameraPosePath { get { return Path.Combine(SafetyGuard.DataDir, "CS1Turbo_DiagCamera.json"); } }
@@ -310,6 +349,22 @@ namespace CS1Turbo.Diagnostics
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool QueryThreadCycleTime(IntPtr hThread, out ulong cycleTime);
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtQueryInformationThread(IntPtr hThread, int threadInformationClass, out IntPtr threadInformation, int threadInformationLength, out int returnLength);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetModuleHandleExW(uint dwFlags, IntPtr lpModuleName, out IntPtr phModule);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetModuleFileNameW(IntPtr hModule, StringBuilder lpFilename, uint nSize);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetThreadDescription(IntPtr hThread, out IntPtr ppszThreadDescription);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr hMem);
 
         internal static bool TryReadThreadAndProcessTimes(
             out long threadKernel100ns,
@@ -369,13 +424,15 @@ namespace CS1Turbo.Diagnostics
                                 sample.ThreadId = unchecked((int)te.th32ThreadID);
                                 sample.State = "Unknown";
                                 sample.WaitReason = "";
+                                sample.StartModule = "unknown";
+                                sample.ThreadDesc = "";
 
                                 IntPtr hThread = IntPtr.Zero;
                                 try
                                 {
-                                    hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, te.th32ThreadID);
+                                    hThread = OpenThread(THREAD_QUERY_INFORMATION, false, te.th32ThreadID);
                                     if (hThread == IntPtr.Zero)
-                                        hThread = OpenThread(THREAD_QUERY_INFORMATION, false, te.th32ThreadID);
+                                        hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, te.th32ThreadID);
                                     if (hThread != IntPtr.Zero)
                                     {
                                         long c, e, k, u;
@@ -398,6 +455,47 @@ namespace CS1Turbo.Diagnostics
                                             }
                                             catch { }
                                         }
+                                        // Cold-path Win32 thread role attribution (start address module + Windows thread name)
+                                        try
+                                        {
+                                            IntPtr startAddr = IntPtr.Zero;
+                                            int retLen;
+                                            int ntStatus = NtQueryInformationThread(hThread, ThreadQuerySetWin32StartAddress, out startAddr, IntPtr.Size, out retLen);
+                                            if (ntStatus == 0 && startAddr != IntPtr.Zero)
+                                            {
+                                                IntPtr hMod;
+                                                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, startAddr, out hMod))
+                                                {
+                                                    StringBuilder modBuf = new StringBuilder(260);
+                                                    uint modLen = GetModuleFileNameW(hMod, modBuf, 260);
+                                                    if (modLen > 0)
+                                                    {
+                                                        string modFile = Path.GetFileName(modBuf.ToString());
+                                                        long rva = startAddr.ToInt64() - hMod.ToInt64();
+                                                        sample.StartModule = modFile + "+0x" + rva.ToString("X", CultureInfo.InvariantCulture);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        catch { }
+                                        try
+                                        {
+                                            IntPtr pDesc;
+                                            int hr = GetThreadDescription(hThread, out pDesc);
+                                            if (hr >= 0 && pDesc != IntPtr.Zero)
+                                            {
+                                                try
+                                                {
+                                                    string desc = Marshal.PtrToStringUni(pDesc);
+                                                    if (!string.IsNullOrEmpty(desc)) sample.ThreadDesc = desc;
+                                                }
+                                                finally
+                                                {
+                                                    LocalFree(pDesc);
+                                                }
+                                            }
+                                        }
+                                        catch { }
                                     }
                                 }
                                 catch { }
@@ -498,6 +596,8 @@ namespace CS1Turbo.Diagnostics
                 d.StateStart = existedBoth ? startS.State : "Spawned";
                 d.StateEnd = endS.State;
                 d.WaitReasonEnd = endS.WaitReason;
+                d.StartModule = !string.IsNullOrEmpty(endS.StartModule) ? endS.StartModule : "unknown";
+                d.ThreadDesc = endS.ThreadDesc ?? "";
                 if (endS.TimesOk)
                 {
                     if (existedBoth && startS.TimesOk)
@@ -572,6 +672,23 @@ namespace CS1Turbo.Diagnostics
             return threadCount > 0 && x > 0.0 && m2 != "unavailable";
         }
 
+        internal static bool CaptureOsThreadAttributionForTest(out string mainStartModule, out int resolvedCount, out int totalCount)
+        {
+            mainStartModule = "unknown";
+            resolvedCount = 0;
+            totalCount = 0;
+            uint myTid = GetCurrentThreadId();
+            string m;
+            CaptureOsThreadSnapshot(_endOsThreads, out totalCount, out m);
+            foreach (KeyValuePair<int, OsThreadSample> kv in _endOsThreads)
+            {
+                string sm = kv.Value.StartModule;
+                if (!string.IsNullOrEmpty(sm) && sm != "unknown") resolvedCount++;
+                if (unchecked((uint)kv.Key) == myTid && !string.IsNullOrEmpty(sm)) mainStartModule = sm;
+            }
+            return resolvedCount > 0 && mainStartModule != "unknown";
+        }
+
         // =====================================================================
         // Harmony Installation
         // =====================================================================
@@ -612,6 +729,60 @@ namespace CS1Turbo.Diagnostics
                 "Pre_PropEnd", "Fin_PropEnd");
             PatchZone(harmony, typeof(NetManager), "EndRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
                 "Pre_NetEnd", "Fin_NetEnd");
+            PatchZone(harmony, typeof(NetSegment), "RenderInstance", new Type[]
+            {
+                typeof(RenderManager.CameraInfo),
+                typeof(ushort),
+                typeof(int),
+                typeof(NetInfo),
+                typeof(RenderManager.Instance).MakeByRefType()
+            }, "Pre_NetSeg", "Fin_NetSeg");
+            PatchZone(harmony, typeof(NetNode), "RenderInstance", new Type[]
+            {
+                typeof(RenderManager.CameraInfo),
+                typeof(ushort),
+                typeof(NetInfo),
+                typeof(int),
+                typeof(NetNode.FlagsLong),
+                typeof(uint).MakeByRefType(),
+                typeof(RenderManager.Instance).MakeByRefType()
+            }, "Pre_NetNode", "Fin_NetNode");
+            PatchZone(harmony, typeof(NetLane), "RenderInstance", new Type[]
+            {
+                typeof(RenderManager.CameraInfo),
+                typeof(ushort),
+                typeof(uint),
+                typeof(NetInfo.Lane),
+                typeof(NetNode.FlagsLong),
+                typeof(NetNode.FlagsLong),
+                typeof(Color),
+                typeof(Color),
+                typeof(float),
+                typeof(float),
+                typeof(bool),
+                typeof(int),
+                typeof(Vector4),
+                typeof(Vector4),
+                typeof(RenderManager.Instance).MakeByRefType(),
+                typeof(int).MakeByRefType()
+            }, "Pre_NetLane", "Fin_NetLane");
+            PatchZone(harmony, typeof(NetSegment), "RenderLod", new Type[]
+            {
+                typeof(RenderManager.CameraInfo),
+                typeof(NetInfo.LodValue)
+            }, "Pre_NetSegLod", "Fin_NetSegLod");
+            PatchZone(harmony, typeof(NetNode), "RenderLod", new Type[]
+            {
+                typeof(RenderManager.CameraInfo),
+                typeof(NetInfo.LodValue)
+            }, "Pre_NetNodeLod", "Fin_NetNodeLod");
+            PatchZone(harmony, typeof(NetManager), "EndOverlayImpl", new Type[] { typeof(RenderManager.CameraInfo) },
+                "Pre_NetOverlay", "Fin_NetOverlay");
+            PatchZone(harmony, typeof(NetManager), "RenderName", new Type[]
+            {
+                typeof(RenderManager.CameraInfo),
+                typeof(RenderManager.Instance).MakeByRefType()
+            }, "Pre_NetRenderName", "Fin_NetRenderName");
             PatchZone(harmony, typeof(VehicleManager), "EndRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
                 "Pre_VehicleEnd", "Fin_VehicleEnd");
             PatchZone(harmony, typeof(CitizenManager), "EndRenderingImpl", new Type[] { typeof(RenderManager.CameraInfo) },
@@ -637,7 +808,7 @@ namespace CS1Turbo.Diagnostics
             PatchPrefixOnly(harmony, typeof(CitizenInstance), "RenderLod",
                 new Type[] { typeof(RenderManager.CameraInfo), typeof(CitizenInfo) }, "Pre_CitizenLod");
 
-            SafetyGuard.Log("RENDER_DIAG: Deep rendering profiler patches installed (17 zones + 5 RenderLod counters).");
+            SafetyGuard.Log("RENDER_DIAG: Deep rendering profiler patches installed (24 zones + 5 RenderLod counters).");
         }
 
         private static void PatchZone(Harmony harmony, Type targetType, string methodName, Type[] paramTypes, string prefixName, string finalizerName)
@@ -831,6 +1002,85 @@ namespace CS1Turbo.Diagnostics
 
         private static void Pre_NetEnd() { EnterZone((int)ZoneId.NetManager_EndRendering); }
         private static Exception Fin_NetEnd(Exception __exception) { ExitZone((int)ZoneId.NetManager_EndRendering); return __exception; }
+
+        private static void Pre_NetSeg() { EnterZone((int)ZoneId.NetSegment_RenderInstance); }
+        private static Exception Fin_NetSeg(Exception __exception) { ExitZone((int)ZoneId.NetSegment_RenderInstance); return __exception; }
+
+        private static void Pre_NetNode() { EnterZone((int)ZoneId.NetNode_RenderInstance); }
+        private static Exception Fin_NetNode(Exception __exception) { ExitZone((int)ZoneId.NetNode_RenderInstance); return __exception; }
+
+        private static void Pre_NetSegLod() { EnterZone((int)ZoneId.NetSegment_RenderLod); }
+        private static Exception Fin_NetSegLod(Exception __exception) { ExitZone((int)ZoneId.NetSegment_RenderLod); return __exception; }
+
+        private static void Pre_NetNodeLod() { EnterZone((int)ZoneId.NetNode_RenderLod); }
+        private static Exception Fin_NetNodeLod(Exception __exception) { ExitZone((int)ZoneId.NetNode_RenderLod); return __exception; }
+
+        private static void Pre_NetOverlay() { EnterZone((int)ZoneId.NetManager_EndOverlay); }
+        private static Exception Fin_NetOverlay(Exception __exception) { ExitZone((int)ZoneId.NetManager_EndOverlay); return __exception; }
+
+        private static void Pre_NetLane(NetInfo.Lane laneInfo)
+        {
+            EnterZone((int)ZoneId.NetLane_RenderInstance);
+            if (_capturing && Thread.CurrentThread.ManagedThreadId == _mainThreadId)
+            {
+                _netLaneCalls++;
+                NetLaneProps lp = (laneInfo != null) ? laneInfo.m_laneProps : null;
+                NetLaneProps.Prop[] arr = !ReferenceEquals(lp, null) ? lp.m_props : null;
+                if (arr == null || arr.Length == 0)
+                {
+                    _netLaneEmptyCalls++;
+                }
+                else
+                {
+                    _netLaneWithPropsCalls++;
+                    _netLanePropDefsScanned += arr.Length;
+                }
+            }
+        }
+        private static Exception Fin_NetLane(Exception __exception) { ExitZone((int)ZoneId.NetLane_RenderInstance); return __exception; }
+
+        private static void Pre_NetRenderName(RenderManager.CameraInfo cameraInfo, ref RenderManager.Instance instanceData)
+        {
+            EnterZone((int)ZoneId.NetManager_RenderName);
+            if (_capturing && Thread.CurrentThread.ManagedThreadId == _mainThreadId)
+            {
+                _netNameCalls++;
+                InstanceManager.NameData nd = instanceData.m_nameData;
+                if (nd == null)
+                {
+                    _netNameNullData++;
+                }
+                else
+                {
+                    if (nd.m_dirty) _netNameDirtyRefreshes++;
+                    if (nd.m_mesh == null)
+                    {
+                        _netNameNullMesh++;
+                    }
+                    else if (cameraInfo != null)
+                    {
+                        float dx = instanceData.m_position.x - cameraInfo.m_position.x;
+                        float dy = instanceData.m_position.y - cameraInfo.m_position.y;
+                        float dz = instanceData.m_position.z - cameraInfo.m_position.z;
+                        float sqr = dx * dx + dy * dy + dz * dz;
+                        if (sqr < 10000f) _netNameDistLt100++;
+                        else if (sqr < 62500f) _netNameDist100_250++;
+                        else if (sqr < 202500f) _netNameDist250_450++;
+                        else if (sqr < 640000f) _netNameDist450_800++;
+                        else _netNameDistGt800++;
+
+                        Camera cam = cameraInfo.m_camera;
+                        if (cam != null)
+                        {
+                            Vector3 vp = cam.WorldToViewportPoint(instanceData.m_position);
+                            if (vp.z <= 0f || vp.x < -0.15f || vp.x > 1.15f || vp.y < -0.15f || vp.y > 1.15f)
+                                _netNameOutsideViewport++;
+                        }
+                    }
+                }
+            }
+        }
+        private static Exception Fin_NetRenderName(Exception __exception) { ExitZone((int)ZoneId.NetManager_RenderName); return __exception; }
 
         private static void Pre_VehicleEnd() { EnterZone((int)ZoneId.VehicleManager_EndRendering); }
         private static Exception Fin_VehicleEnd(Exception __exception) { ExitZone((int)ZoneId.VehicleManager_EndRendering); return __exception; }
@@ -1219,6 +1469,20 @@ namespace CS1Turbo.Diagnostics
             _startSscKeptCitizenLod = SelectiveShadowCaster.KeptCitizenLod;
             _startSscSkippedPropNearFlat = SelectiveShadowCaster.SkippedPropNearFlat;
             _startSscKeptPropNear = SelectiveShadowCaster.KeptPropNear;
+            _netLaneCalls = 0;
+            _netLaneEmptyCalls = 0;
+            _netLaneWithPropsCalls = 0;
+            _netLanePropDefsScanned = 0;
+            _netNameCalls = 0;
+            _netNameNullData = 0;
+            _netNameDirtyRefreshes = 0;
+            _netNameNullMesh = 0;
+            _netNameOutsideViewport = 0;
+            _netNameDistLt100 = 0;
+            _netNameDist100_250 = 0;
+            _netNameDist250_450 = 0;
+            _netNameDist450_800 = 0;
+            _netNameDistGt800 = 0;
             _capturing = true;
         }
 
@@ -1421,6 +1685,9 @@ namespace CS1Turbo.Diagnostics
             // One-shot prefab readability & shader census
             WritePrefabCensusJson(json, ci);
 
+            // NetManager sub-zone call & street-name distance/viewport breakdown
+            WriteNetManagerDetailJson(json, ci, frames);
+
             // GC collections, top-8 frame spikes, and BuildingPropsCache counters
             WriteGcAndSpikesJson(json, ci);
             WriteBuildingPropsCacheJson(json, ci);
@@ -1492,6 +1759,8 @@ namespace CS1Turbo.Diagnostics
                 string safeStateStart = (d.StateStart ?? "Unknown").Replace("\"", "'");
                 string safeStateEnd = (d.StateEnd ?? "Unknown").Replace("\"", "'");
                 string safeWait = (d.WaitReasonEnd ?? "").Replace("\"", "'");
+                string safeMod = SanitizeJsonStr(d.StartModule ?? "unknown");
+                string safeDesc = SanitizeJsonStr(d.ThreadDesc ?? "");
                 string comma = (i < emit - 1) ? "," : "";
                 json.AppendLine(
                     "    {\"tid\":" + d.ThreadId +
@@ -1507,7 +1776,9 @@ namespace CS1Turbo.Diagnostics
                     ",\"pct_of_wall\":" + pctWall.ToString("F2", ci) +
                     ",\"state_start\":\"" + safeStateStart +
                     "\",\"state_end\":\"" + safeStateEnd +
-                    "\",\"wait_reason_end\":\"" + safeWait + "\"}" + comma);
+                    "\",\"wait_reason_end\":\"" + safeWait +
+                    "\",\"start_module\":\"" + safeMod +
+                    "\",\"thread_desc\":\"" + safeDesc + "\"}" + comma);
             }
             json.AppendLine("  ],");
         }
@@ -1617,9 +1888,127 @@ namespace CS1Turbo.Diagnostics
                 }
             }
             catch { }
+            int bLoaded = 0, bLodMesh = 0, bLodComb = 0, bDiffShader = 0, bHeight = 0, bWater = 0;
+            Dictionary<string, int> bShaders = new Dictionary<string, int>();
+            try
+            {
+                int bc = PrefabCollection<BuildingInfo>.LoadedCount();
+                bLoaded = bc;
+                for (uint i = 0; i < bc; i++)
+                {
+                    BuildingInfo b = PrefabCollection<BuildingInfo>.GetLoaded(i);
+                    if (b == null) continue;
+                    if (b.m_lodMesh != null) bLodMesh++;
+                    if (b.m_lodHasDifferentShader) bDiffShader++;
+                    if (b.m_requireHeightMap) bHeight++;
+                    if (b.m_requireWaterMap) bWater++;
+                    if (b.m_lodMaterialCombined != null)
+                    {
+                        bLodComb++;
+                        string sn = (b.m_lodMaterialCombined.shader != null && b.m_lodMaterialCombined.shader.name != null)
+                            ? b.m_lodMaterialCombined.shader.name : "null";
+                        int cnt;
+                        bShaders[sn] = bShaders.TryGetValue(sn, out cnt) ? (cnt + 1) : 1;
+                    }
+                }
+            }
+            catch { }
+            int vLoaded = 0, vLodMesh = 0, vLodComb = 0, vFourColor = 0, vUnderground = 0;
+            Dictionary<string, int> vShaders = new Dictionary<string, int>();
+            try
+            {
+                int vc = PrefabCollection<VehicleInfo>.LoadedCount();
+                vLoaded = vc;
+                for (uint i = 0; i < vc; i++)
+                {
+                    VehicleInfo v = PrefabCollection<VehicleInfo>.GetLoaded(i);
+                    if (v == null) continue;
+                    if (v.m_lodMesh != null) vLodMesh++;
+                    if (v.m_hasFourColorChannelsLod) vFourColor++;
+                    if (v.m_undergroundLodMaterial != null) vUnderground++;
+                    if (v.m_lodMaterialCombined != null)
+                    {
+                        vLodComb++;
+                        string sn = (v.m_lodMaterialCombined.shader != null && v.m_lodMaterialCombined.shader.name != null)
+                            ? v.m_lodMaterialCombined.shader.name : "null";
+                        int cnt;
+                        vShaders[sn] = vShaders.TryGetValue(sn, out cnt) ? (cnt + 1) : 1;
+                    }
+                }
+            }
+            catch { }
             json.AppendLine("  \"prefab_census\": {");
             json.AppendLine("    \"props\": {\"loaded\":" + propTotal + ",\"with_mesh\":" + propMesh + ",\"readable_mesh\":" + propReadable + ",\"prop_default_shader\":" + propDefaultShader + ",\"decal_shader\":" + propDecalShader + "},");
-            json.AppendLine("    \"trees\": {\"loaded\":" + treeTotal + ",\"with_mesh\":" + treeMesh + ",\"readable_mesh\":" + treeReadable + ",\"tree_default_shader\":" + treeDefaultShader + "}");
+            json.AppendLine("    \"trees\": {\"loaded\":" + treeTotal + ",\"with_mesh\":" + treeMesh + ",\"readable_mesh\":" + treeReadable + ",\"tree_default_shader\":" + treeDefaultShader + "},");
+            json.AppendLine("    \"buildings_lod\": {\"loaded\":" + bLoaded + ",\"with_lod_mesh\":" + bLodMesh + ",\"with_lod_combined\":" + bLodComb + ",\"lod_different_shader\":" + bDiffShader + ",\"require_height_map\":" + bHeight + ",\"require_water_map\":" + bWater + ",\"lod_shaders\":" + FormatTopShadersJson(bShaders, 10) + "},");
+            json.AppendLine("    \"vehicles_lod\": {\"loaded\":" + vLoaded + ",\"with_lod_mesh\":" + vLodMesh + ",\"with_lod_combined\":" + vLodComb + ",\"four_color_lod\":" + vFourColor + ",\"with_underground_lod\":" + vUnderground + ",\"lod_shaders\":" + FormatTopShadersJson(vShaders, 10) + "}");
+            json.AppendLine("  },");
+        }
+
+        private static string SanitizeJsonStr(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+        }
+
+        private static string FormatTopShadersJson(Dictionary<string, int> counts, int maxItems)
+        {
+            List<KeyValuePair<string, int>> items = new List<KeyValuePair<string, int>>(counts.Count);
+            foreach (KeyValuePair<string, int> kv in counts) items.Add(kv);
+            items.Sort(delegate(KeyValuePair<string, int> a, KeyValuePair<string, int> b)
+            {
+                int cmp = b.Value.CompareTo(a.Value);
+                return cmp != 0 ? cmp : string.Compare(a.Key, b.Key, StringComparison.Ordinal);
+            });
+            StringBuilder sb = new StringBuilder();
+            sb.Append('[');
+            int limit = Math.Min(items.Count, maxItems);
+            for (int i = 0; i < limit; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"name\":\"");
+                sb.Append(SanitizeJsonStr(items[i].Key));
+                sb.Append("\",\"count\":");
+                sb.Append(items[i].Value);
+                sb.Append('}');
+            }
+            sb.Append(']');
+            return sb.ToString();
+        }
+
+        private static void WriteNetManagerDetailJson(StringBuilder json, CultureInfo ci, int frames)
+        {
+            double invF = frames > 0 ? (1.0 / frames) : 0.0;
+            float alphaEnd = -1f;
+            bool namesSetting = false;
+            try
+            {
+                if (NetManager.exists)
+                {
+                    if (_roadNameAlphaField != null)
+                        alphaEnd = (float)_roadNameAlphaField.GetValue(NetManager.instance);
+                    if (_roadNamesVisibleField != null)
+                        namesSetting = (bool)_roadNamesVisibleField.GetValue(NetManager.instance);
+                }
+            }
+            catch { }
+            json.AppendLine("  \"net_manager_detail\": {");
+            json.AppendLine("    \"lane_calls_frame\": " + (_netLaneCalls * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"lane_empty_calls_frame\": " + (_netLaneEmptyCalls * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"lane_with_props_calls_frame\": " + (_netLaneWithPropsCalls * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"lane_prop_defs_scanned_frame\": " + (_netLanePropDefsScanned * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_calls_frame\": " + (_netNameCalls * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_null_data\": " + _netNameNullData + ",");
+            json.AppendLine("    \"render_name_dirty_refreshes\": " + _netNameDirtyRefreshes + ",");
+            json.AppendLine("    \"render_name_null_mesh\": " + _netNameNullMesh + ",");
+            json.AppendLine("    \"render_name_outside_viewport_frame\": " + (_netNameOutsideViewport * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_dist_lt100_frame\": " + (_netNameDistLt100 * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_dist_100_250_frame\": " + (_netNameDist100_250 * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_dist_250_450_frame\": " + (_netNameDist250_450 * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_dist_450_800_frame\": " + (_netNameDist450_800 * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"render_name_dist_gt800_frame\": " + (_netNameDistGt800 * invF).ToString("F2", ci) + ",");
+            json.AppendLine("    \"road_name_alpha_end\": " + alphaEnd.ToString("F4", ci) + ",");
+            json.AppendLine("    \"road_names_visible_setting\": " + (namesSetting ? "true" : "false"));
             json.AppendLine("  },");
         }
 
