@@ -169,6 +169,49 @@ namespace CS1Turbo.Diagnostics
         private static ulong _endThreadCycles = 0;
         private static bool _endTimesOk = false;
 
+        // Per-OS-thread CPU snapshot (captured ONLY at StartCapture/StopAndExport; 0 allocs on hot paths)
+        private struct OsThreadSample
+        {
+            public int ThreadId;
+            public long Creation100ns;
+            public long Kernel100ns;
+            public long User100ns;
+            public ulong Cycles;
+            public bool TimesOk;
+            public bool CyclesOk;
+            public bool UsedWin32;
+            public string State;
+            public string WaitReason;
+        }
+
+        private struct OsThreadDiff
+        {
+            public int ThreadId;
+            public bool IsMain;
+            public bool ExistedBoth;
+            public bool DeltaKnown;
+            public bool TidReused;
+            public bool UsedWin32;
+            public double KernelMs;
+            public double UserMs;
+            public double TotalMs;
+            public ulong CyclesDelta;
+            public bool CyclesOk;
+            public string StateStart;
+            public string StateEnd;
+            public string WaitReasonEnd;
+        }
+
+        private static readonly Dictionary<int, OsThreadSample> _startOsThreads = new Dictionary<int, OsThreadSample>();
+        private static readonly Dictionary<int, OsThreadSample> _endOsThreads = new Dictionary<int, OsThreadSample>();
+        private static uint _mainOsThreadId = 0;
+        private static int _startOsThreadCount = 0;
+        private static int _endOsThreadCount = 0;
+        private static string _osThreadMethod = "none";
+
+        private const uint THREAD_QUERY_INFORMATION = 0x0040;
+        private const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
+
         // Cached RenderManager.m_renderables reflection
         private static readonly FieldInfo _renderablesField = typeof(RenderManager).GetField("m_renderables", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
 
@@ -182,7 +225,17 @@ namespace CS1Turbo.Diagnostics
         private static extern IntPtr GetCurrentThread();
 
         [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("kernel32.dll")]
         private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenThread(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwThreadId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -221,6 +274,200 @@ namespace CS1Turbo.Diagnostics
             }
             catch { }
             return ok;
+        }
+
+        private static void CaptureOsThreadSnapshot(Dictionary<int, OsThreadSample> dest, out int totalCount, out string methodUsed)
+        {
+            dest.Clear();
+            totalCount = 0;
+            int win32Hits = 0;
+            int managedHits = 0;
+            try
+            {
+                Process proc = Process.GetCurrentProcess();
+                ProcessThreadCollection threads = proc.Threads;
+                totalCount = threads.Count;
+                for (int i = 0; i < totalCount; i++)
+                {
+                    ProcessThread pt = null;
+                    try { pt = threads[i]; }
+                    catch { continue; }
+                    if (pt == null) continue;
+
+                    OsThreadSample sample = new OsThreadSample();
+                    sample.State = "Unknown";
+                    sample.WaitReason = "";
+                    try { sample.ThreadId = pt.Id; }
+                    catch { continue; }
+
+                    try
+                    {
+                        System.Diagnostics.ThreadState st = pt.ThreadState;
+                        sample.State = st.ToString();
+                        if (st == System.Diagnostics.ThreadState.Wait)
+                        {
+                            try { sample.WaitReason = pt.WaitReason.ToString(); }
+                            catch { sample.WaitReason = ""; }
+                        }
+                    }
+                    catch { }
+
+                    // Prefer Win32 OpenThread + GetThreadTimes for reliable kernel/user CPU under Mono/.NET 3.5.
+                    bool gotTimes = false;
+                    IntPtr hThread = IntPtr.Zero;
+                    try
+                    {
+                        uint tid = unchecked((uint)sample.ThreadId);
+                        hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid);
+                        if (hThread == IntPtr.Zero)
+                            hThread = OpenThread(THREAD_QUERY_INFORMATION, false, tid);
+                        if (hThread != IntPtr.Zero)
+                        {
+                            long c, e, k, u;
+                            if (GetThreadTimes(hThread, out c, out e, out k, out u))
+                            {
+                                sample.Creation100ns = c;
+                                sample.Kernel100ns = k;
+                                sample.User100ns = u;
+                                sample.TimesOk = true;
+                                sample.UsedWin32 = true;
+                                gotTimes = true;
+                                win32Hits++;
+                                ulong cyc;
+                                try
+                                {
+                                    if (QueryThreadCycleTime(hThread, out cyc))
+                                    {
+                                        sample.Cycles = cyc;
+                                        sample.CyclesOk = true;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (hThread != IntPtr.Zero)
+                        {
+                            try { CloseHandle(hThread); } catch { }
+                        }
+                    }
+
+                    if (!gotTimes)
+                    {
+                        try
+                        {
+                            sample.Kernel100ns = pt.PrivilegedProcessorTime.Ticks;
+                            sample.User100ns = pt.UserProcessorTime.Ticks;
+                            sample.TimesOk = true;
+                            sample.UsedWin32 = false;
+                            managedHits++;
+                        }
+                        catch { }
+                    }
+
+                    dest[sample.ThreadId] = sample;
+                }
+            }
+            catch { }
+
+            if (win32Hits > 0 && managedHits == 0) methodUsed = "Win32.GetThreadTimes";
+            else if (win32Hits > 0 && managedHits > 0) methodUsed = "Win32.GetThreadTimes+ProcessThread";
+            else if (managedHits > 0) methodUsed = "ProcessThread";
+            else methodUsed = "unavailable";
+        }
+
+        private static List<OsThreadDiff> ComputeOsThreadDiffs()
+        {
+            List<OsThreadDiff> diffs = new List<OsThreadDiff>(_endOsThreads.Count);
+            int mainTid = unchecked((int)_mainOsThreadId);
+            foreach (KeyValuePair<int, OsThreadSample> kv in _endOsThreads)
+            {
+                OsThreadSample endS = kv.Value;
+                OsThreadSample startS;
+                bool existedBoth = _startOsThreads.TryGetValue(kv.Key, out startS);
+                OsThreadDiff d = new OsThreadDiff();
+                d.ThreadId = kv.Key;
+                d.IsMain = (kv.Key == mainTid);
+                d.ExistedBoth = existedBoth;
+                d.UsedWin32 = endS.UsedWin32;
+                d.StateStart = existedBoth ? startS.State : "Spawned";
+                d.StateEnd = endS.State;
+                d.WaitReasonEnd = endS.WaitReason;
+                if (endS.TimesOk)
+                {
+                    if (existedBoth && startS.TimesOk)
+                    {
+                        if (endS.UsedWin32 && startS.UsedWin32 && endS.Creation100ns != startS.Creation100ns)
+                        {
+                            d.TidReused = true;
+                        }
+                        else
+                        {
+                            long dk = endS.Kernel100ns - startS.Kernel100ns;
+                            long du = endS.User100ns - startS.User100ns;
+                            if (dk >= 0L && du >= 0L)
+                            {
+                                d.KernelMs = dk / 10000.0;
+                                d.UserMs = du / 10000.0;
+                                d.TotalMs = (dk + du) / 10000.0;
+                                d.DeltaKnown = true;
+                            }
+                            if (endS.CyclesOk && startS.CyclesOk && endS.Cycles >= startS.Cycles)
+                            {
+                                d.CyclesDelta = endS.Cycles - startS.Cycles;
+                                d.CyclesOk = true;
+                            }
+                        }
+                    }
+                    else if (!existedBoth)
+                    {
+                        // Thread spawned during capture: its entire lifetime CPU occurred within the window.
+                        d.KernelMs = endS.Kernel100ns / 10000.0;
+                        d.UserMs = endS.User100ns / 10000.0;
+                        d.TotalMs = (endS.Kernel100ns + endS.User100ns) / 10000.0;
+                        d.DeltaKnown = true;
+                        if (endS.CyclesOk)
+                        {
+                            d.CyclesDelta = endS.Cycles;
+                            d.CyclesOk = true;
+                        }
+                    }
+                }
+                diffs.Add(d);
+            }
+            diffs.Sort(delegate(OsThreadDiff a, OsThreadDiff b)
+            {
+                if (a.DeltaKnown != b.DeltaKnown) return a.DeltaKnown ? -1 : 1;
+                if (b.TotalMs > a.TotalMs) return 1;
+                if (b.TotalMs < a.TotalMs) return -1;
+                return a.ThreadId.CompareTo(b.ThreadId);
+            });
+            return diffs;
+        }
+
+        internal static bool CaptureOsThreadDiffForTest(out int threadCount, out double topTotalMs, out int mainThreadId)
+        {
+            threadCount = 0;
+            topTotalMs = -1.0;
+            mainThreadId = unchecked((int)GetCurrentThreadId());
+            _mainOsThreadId = unchecked((uint)mainThreadId);
+            string m1, m2;
+            CaptureOsThreadSnapshot(_startOsThreads, out _startOsThreadCount, out m1);
+            double x = 0.0;
+            long targetTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.03);
+            while (Stopwatch.GetTimestamp() < targetTicks)
+            {
+                for (int i = 0; i < 10000; i++) x += Math.Sqrt(i);
+            }
+            CaptureOsThreadSnapshot(_endOsThreads, out _endOsThreadCount, out m2);
+            _osThreadMethod = m2;
+            List<OsThreadDiff> diffs = ComputeOsThreadDiffs();
+            threadCount = diffs.Count;
+            if (threadCount > 0 && diffs[0].DeltaKnown) topTotalMs = diffs[0].TotalMs;
+            return threadCount > 0 && x > 0.0 && m2 != "unavailable";
         }
 
         // =====================================================================
@@ -782,11 +1029,14 @@ namespace CS1Turbo.Diagnostics
             ResetCaptureStateForTest();
             _captureLabel = label;
             _captureStartWallTicks = Stopwatch.GetTimestamp();
+            try { _mainOsThreadId = GetCurrentThreadId(); } catch { _mainOsThreadId = 0; }
             _startTimesOk = TryReadThreadAndProcessTimes(
                 out _startThreadKernel100ns, out _startThreadUser100ns,
                 out _startProcKernel100ns, out _startProcUser100ns,
                 out _startThreadCycles);
-            SafetyGuard.Log("RENDER_DIAG capture START: " + label);
+            string startMethod;
+            CaptureOsThreadSnapshot(_startOsThreads, out _startOsThreadCount, out startMethod);
+            SafetyGuard.Log("RENDER_DIAG capture START: " + label + " (os_threads=" + _startOsThreadCount + ", method=" + startMethod + ")");
         }
 
         public static string StopAndExport(string label)
@@ -796,6 +1046,9 @@ namespace CS1Turbo.Diagnostics
                 out _endThreadKernel100ns, out _endThreadUser100ns,
                 out _endProcKernel100ns, out _endProcUser100ns,
                 out _endThreadCycles);
+            string endMethod;
+            CaptureOsThreadSnapshot(_endOsThreads, out _endOsThreadCount, out endMethod);
+            _osThreadMethod = endMethod;
             _capturing = false;
             if (!string.IsNullOrEmpty(label)) _captureLabel = label;
 
@@ -844,6 +1097,7 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("  \"main_thread_cpu_util_pct\": " + thrUtilPct.ToString("F2", ci) + ",");
             json.AppendLine("  \"main_thread_cycles_frame\": " + cyclesPerFrame.ToString("F0", ci) + ",");
             json.AppendLine("  \"process_all_threads_cpu_ms_frame\": " + procCpuPerFrame.ToString("F3", ci) + ",");
+            WriteOsThreadsJson(json, ci, frames, totalWallMs, procCpuPerFrame);
             json.AppendLine("  \"stack_mismatches\": " + _stackMismatchCount + ",");
             json.AppendLine("  \"stack_overflows\": " + _stackOverflowCount + ",");
 
@@ -937,6 +1191,80 @@ namespace CS1Turbo.Diagnostics
             File.WriteAllText(jsonPath, json.ToString());
             SafetyGuard.Log("RENDER_DIAG exported: " + jsonPath + " (" + frames + " frames)");
             return jsonPath;
+        }
+
+        private static void WriteOsThreadsJson(StringBuilder json, CultureInfo ci, int frames, double totalWallMs, double procCpuPerFrame)
+        {
+            List<OsThreadDiff> diffs = ComputeOsThreadDiffs();
+            double sumAllMs = 0.0;
+            double sumNonMainMs = 0.0;
+            double topNonMainMs = 0.0;
+            int topNonMainTid = -1;
+            int tidReusedCount = 0;
+            for (int i = 0; i < diffs.Count; i++)
+            {
+                if (diffs[i].TidReused) tidReusedCount++;
+                if (!diffs[i].DeltaKnown) continue;
+                sumAllMs += diffs[i].TotalMs;
+                if (!diffs[i].IsMain)
+                {
+                    sumNonMainMs += diffs[i].TotalMs;
+                    if (diffs[i].TotalMs > topNonMainMs)
+                    {
+                        topNonMainMs = diffs[i].TotalMs;
+                        topNonMainTid = diffs[i].ThreadId;
+                    }
+                }
+            }
+            double nonMainPerFrame = frames > 0 ? (sumNonMainMs / frames) : -1.0;
+            double topNonMainPerFrame = frames > 0 ? (topNonMainMs / frames) : -1.0;
+            double sumAllPerFrame = frames > 0 ? (sumAllMs / frames) : -1.0;
+            double unaccountedShortLived = (procCpuPerFrame >= 0.0 && sumAllPerFrame >= 0.0) ? (procCpuPerFrame - sumAllPerFrame) : -1.0;
+
+            json.AppendLine("  \"os_threads_summary\": {");
+            json.AppendLine("    \"method\": \"" + _osThreadMethod + "\",");
+            json.AppendLine("    \"main_os_thread_id\": " + _mainOsThreadId + ",");
+            json.AppendLine("    \"thread_count_start\": " + _startOsThreadCount + ",");
+            json.AppendLine("    \"thread_count_end\": " + _endOsThreadCount + ",");
+            json.AppendLine("    \"tracked_threads_end\": " + diffs.Count + ",");
+            json.AppendLine("    \"tid_reused_count\": " + tidReusedCount + ",");
+            json.AppendLine("    \"sum_tracked_cpu_ms_frame\": " + sumAllPerFrame.ToString("F3", ci) + ",");
+            json.AppendLine("    \"unaccounted_short_lived_cpu_ms_frame\": " + unaccountedShortLived.ToString("F3", ci) + ",");
+            json.AppendLine("    \"non_main_cpu_ms_frame\": " + nonMainPerFrame.ToString("F3", ci) + ",");
+            json.AppendLine("    \"top_non_main_thread_id\": " + topNonMainTid + ",");
+            json.AppendLine("    \"top_non_main_cpu_ms_frame\": " + topNonMainPerFrame.ToString("F3", ci) + ",");
+            json.AppendLine("    \"note\": \"Per-OS-thread delta between capture start and end (0 hot-path alloc). Non-main CPU is NOT attributed solely to Unity RenderThread.\"");
+            json.AppendLine("  },");
+
+            int emit = Math.Min(diffs.Count, 16);
+            json.AppendLine("  \"os_threads_top\": [");
+            for (int i = 0; i < emit; i++)
+            {
+                OsThreadDiff d = diffs[i];
+                double msFrame = (frames > 0 && d.DeltaKnown) ? (d.TotalMs / frames) : -1.0;
+                double pctWall = (totalWallMs > 0.0 && d.DeltaKnown) ? (100.0 * d.TotalMs / totalWallMs) : -1.0;
+                double cycFrame = (frames > 0 && d.CyclesOk) ? ((double)d.CyclesDelta / frames) : -1.0;
+                string safeStateStart = (d.StateStart ?? "Unknown").Replace("\"", "'");
+                string safeStateEnd = (d.StateEnd ?? "Unknown").Replace("\"", "'");
+                string safeWait = (d.WaitReasonEnd ?? "").Replace("\"", "'");
+                string comma = (i < emit - 1) ? "," : "";
+                json.AppendLine(
+                    "    {\"tid\":" + d.ThreadId +
+                    ",\"is_main\":" + (d.IsMain ? "true" : "false") +
+                    ",\"existed_both\":" + (d.ExistedBoth ? "true" : "false") +
+                    ",\"tid_reused\":" + (d.TidReused ? "true" : "false") +
+                    ",\"delta_known\":" + (d.DeltaKnown ? "true" : "false") +
+                    ",\"user_ms\":" + (d.DeltaKnown ? d.UserMs : -1.0).ToString("F3", ci) +
+                    ",\"kernel_ms\":" + (d.DeltaKnown ? d.KernelMs : -1.0).ToString("F3", ci) +
+                    ",\"total_ms\":" + (d.DeltaKnown ? d.TotalMs : -1.0).ToString("F3", ci) +
+                    ",\"cpu_ms_frame\":" + msFrame.ToString("F3", ci) +
+                    ",\"cycles_frame\":" + cycFrame.ToString("F0", ci) +
+                    ",\"pct_of_wall\":" + pctWall.ToString("F2", ci) +
+                    ",\"state_start\":\"" + safeStateStart +
+                    "\",\"state_end\":\"" + safeStateEnd +
+                    "\",\"wait_reason_end\":\"" + safeWait + "\"}" + comma);
+            }
+            json.AppendLine("  ],");
         }
 
         private static void WriteDrawCallDataJson(StringBuilder json, CultureInfo ci)

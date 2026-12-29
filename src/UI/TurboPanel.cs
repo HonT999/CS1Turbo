@@ -177,6 +177,8 @@ namespace CS1Turbo.UI
             if (b != cfg.EnableFastFrustumCull) { cfg.EnableFastFrustumCull = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableTreeAtlasThrottle, "Tree Atlas Redraw Deadzone (1 deg cam / 2 deg sun, restart)");
             if (b != cfg.EnableTreeAtlasThrottle) { cfg.EnableTreeAtlasThrottle = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableBuildingPropsCache, "Building Props Cache [Experimental] (restart)");
+            if (b != cfg.EnableBuildingPropsCache) { cfg.EnableBuildingPropsCache = b; phaseAChanged = true; }
             if (phaseAChanged)
             {
                 cfg.Save();

@@ -31,6 +31,7 @@ namespace CS1Turbo
         public int UiGc = -1; // -1 = keep config, 0 = off, 1 = on
         public int FastFrustum = -1;
         public int TreeAtlas = -1;
+        public int BuildingPropsCache = -1;
 
         public void ApplyPhaseAOverrides(TurboConfig cfg)
         {
@@ -38,12 +39,13 @@ namespace CS1Turbo
             if (UiGc == 0 || UiGc == 1) cfg.EnableUiGcReduction = UiGc == 1;
             if (FastFrustum == 0 || FastFrustum == 1) cfg.EnableFastFrustumCull = FastFrustum == 1;
             if (TreeAtlas == 0 || TreeAtlas == 1) cfg.EnableTreeAtlasThrottle = TreeAtlas == 1;
+            if (BuildingPropsCache == 0 || BuildingPropsCache == 1) cfg.EnableBuildingPropsCache = BuildingPropsCache == 1;
         }
 
         public static void ApplyStartupOverrides(TurboConfig cfg)
         {
             BenchRequest req = TryLoad();
-            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1)) return;
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1)) return;
             // Restart-required patches must see the scenario before installation.
             // Keep these overrides in memory; never save the benchmark config.
             cfg.Enabled = req.TurboEnabled;
@@ -82,6 +84,7 @@ namespace CS1Turbo
                 req.UiGc = GetOptionalToggle(raw, "uiGc");
                 req.FastFrustum = GetOptionalToggle(raw, "fastFrustum");
                 req.TreeAtlas = GetOptionalToggle(raw, "treeAtlas");
+                req.BuildingPropsCache = GetOptionalToggle(raw, "buildingPropsCache");
                 return req;
             }
             catch (Exception ex)
@@ -220,6 +223,7 @@ namespace CS1Turbo
             UiGcOptimizer.UpdateConfig(cfg);
             FastFrustumCull.UpdateConfig(cfg);
             TreeAtlasThrottle.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.BuildingPropsCache.UpdateConfig(cfg);
             if (!req.TurboEnabled)
             {
                 gpu.RestoreVanilla();

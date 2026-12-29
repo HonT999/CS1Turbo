@@ -66,13 +66,14 @@ if ($BuildAndRun) {
         Write-Host @"
 No Unity 5.x license file (Unity_v5*.ulf) found in C:\ProgramData\Unity.
 Note: Modern Unity Hub 4.x writes Unity_lic.ulf, which Unity 5.6.7f1 does NOT accept.
+Unity 5.6.7f1 does NOT support -createManualActivationFile / -manualLicenseFile CLI flags (added in Unity 2018.3).
 To activate Unity 5.6.7f1 officially (including accounts created via Google SSO):
-  Option A (GUI): Open $unityExe once directly and sign in / activate Unity Personal.
-  Option B (Official Manual Activation):
-    1. "$unityExe" -batchmode -createManualActivationFile -quit
-    2. Upload the generated Unity_v5.x.alf at https://license.unity3d.com/manual (sign in with Unity/Google ID)
-    3. Download the returned Unity_v5.x.ulf
-    4. "$unityExe" -batchmode -manualLicenseFile "<path-to-Unity_v5.x.ulf>" -quit
+  Path A (GUI Login): Run "$unityExe" interactively, sign in with your Unity ID
+    (for Google SSO accounts, set a Unity ID password at https://id.unity.com if prompted),
+    and activate Unity Personal.
+  Path B (GUI Manual Activation): In "$unityExe" choose Manual Activation -> Save License Request
+    (Unity_v5.x.alf), upload at https://license.unity3d.com/manual (note: offline .ulf issuance for
+    Unity Personal may be restricted on the portal), then Manual Activation -> Load License.
   Then re-run: .\scripts\SetupUnity567Lab.ps1 -BuildAndRun
 "@ -ForegroundColor Yellow
         throw 'Unity 5.x license activation required before batchmode build.'
