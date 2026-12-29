@@ -1,6 +1,6 @@
 # CS1 Turbo v1.3 — Step 3.3: `VehicleLodInstancer` (`DrawMeshInstancedIndirect`)
 
-Status: **Live Smoke `67f715b2ec94` PASSED & shader specular polished — awaiting single-launch A/B Benchmark** (opt-in `EnableVehicleLodInstancer = false`, default OFF across all presets, `SafeMode`, and Full Rollback).
+Status: **VERIFIED PASS (opt-in OFF, single-launch A/B `003c9ac8bcb5`)** — default OFF across all presets, `SafeMode`, and Full Rollback.
 
 Target: Break **`GpuActive < 18.0 ms`** (from `19.48 ms` in `TI+BPC+NLC+NNO`) and eliminate `~5,618–8,600` vanilla 16-vehicle LOD buffer overflows without visible visual regression.
 
@@ -85,14 +85,37 @@ Run in `benchmarks/backup/VehicleLodSmoke/67f715b2ec94` (Dense Center, single la
 
 ---
 
-## 5. Next Live Validation Commands
+## 5. Single-Launch A/B Benchmark Results (`003c9ac8bcb5`)
 
-### Step 3.3d-2 — Single-Launch A/B Benchmark (Validates Polished Shader + PresentMon Metrics)
-Compares `BASE` (`TI+BPC+NLC+NNO, SSC=0`) vs `VLI` (`+VehicleLodInstancer`) with frozen Day/Night screenshots and 13-col VRAM telemetry:
+Run in `benchmarks/backup/VehicleLodAB/003c9ac8bcb5` (Dense Center, single launch, `MaximumQuality + CrispNordic`, LS OFF, 10 s warmup + 30 s active 1× PresentMon + 13-col VRAM telemetry; `BASE`: `TI+BPC+NLC+NNO, SSC=0` vs `VLI`: `+VehicleLodInstancer`):
 
-```powershell
-Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchVehicleLodInstancer130.ps1 -Run -CaptureScreenshots
-```
+| Metric | BASE | BASE+VLI | Delta | Pct |
+| --- | ---: | ---: | ---: | ---: |
+| **FPS** | `34.78` | **`36.13`** | **`+1.35`** | **`+3.9%`** |
+| **FpsNoGc** | `34.78` | **`36.26`** | **`+1.48`** | **`+4.3%`** |
+| **FrameTimeMs** | `28.75` | **`27.68`** | **`-1.07`** | **`-3.7%`** |
+| **P50ms** | `27.69` | **`26.58`** | **`-1.11`** | **`-4.0%`** |
+| **P99ms** | `47.87` | **`41.81`** | **`-6.06`** | **`-12.7%`** |
+| **P999ms** | `59.72` | **`53.45`** | **`-6.27`** | **`-10.5%`** |
+| **Low1 / Low01** | `18.73 / 15.68` | `18.49 / 10.53` | `-0.24 / -5.15` | `-1.3% / -32.8%` |
+| **Over33** | `126` | **`87`** | **`-39`** | **`-31.0%`** |
+| **GpuActiveMs** | `19.40` | **`18.73`** | **`-0.67`** | **`-3.5%`** |
+| **GpuSpanMs / GpuBubbleMs** | `28.74 / 9.34` | `27.67 / 8.94` | `-1.07 / -0.40` | `-3.7% / -4.3%` |
+| **MainCpuCyclesM** | `101.79` | **`97.64`** | **`-4.15`** | **`-4.1%`** |
+| **MainCpuExecMs** | `11.39` | **`10.35`** | **`-1.04`** | **`-9.1%`** |
+| **OsNonMainCpuMs** | `28.23` | **`24.24`** | **`-3.99`** | **`-14.1%`** |
+| **Unity RenderThread (`Cities.exe+0x6E1E40`)** | `4.861` | **`2.702`** | **`-2.159`** | **`-44.4%`** |
+| **VehicleMgrEndMs** | `2.0199` | **`1.9250`** | **`-0.0949`** | **`-4.7%`** |
+| **VehRealSubmissions** | `107` | **`66`** | **`-41`** | **`-38.3%`** |
+| **RealSubmissions (snapshot)** | `1,333` | `1,420`* | `+87`* | `+6.5%`* |
+| **VliLodInstances / Batches / OverflowsElim** | `0 / 0 / 0` | **`930 / 34 / 46`** | — | — |
+| **VliFallbacks / flush_errors** | `0 / 0` | **`0 / 0`** | — | — |
+| **TopSpikeMs (GcGen0Delta)** | `69.30 (0)` | `142.24 (1)` | `+72.94` | Boehm GC** |
+| **AdapterDedAvgMB / CitiesLocalAvgMB** | `3890.8 / 1993.8` | `3882.9 / 1998.1` | `-7.9 / +4.3` | `-0.2% / +0.2%` |
+| **CitiesEvictedAvgMB / SharedAvgMB / CopyMax** | `249.5 / 66.3 / 0.0%` | `228.8 / 66.3 / 0.0%` | `-20.7 / 0.0 / 0.0%` | `-8.3%` |
 
-*(Append `-IncludeOutskirts` to also capture the saved Outskirts pose in the same launch.)*
+- *\*Total `RealSubmissions 1,333 → 1,420` reflects only a 1-frame end-of-capture offscreen `TreeManager` atlas update (`15 → 150`, runs roughly every 5 frames). Excluding that snapshot artifact, main-camera submissions dropped `1,333 → 1,285` (`-48`).*
+- *\*\*`Low01` (`15.68 → 10.53`) and `TopSpikeMs` (`69.30 → 142.24 ms`) reflect `1` periodic Boehm Gen0/2 GC pause in `DC_VLI` (frame `1010`) vs `0` in `DC_BASE`.*
+- **`NetLaneCache` (`0e61aa4`) live-verified healthy:** `cached_lanes=2,960` and `cached_entries=3,273` stayed flat across both 30 s arms, `evictions_delta=0`, `98.5%` hit rate (`1,540,904` / `1,450,486` hits; `23,392` / `22,826` watched-flag traffic-light transitions overwritten in place).
+- **Visual parity (after shader polish):** `DC VisualDiff(day=1.7357, night=0.6056)`. 4× crop pixel delta (`nGt45`) dropped sharply vs pre-polish smoke: `ParkBR DAY 1,447 → 787`, `ParkBR NIGHT 38 → 8`, `Road DAY 376 → 143`, `Road NIGHT 139 → 79`, `ParkBL DAY 1,893 → 1,095`. Dark glass and vehicle paint visually match vanilla Day & Night.
+- **Verdict:** **PASS** (kept opt-in `EnableVehicleLodInstancer = false` default OFF). Next step: **Step 3.4 — `BuildingLodInstancer`** (`203.5` LOD draws → `105.4` unique prefabs = `~98` draws saved, `1,094` overflows/30 s, `621/685 = 90.7%` `Custom/Buildings/Building/Default`), targeting `GpuActive < 18.0 ms`.
