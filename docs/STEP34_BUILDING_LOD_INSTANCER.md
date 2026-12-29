@@ -1,7 +1,7 @@
 # CS1 Turbo v1.3 — Step 3.4: `BuildingLodInstancer`
 
 **Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`)  
-**Status:** Steps **3.4a–3.4d COMPLETE**, Smoke #1 (`640127fad023`) **VALID**, A/B #1 (`4fd1c156732c`, camera drifted in last 10 s) **VALID** + DXT1 5-bit night fix & `InitialPerPrefab=16` rebuilt & lab-verified — awaiting clean locked-camera A/B benchmark (`BenchBuildingLodInstancer130.ps1`).  
+**Status:** **`HOLD` (opt-in experimental OFF)** — clean single-launch A/B #2 (`89c0ad631846`) verified visuals & RenderThread/submission reduction, but net `FPS −2.8%` / `GpuActive +0.52 ms` due to low `10.4` insts/batch ratio across `100` prefabs (`200` buffer uploads/frame for `91` saved draws + `PREPASSBASE` overhead). Do NOT integrate into standard build unless refactored.  
 **Default:** **OFF** (`EnableBuildingLodInstancer = false`), opt-in experimental toggle, reset on `ApplyProfile` / `ApplyVisualPreset` / `SafeMode` / `FullRollbackToVanilla`.
 
 ---
@@ -84,9 +84,35 @@
   - **Night bug caught & fixed (`B96A3EA3...`):** `NIGHT_LOD Shaded 43.2 → 101.3 (2.346×)`, `Lit 123.3 → 138.6 (1.125×)`. Root cause verified in `BuildingManager.<InitRenderDataImpl>c__Iterator1` IL: `m_lodAciAtlas` is **`DXT1`** (5-bit Blue channel, step `0.0323`), so neutral `192/255 = 0.753` quantizes to `23/31` or **`24/31 = 0.7742` (`|Δ| = 0.0212 > 0.016`)**, lighting up neutral unlit walls. Fixed via `smoothstep(0.065, 0.14, abs(illum - 0.753))`, neon threshold `0.04`, floor `0.50`, multiplier `1.55`. Also lowered `InitialPerPrefab` `32 → 16`.
   - Post-fix verification: `V13Step34Checks`, `V13Step33Checks`, `V123Checks` ALL PASS (`exit 0`).
 
-### Live Clean Locked-Camera A/B Benchmark (run NEXT, in elevated PowerShell)
+### Live Clean Locked-Camera A/B #2 Results (`89c0ad631846`, 30 s 1× Dense Center, bundle `B96A3EA3...`)
+- **Verdict:** **`HOLD` (opt-in experimental OFF)** — visuals PASS (DXT1 glowing walls completely eliminated), submissions & RenderThread dropped, **but net FPS regressed `−2.8%` (`GpuActive +0.52 ms`)**.
+- **Unfiltered metrics (`BASE = TI+BPC+NLC+NNO+VLI, SSC=0, BLI=0` vs `+BLI`):**
+  - `FPS`: **`33.29 → 32.36` (`−0.93`, `−2.8%`)** | `FrameTime`: `30.04 → 30.91 ms` (`+0.87 ms`) | `P50`: `28.34 → 29.92 ms` (`+5.6%`)
+  - `P99`: `48.01 → 44.27 ms` (`−7.8%`) | `P99.9`: `234.79 → 148.50 ms` | `Low1`: `14.17 → 17.64` | `Low01`: `4.26 → 6.73` | `Over33`: `193 → 267` (`+38.3%`)
+  - `GpuActive`: **`18.73 → 19.25 ms` (`+0.52 ms`, `+2.8%`)** | `GpuSpan`: `30.04 → 30.88 ms` | `GpuBubble`: `11.31 → 11.64 ms` | `PresentApi`: `0.89 → 1.00 ms`
+  - `MainCpuCycles`: `105.87M → 109.03M` (`+3.0%`) | `MainCpuExec`: `10.25 → 12.39 ms` (`+20.9%`) | `MainWait`: `20.06 → 18.67 ms` | `OsNonMainCpu`: `18.80 → 20.45 ms`
+  - **OS Threads:** Unity RenderThread (`Cities.exe+0x6E1E40`): **`4.816 → 4.173 ms` (`−13.4%`)** | AMD driver (`amdxx64.dll+0xDA7D30`): **`1.843 → 2.039 ms` (`+0.20 ms`, `+10.6%`)** | `Camera.main`: `8.0416 → 7.5643 ms` (`−5.9%`) | `BuildingMgrEnd`: `4.123 → 4.265 ms` (`+3.4%`)
+  - **Submissions & instancing:** `BldRealSubmissions 398 → 307 (−91, −22.9%)` | `RealSubmissions 1,289 → 1,197 (−92, −7.1%)` | `lod_batches=100` | `lod_instances=1,037` | `overflows_eliminated=96` | `fallbacks=15`
+  - **VRAM:** `AdapterDed 3862.5 → 3851.7 MB` | `CitiesLocal 1559.5 → 1573.8 MB` | `CitiesEvicted 674.7 → 653.2 MB` | `CitiesShared 62.7 MB` flat | `CitiesCopyMax 0%`
+- **GC-separated metrics:** `FpsNoGc`: **`33.52 → 32.48` (`−1.04`, `−3.1%`)** | `GcGen0Delta`: `1 → 1` (symmetric!) | `TopSpikeMs`: `242.80 → 153.79 ms`
+- **Visual audit PASS:** `DC VisualDiff(day=2.1009, night=1.4077)`. `DAY_LOD`: `Shaded 42.4 → 44.3 (1.046×)`, `Lit 120.3 → 118.3 (0.984×)`. `NIGHT_LOD`: **`Shaded 44.1 → 42.5 (0.964×)`** (DXT1 `24/31` glowing walls completely gone!), `Lit 128.2 → 98.0 (0.765×)`.
+
+### Why `HOLD` — Instancing Efficiency Comparison
+
+| Instancer | Instances | Batches | Avg insts/batch | Saved draws | `GpuActive` delta | `FPS` delta | Status |
+|---|---|---|---|---|---|---|---|
+| `TreeInstancer` | `2,803` | `15` | **`187`** | `−255 (−94.4%)` | **`−1.76 ms`** | **`+8.4%`** | **PASS** |
+| `VehicleLodInstancer` | `930` | `34` | **`27.4`** | `−41 (−38.3%)` | **`−0.67 ms`** | **`+3.9%`** | **PASS** |
+| `BuildingLodInstancer` | `1,037` | `100` | **`10.4`** | `−91 (−22.9%)` | **`+0.52 ms`** | **`−2.8%`** | **HOLD** |
+
+- **Root cause:** With `~10.4` buildings/prefab across `100` prefabs, `BuildingLodInstancer` performs **`200` `ComputeBuffer.SetData` uploads/frame** (vertex + indirect args per prefab, Unity 5.6 lacks partial `SetData`) plus `100` indirect shader binds and full `EvaluateBuilding` inside `PREPASSBASE` (where only normal + smoothness are needed) — outweighing the `91` saved draw calls.
+- **If revisited later (3 levers):**
+  1. **Overflow-only gate:** only instance prefabs with `> 8` buildings/frame (leaving small `1–8` batches in vanilla's existing single combined draw with zero upload overhead).
+  2. **Single shared `StructuredBuffer`:** 1 upload/frame + `baseInstance` offset instead of `100` separate `ComputeBuffer`/`ArgsBuffer` uploads.
+  3. **Lean `PREPASSBASE`:** skip albedo/damage/emission evaluation in G-buffer normal+smoothness pass.
+
+### Reproduce A/B Benchmark (elevated PowerShell)
 ```powershell
 Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchBuildingLodInstancer130.ps1 -Run -CaptureScreenshots
 ```
-Baseline = `BPC=1 TI=2 ALLSRC=1 SSC=0 NLC=1 NNO=1 VLI=1 BLI=0`; toggles only `BLI=1`. Reports both complete unfiltered metrics and GC-separated metrics (`FpsNoGc`, `GcGen0Delta`, `TopSpikeMs`) and captures DXT1-safe frozen Day/Night screenshots.
