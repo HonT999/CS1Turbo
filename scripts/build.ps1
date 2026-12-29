@@ -1,7 +1,6 @@
 param(
     [switch]$NoDeploy,
     [switch]$SpikeDiag,
-    [switch]$AllocDiag,
     [switch]$Isolated
 )
 $ErrorActionPreference = 'Stop'
@@ -15,7 +14,6 @@ $harmonyDll = "$localMods\Harmony\CitiesHarmony.Harmony.dll"
 $outDir = "$proj\build"
 $defines = @()
 if ($SpikeDiag) { $defines += 'SPIKE_DIAG' }
-if ($AllocDiag) { $defines += 'ALLOC_DIAG' }
 if ($Isolated -or $defines.Count) {
     $NoDeploy = $true
     $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
