@@ -543,6 +543,12 @@ $lodShCode = (($lodShTxt -split "`r?`n") | Where-Object { $_ -notmatch '^\s*//' 
 if ($lodShCode -match '_ShadowMatrix') {
     throw 'CS1Turbo_TreeLodIndirect.shader must NOT reference _ShadowMatrix (not bound on CS1 m_lodMaterial)!'
 }
+if ($lodShCode -match '1\.0\s*-\s*xyca\.b') {
+    throw 'CS1Turbo_TreeLodIndirect.shader must use straight colorMask = xyca.b (not 1.0 - xyca.b)!'
+}
+if ($lodShCode -notmatch 'backPush') {
+    throw 'CS1Turbo_TreeLodIndirect.shader SHADOWCASTER must include backPush offset to avoid flat-quad self-shadowing!'
+}
 $resetFn.Invoke($null, @()) | Out-Null
 Write-Output 'TreeInstancer unit & invariant tests: PASS (4 state invariants, bypass/overflow/zero-loss, Near-only, DMI 500-chunk, AllSources pre/in-TM + camera isolation + AssetEditor + aborted-frame reset, BPC/NetAnarchy IL compat, GammaToLinear cubic parity, LOD shader contract, ext stats, idempotent release, 3-error trip)'
 

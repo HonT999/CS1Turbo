@@ -526,7 +526,7 @@ public class InstancingLabRunner : MonoBehaviour
 
             // Straight-alpha billboard atlas textures matching CS1's TreeManager render textures:
             // Diffuse: RGB tree crown (green) & trunk (brown), A = 255
-            // XYCA: RG = neutral normal (128,128), B = 0 foliage / 255 trunk (inv colorMask), A = straight alpha
+            // XYCA: RG = neutral normal (128,128), B = 255 foliage / 0 trunk (straight colorMask), A = straight alpha
             // ShadowA: A = straight alpha silhouette
             _tbLodDiffuseTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
             _tbLodXycaTex = new Texture2D(64, 64, TextureFormat.RGBA32, true);
@@ -551,19 +551,19 @@ public class InstancingLabRunner : MonoBehaviour
                     {
                         bool light = ((x / 4) + (y / 4)) % 2 == 0;
                         ldPx[y * 64 + x] = light ? new Color32(76, 146, 54, 255) : new Color32(50, 108, 40, 255);
-                        lxPx[y * 64 + x] = new Color32(128, 128, 0, 255);
+                        lxPx[y * 64 + x] = new Color32(128, 128, 255, 255);
                         lsPx[y * 64 + x] = new Color32(255, 255, 255, 255);
                     }
                     else if (inTrunk)
                     {
                         ldPx[y * 64 + x] = new Color32(98, 70, 48, 255);
-                        lxPx[y * 64 + x] = new Color32(128, 128, 255, 255);
+                        lxPx[y * 64 + x] = new Color32(128, 128, 0, 255);
                         lsPx[y * 64 + x] = new Color32(255, 255, 255, 255);
                     }
                     else
                     {
                         ldPx[y * 64 + x] = new Color32(0, 0, 0, 0);
-                        lxPx[y * 64 + x] = new Color32(128, 128, 255, opaque ? (byte)255 : (byte)0);
+                        lxPx[y * 64 + x] = new Color32(128, 128, 0, opaque ? (byte)255 : (byte)0);
                         lsPx[y * 64 + x] = new Color32(0, 0, 0, 0);
                     }
                 }

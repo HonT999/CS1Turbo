@@ -5,7 +5,10 @@
 //   - TEXCOORD1 holds corner offsets (m_renderUv0B..3B).
 //   - POSITION = (corner.x, m_center.y + corner.y, 0), so centerOffsetY = v.vertex.y - v.uv1.y.
 //   - Camera passes use straight alpha (_XYCAMap.a when _HasXycaMap > 0.5, else _MainTex.a).
-//   - ShadowCaster uses _ShadowAMap.a when _HasShadowAMap > 0.5, else _XYCAMap.a / _MainTex.a.
+//   - Live CS1 m_renderXycaTexture.b stores straight colorMask (~1.0 foliage, ~0.0 bark; verified via
+//     LOD ATLAS DIAG: meanB=0.21 vs meanA=0.23), unlike Near disk _XYCAMap.b which is inverted.
+//   - ShadowCaster uses _ShadowAMap.a when _HasShadowAMap > 0.5, else _XYCAMap.a / _MainTex.a, and
+//     offsets the billboard plane along -wNrm (-UNITY_MATRIX_V[2].xyz, backPush) to prevent flat-quad self-shadowing in DeferredLighting.
 //   - View matrix row 2 (+UNITY_MATRIX_V[2].xyz) points toward the camera in Unity OpenGL view space.
 // No vanilla or third-party shader source copied.
 Shader "CS1Turbo/TreeLodInstancedIndirect"
@@ -13,7 +16,7 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
     Properties
     {
         _MainTex ("Atlas Diffuse (RGB/A)", 2D) = "white" {}
-        _XYCAMap ("Atlas XYCA (Normal XY / InvColorMask / Alpha)", 2D) = "bump" {}
+        _XYCAMap ("Atlas XYCA (Normal XY / ColorMask / Alpha)", 2D) = "bump" {}
         _HasXycaMap ("Has XYCA Map", Float) = 0
         _ShadowAMap ("Atlas Shadow (A)", 2D) = "white" {}
         _HasShadowAMap ("Has ShadowA Map", Float) = 0
@@ -198,7 +201,7 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
                 float useFlat = max(1.0 - step(0.5, _HasXycaMap), max(step(1.92, sumRg), 1.0 - step(0.04, sumRg)));
                 wn = normalize(lerp(wn, i.camFront, useFlat));
 
-                float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
+                float colorMask = (_HasXycaMap > 0.5) ? xyca.b : 1.0;
                 float instLum = dot(i.instCol, float3(0.299, 0.587, 0.114));
                 fixed3 tint = lerp(fixed3(instLum, instLum, instLum), i.instCol, colorMask);
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(-0.5, 0.2, i.ruinedCornerNorm.y)), 1.0, saturate(i.ruinedCornerNorm.x));
@@ -311,7 +314,7 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
                 float useFlat = max(1.0 - step(0.5, _HasXycaMap), max(step(1.92, sumRg), 1.0 - step(0.04, sumRg)));
                 wn = normalize(lerp(wn, i.camFront, useFlat));
 
-                float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
+                float colorMask = (_HasXycaMap > 0.5) ? xyca.b : 1.0;
                 float instLum = dot(i.instCol, float3(0.299, 0.587, 0.114));
                 fixed3 tint = lerp(fixed3(instLum, instLum, instLum), i.instCol, colorMask);
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(-0.5, 0.2, i.ruinedCornerNorm.y)), 1.0, saturate(i.ruinedCornerNorm.x));
@@ -417,7 +420,7 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
                 float useFlat = max(1.0 - step(0.5, _HasXycaMap), max(step(1.92, sumRg), 1.0 - step(0.04, sumRg)));
                 wn = normalize(lerp(wn, i.camFront, useFlat));
 
-                float colorMask = (_HasXycaMap > 0.5) ? (1.0 - xyca.b) : 1.0;
+                float colorMask = (_HasXycaMap > 0.5) ? xyca.b : 1.0;
                 float instLum = dot(i.instCol, float3(0.299, 0.587, 0.114));
                 fixed3 tint = lerp(fixed3(instLum, instLum, instLum), i.instCol, colorMask);
                 float rootAO = lerp(lerp(0.90, 1.0, smoothstep(-0.5, 0.2, i.ruinedCornerNorm.y)), 1.0, saturate(i.ruinedCornerNorm.x));
@@ -498,10 +501,11 @@ Shader "CS1Turbo/TreeLodInstancedIndirect"
                     o.vec = wPos - _LightPositionRange.xyz;
                     o.pos = mul(UNITY_MATRIX_VP, float4(wPos, 1.0));
                 #else
-                    float4 wp = float4(wPos, 1.0);
+                    float backPush = max(abs(corner.x), abs(corner.y) * 0.65) * inst.posScale.w;
+                    float4 wp = float4(wPos - wNrm * backPush, 1.0);
                     if (unity_LightShadowBias.z != 0.0)
                     {
-                        float3 lDir = normalize(UnityWorldSpaceLightDir(wPos));
+                        float3 lDir = normalize(UnityWorldSpaceLightDir(wp.xyz));
                         float shadowCos = dot(wNrm, lDir);
                         float shadowSine = sqrt(max(0.0, 1.0 - shadowCos * shadowCos));
                         wp.xyz -= wNrm * (unity_LightShadowBias.z * shadowSine);

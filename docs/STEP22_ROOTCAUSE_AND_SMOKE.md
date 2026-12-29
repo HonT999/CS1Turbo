@@ -284,3 +284,42 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\SmokeTre
 ```
 
 Only after this short smoke test confirms visual parity (day & night) and real `TreeManager` LOD collapse (`~173 -> ~9`) should we run a full 45s `BenchTreeInstancer130.ps1` A/B benchmark.
+
+## 12. Step 6 Live Result — Dense Center Near+LOD Smoke (`d86a99ae1713`) & LOD Visual Polish
+
+### Live 15s Smoke Result (`benchmarks/backup/TreeInstancerSmoke/d86a99ae1713`, `AllSources=True`, `Near+LOD`)
+- **Validation:** `VALID` (`backend=Indirect`, `patched=true`, `enabled=true`, `lod_enabled=true`, `all_sources_enabled=true`, `flush_errors=0`, `tripped=false`).
+- **Prefab Eligibility & Submission Collapse:**
+  - `9/9` prefabs Near+LOD eligible (`0` rejected): `Tree2variant`, `Bush01`, `Alder01`, `Tree3variant`, `Beech01low`, `Bush02`, `CherryTree01`, `Flower Tree 04` (+ 9th prefab).
+  - **Near:** `98` trees (`pre_tm=98, in_tm=0`) -> **`6`** Indirect draws (`TreeManager.default`: `98 -> 6`).
+  - **LOD:** `2,705` trees (`pre_tm=2270, in_tm=435`) -> **`9`** Indirect draws (`TreeManager.lod`: `174 -> 9`).
+  - **`TreeManager.real_submissions`:** **`272 -> 15` (`-94.5%`)**; **`total_real_submissions`:** **`1694 -> 1432` (`-15.5%`)**; **`vanilla_fallbacks = 0`** across all 10 reason buckets.
+  - `exit.txt`: `SMOKE_OFF exit -1073741819`, `SMOKE_ON exit -1073741819` (same third-party unload crash in both arms).
+- **15s PresentMon (`468` vs `513` frames) & `-RenderDiag` (`482` vs `528` frames):** *(short smoke; confirm in formal 45s A/B)*
+  - **FPS:** **`31.30 -> 34.36 FPS` (`+3.06` / `+9.8%`)**
+  - **Frame Time:** **`31.95 -> 29.10 ms` (`-2.85 ms` / `-8.9%`)**
+  - **GpuActive:** **`21.61 -> 19.53 ms` (`-2.08 ms` / `-9.6%`)**
+  - **P99 Frame Time:** **`48.12 -> 43.68 ms` (`-4.44 ms` / `-9.2%`)**; **1% Low:** **`19.43 -> 20.26`** (`+4.3%`)
+  - **`Camera.main(PreCull..Post)`:** **`9.0220 -> 7.4587 ms` (`-1.56 ms` / `-17.3%`)**
+  - **`MainCpuExecMs`:** **`22.530 -> 19.176 ms` (`-3.35 ms` / `-14.9%`)**
+  - **`ProcAllThreadsCpuMs`:** **`57.346 -> 44.004 ms` (`-13.34 ms` / `-23.3%`)**
+  - **`OsNonMainCpuMs`:** **`34.686 -> 24.680 ms` (`-10.01 ms` / `-28.9%`)** (`top_non_main`: `16.565 -> 14.915 ms`)
+  - **`BuildingAI.RenderProps`:** `3.1124 -> 2.5302 ms` (`-18.7%`); **`TreeManager.BeginRendering`:** `0.5234 -> 0.3490 ms`; **`TreeManager.EndRendering`:** `0.4336 -> 0.3376 ms` (`-22.1%`).
+
+### Visual Inspection & 2 Subtle LOD Fixes (`VisualDiff(day=3.29, night=1.25)`)
+1. **Straight `colorMask = xyca.b` (pink cherry/flower LOD tint):**
+   - `LOD ATLAS DIAG` (`SMOKE_ON` `15:00:28`): `diffuse=[512x512 meanRGBA=(0.01,0.01,0.01,0.18) alphaGt0.5=18.0%], xyca=[512x512 meanRGBA=(0.13,0.21,0.21,0.23) alphaGt0.5=25.4%], shadow=[512x512 meanRGBA=(0.01,0.18,0.13,0.24) alphaGt0.5=26.2%]`.
+   - `xyca.meanB=0.21` vs `meanA=0.23` (`~0.91` on opaque pixels) proves CS1's `m_renderXycaTexture.b` stores **straight** `colorMask`, unlike disk Near `_XYCAMap.b` which is inverted. Previously `1.0 - xyca.b` desaturated pink cherry/flower LOD trees (`FlowerAvenueCurve DIFF_ONLY`: `OFF=(103.0, 84.4, 73.1)` -> `ON=(75.0, 59.7, 54.2)`; `GreenLODMidLeft DIFF_ONLY` B: `32.1 -> 43.8`).
+   - Fixed in all 3 lit passes (`PREPASSFINAL`, `DEFERRED`, `FORWARDBASE`) + `InstancingLabRunner.cs` `_tbLodXycaTex`.
+2. **`SHADOWCASTER` billboard `backPush` along view-space `-wNrm` (`-UNITY_MATRIX_V[2].xyz`):**
+   - Prevents flat billboard quads from self-shadowing in `DeferredLighting`. Note: an intermediate attempt using `-lDir` (`UnityWorldSpaceLightDir`) dropped `DeferredLighting` `avg_tree_lum` to `49.1` because `_WorldSpaceLightPos0` has the opposite sign in Unity `5.6.7f1` directional `SHADOWCASTER`. Switching to `-wNrm * backPush` is sign-guaranteed across all passes and restored full front-crown illumination while keeping ground shadows attached.
+- **Rebuilt bundle:** `assets/bundles/cs1turbo-trees-win.bundle` — **`22,780 B`**, SHA256 `960799CD4538689F5D4ADEE2F55F442BEB839D1E7172D07D0DEEB608D88E17F8` (`UNITY_EXIT=0`, `0` errors/warnings).
+- **RX 6500 XT lab check (`InstancingLab.exe`):** `tree_bundle_ok=True`, `loadAll(3/3_supported)`, `DeferredLighting` `avg_tree_lum=100.7` (`shadow_diff_pct=10.66%`, `frontCrown darkPx=2.3%` vs `Forward 2.4%`), `DeferredShading` `100.6`, `DeferredLightingHDR_Day` `101.5`, `DeferredLightingHDR_Night` `0.0`.
+- **Regression guards added** in `tests/V13Step22Checks.ps1`: disallow `1.0 - xyca.b` and require `backPush` in `CS1Turbo_TreeLodIndirect.shader`.
+
+### Next Live Test — Formal 45s Dense Center A/B (`-AllSources`, Day/Night Screenshots)
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchTreeInstancer130.ps1 -Run -AllSources -CaptureScreenshots
+```
