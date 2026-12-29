@@ -1,5 +1,7 @@
 param(
-    [switch]$NoDeploy
+    [switch]$NoDeploy,
+    [switch]$SpikeDiag,
+    [switch]$Isolated
 )
 $ErrorActionPreference = 'Stop'
 
@@ -10,6 +12,13 @@ $localMods = "$env:LOCALAPPDATA\Colossal Order\Cities_Skylines\Addons\Mods"
 $harmonyApi = "$localMods\CSM.ModSyncFix\CitiesHarmony.API.dll"
 $harmonyDll = "$localMods\Harmony\CitiesHarmony.Harmony.dll"
 $outDir = "$proj\build"
+$defines = @()
+if ($SpikeDiag) { $defines += 'SPIKE_DIAG' }
+if ($Isolated -or $defines.Count) {
+    $NoDeploy = $true
+    $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
+    $outDir = Join-Path $outDir "clean-123\$variant"
+}
 $outDll = "$outDir\CS1Turbo.dll"
 $deployDir = "$localMods\CS1Turbo"
 
@@ -39,6 +48,7 @@ $args = @(
     '/nostdlib+',
     '/warn:3'
 )
+if ($defines.Count) { $args += '/define:' + ($defines -join ';') }
 foreach ($r in $refs) { $args += "/reference:$r" }
 foreach ($s in $sources) { $args += $s }
 

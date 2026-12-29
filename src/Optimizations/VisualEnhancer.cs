@@ -294,7 +294,16 @@ namespace CS1Turbo.Optimizations
             _refreshTimer += dt;
             if (_refreshTimer < 0.5f) return; // 2 Hz guard against CS1 day/night loop overwriting shadowStrength/bloom
             _refreshTimer = 0f;
-            SafetyGuard.RunSafe("VisualEnhancer.Periodic", delegate
+            if (SafetyGuard.IsTripped("VisualEnhancer.Periodic")) return;
+            try
+            {
+                RefreshLighting(cfg);
+                SafetyGuard.RecordSuccess("VisualEnhancer.Periodic");
+            }
+            catch (Exception ex) { SafetyGuard.RecordError("VisualEnhancer.Periodic", ex); }
+        }
+
+        private void RefreshLighting(TurboConfig cfg)
             {
                 if (_hasSunLight && _sunLight != null)
                 {
@@ -302,7 +311,6 @@ namespace CS1Turbo.Optimizations
                         _sunLight.shadowStrength = cfg.VisualShadowStrength;
                 }
                 ApplySmartBloom(cfg);
-            });
         }
 
         private void RestoreLighting()

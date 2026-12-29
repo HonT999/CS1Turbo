@@ -403,7 +403,15 @@ namespace CS1Turbo.Optimizations
             if (cfg.LockShadowDistance && !ulodCompat) return;
             if (SafetyGuard.IsTripped("GpuOptimizer.Shadows")) return;
 
-            SafetyGuard.RunSafe("GpuOptimizer.Shadows", delegate
+            try
+            {
+                ApplyFrameShadows(cfg, ulodCompat);
+                SafetyGuard.RecordSuccess("GpuOptimizer.Shadows");
+            }
+            catch (Exception ex) { SafetyGuard.RecordError("GpuOptimizer.Shadows", ex); }
+        }
+
+        private void ApplyFrameShadows(TurboConfig cfg, bool ulodCompat)
             {
                 CameraController cc = CameraControllerRef.Get();
                 if (cc == null) return;
@@ -432,7 +440,6 @@ namespace CS1Turbo.Optimizations
                         if (wantCascades == 2) QualitySettings.shadowCascade2Split = cfg.ShadowCascade2Split;
                     }
                 }
-            });
         }
 
         private void ApplyPrefabLod(float buildMult, float treeMult, float propMult, float vehMult)

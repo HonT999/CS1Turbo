@@ -52,10 +52,10 @@ namespace CS1Turbo.UI
                     _cachedText = string.Format(
                         "FPS: {0:F1}  Avg: {1:F1}{2}\n" +
                         "1% Low: {3:F1}  0.1%: {4:F1}  FT: {5:F1}ms\n" +
-                        "Sim: {6:F2}ms ({7:F0} t/s)  Rnd: {8:F2}ms\n" +
+                        "Sim: {6:F2}ms ({7:F0} t/s)  Cam: {8:F2}ms\n" +
                         "DrawCalls: {9} (Def {10} / Lod {11} / Bat {12})\n" +
                         "CPU: {13}  GPU: {14}\n" +
-                        "RAM: {15:F0}MB  Heap: {16:F0}MB  GC: {17:F0}KB/s\n" +
+                        "RAM: {15:F0}MB  Heap: {16:F0}MB  Heap+: {17:F0}KB/s\n" +
                         "VRAM: {18}\n" +
                         "Shd: {19}c/{20:F0}m  Res: {21:F0}%  Adp: {22}\n" +
                         "Bottleneck: {23}{24}",

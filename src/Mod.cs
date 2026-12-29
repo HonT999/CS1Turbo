@@ -25,6 +25,7 @@ namespace CS1Turbo
             SafetyGuard.ResetAll();
             SafetyGuard.Log("Mod enabled. Loading config from " + TurboConfig.ConfigPath);
             CS1TurboRuntime.Config = TurboConfig.Load();
+            CS1TurboRuntime.RuntimeEnabled = true;
             HarmonyHelper.DoOnHarmonyReady(CS1TurboRuntime.InstallHarmony);
         }
 
@@ -103,6 +104,7 @@ namespace CS1Turbo
         public override void OnLevelLoaded(LoadMode mode)
         {
             base.OnLevelLoaded(mode);
+            if (!CS1TurboRuntime.RuntimeEnabled) return;
             if (mode != LoadMode.LoadGame && mode != LoadMode.NewGame && mode != LoadMode.NewGameFromScenario)
                 return;
 
@@ -115,7 +117,7 @@ namespace CS1Turbo
         public override void OnLevelUnloading()
         {
             base.OnLevelUnloading();
-            CS1TurboRuntime.OnGameLevelUnloading();
+            if (CS1TurboRuntime.RuntimeEnabled) CS1TurboRuntime.OnGameLevelUnloading();
         }
     }
 
@@ -132,6 +134,7 @@ namespace CS1Turbo
         public static AdaptiveQualityEngine Adaptive;
         public static BenchmarkRunner Benchmark;
         public static DynamicResolution DynRes;
+        internal static bool RuntimeEnabled;
         private static GameObject _hostObj;
         private static bool _harmonyPatched = false;
         private static bool _safeModeActive;
@@ -172,7 +175,7 @@ namespace CS1Turbo
 
         public static void InstallHarmony()
         {
-            if (_harmonyPatched) return;
+            if (!RuntimeEnabled || _harmonyPatched) return;
             SafetyGuard.RunSafe("Harmony.Init", delegate
             {
                 Config = Config ?? TurboConfig.Load();
@@ -209,19 +212,23 @@ namespace CS1Turbo
 
         public static void RemoveHarmony()
         {
-            FastFrustumCull.ResetSessionCache();
-            if (!_harmonyPatched || HarmonyInstance == null) return;
-            SafetyGuard.RunSafe("Harmony.Unpatch", delegate
+            RuntimeEnabled = false;
+            SafetyGuard.RunSafe("Restore.Host", delegate
             {
-                if (GpuOpt != null) GpuOpt.RestoreVanilla();
-                if (Visual != null) Visual.RestoreVanilla();
-                if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
-                if (DynRes != null) DynRes.ReleaseTarget();
-                if (Profiler != null) Profiler.DetachCameraCallbacks();
-                HarmonyInstance.UnpatchAll(HarmonyId);
-                TreeAtlasThrottle.ResetPatchState();
-                _harmonyPatched = false;
+                if (_hostObj == null) return;
+                // Destroy is deferred, stop callbacks immediately.
+                _hostObj.SetActive(false);
+                UnityEngine.Object.Destroy(_hostObj);
+                _hostObj = null;
             });
+            RestoreSession();
+            Benchmark = null;
+            // Partial installation can leave patches even when _harmonyPatched is false.
+            if (HarmonyInstance != null &&
+                !SafetyGuard.RunSafe("Harmony.Unpatch", delegate { HarmonyInstance.UnpatchAll(HarmonyId); })) return;
+            HarmonyInstance = null;
+            TreeAtlasThrottle.ResetPatchState();
+            _harmonyPatched = false;
         }
 
         private static void EnsureMenuWatcher()
@@ -268,15 +275,24 @@ namespace CS1Turbo
 
         public static void OnGameLevelUnloading()
         {
+#if SPIKE_DIAG
+            if (Profiler != null) Profiler.FlushSpikeDiagnostics("LevelUnloading");
+#endif
+            RestoreSession();
+            SafetyGuard.EndSessionCleanly();
+        }
+
+        private static void RestoreSession()
+        {
             UiGcOptimizer.ResetSessionCache();
             FastFrustumCull.ResetSessionCache();
-            if (Profiler != null) Profiler.DetachCameraCallbacks();
-            if (DynRes != null) { DynRes.ReleaseTarget(); DynRes = null; }
-            if (Visual != null) Visual.RestoreVanilla();
-            if (GpuOpt != null) GpuOpt.RestoreVanilla();
-            if (CpuOpt != null) CpuOpt.RestoreProcessPriority();
+            SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
+            SafetyGuard.RunSafe("Restore.Target", delegate { if (DynRes != null) DynRes.ReleaseTarget(); });
+            DynRes = null;
+            SafetyGuard.RunSafe("Restore.Visual", delegate { if (Visual != null) Visual.RestoreVanilla(); });
+            SafetyGuard.RunSafe("Restore.GPU", delegate { if (GpuOpt != null) GpuOpt.RestoreVanilla(); });
+            SafetyGuard.RunSafe("Restore.CPU", delegate { if (CpuOpt != null) CpuOpt.RestoreProcessPriority(); });
             CameraControllerRef.Clear();
-            SafetyGuard.EndSessionCleanly();
         }
 
         public static void FullRollbackToVanilla()
@@ -346,10 +362,15 @@ namespace CS1Turbo
     {
         private readonly TurboOverlay _overlay = new TurboOverlay();
         private readonly TurboPanel _panel = new TurboPanel();
+        private CS1TurboGuiBehaviour _gui;
 
         private void Awake()
         {
             CS1TurboRuntime.EnsureController(false);
+            _gui = gameObject.GetComponent<CS1TurboGuiBehaviour>();
+            if (_gui == null) _gui = gameObject.AddComponent<CS1TurboGuiBehaviour>();
+            _gui.Init(_overlay, _panel);
+            _gui.enabled = false;
         }
 
         private void Update()
@@ -359,6 +380,7 @@ namespace CS1Turbo
 
             if (!inGame)
             {
+                if (_gui != null && _gui.enabled) _gui.enabled = false;
                 if (CS1TurboRuntime.Benchmark != null)
                     CS1TurboRuntime.Benchmark.TryAutoLoadFromMenu(dt);
                 return;
@@ -378,8 +400,13 @@ namespace CS1Turbo
                 _panel.Visible = !_panel.Visible;
             }
 
+            bool showGui = CS1TurboRuntime.Config != null && (CS1TurboRuntime.Config.ShowOverlay || _panel.Visible);
+            if (_gui != null && _gui.enabled != showGui) _gui.enabled = showGui;
+            bool benchRunning = CS1TurboRuntime.Benchmark != null && CS1TurboRuntime.Benchmark.IsRunning;
+            bool needExtended = showGui || benchRunning;
+
             float resScale = CS1TurboRuntime.DynRes != null ? CS1TurboRuntime.DynRes.ActiveScale : 1.0f;
-            CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale);
+            CS1TurboRuntime.Profiler.OnFrameUpdate(CS1TurboRuntime.Config, resScale, needExtended);
             if (!CS1TurboRuntime.SafeModeActive) CS1TurboRuntime.GpuOpt.UpdatePerFrame(CS1TurboRuntime.Config);
             if (CS1TurboRuntime.Visual != null) CS1TurboRuntime.Visual.UpdatePeriodic(dt, CS1TurboRuntime.Config);
             CS1TurboRuntime.Adaptive.Update(dt, CS1TurboRuntime.Profiler.SmoothedFps, CS1TurboRuntime.Config, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.DynRes);
@@ -390,18 +417,34 @@ namespace CS1Turbo
         {
             SafetyGuard.EndSessionCleanly();
         }
+    }
+
+    public class CS1TurboGuiBehaviour : MonoBehaviour
+    {
+        private TurboOverlay _overlay;
+        private TurboPanel _panel;
+        private readonly System.Action _onPanelChanged = OnPanelChanged;
+
+        public void Init(TurboOverlay overlay, TurboPanel panel)
+        {
+            _overlay = overlay;
+            _panel = panel;
+        }
+
+        private static void OnPanelChanged()
+        {
+            if (CS1TurboRuntime.Config != null) CS1TurboRuntime.Config.Save();
+            CS1TurboRuntime.ApplyAll();
+        }
 
         private void OnGUI()
         {
+            if (_overlay == null || _panel == null || CS1TurboRuntime.Config == null || CS1TurboRuntime.Profiler == null) return;
             bool inGame = SimulationManager.exists && LoadingManager.exists && LoadingManager.instance.m_loadingComplete;
-            if (!inGame || CS1TurboRuntime.Config == null || CS1TurboRuntime.Profiler == null) return;
+            if (!inGame) return;
 
             _overlay.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.Adaptive, CS1TurboRuntime.Benchmark);
-            _panel.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.Adaptive, CS1TurboRuntime.DynRes, CS1TurboRuntime.Benchmark, delegate
-            {
-                CS1TurboRuntime.Config.Save();
-                CS1TurboRuntime.ApplyAll();
-            });
+            _panel.Draw(CS1TurboRuntime.Config, CS1TurboRuntime.Profiler, CS1TurboRuntime.GpuOpt, CS1TurboRuntime.Adaptive, CS1TurboRuntime.DynRes, CS1TurboRuntime.Benchmark, _onPanelChanged);
         }
     }
 }
