@@ -118,6 +118,12 @@ namespace CS1Turbo.Diagnostics
         private static long _startBpcMisses = 0;
         private static long _startBpcEvictions = 0;
         private static long _startBpcMismatches = 0;
+        private static long _startSscSkippedPropLod;
+        private static long _startSscKeptPropLod;
+        private static long _startSscSkippedCitizenLod;
+        private static long _startSscKeptCitizenLod;
+        private static long _startSscSkippedPropNearFlat;
+        private static long _startSscKeptPropNear;
 
         // Frame gap decomposition (wall-clock ticks)
         private static long _lastUpdateTicks = 0;
@@ -1057,6 +1063,29 @@ namespace CS1Turbo.Diagnostics
                     string rawPath = cmd.Substring(12).Trim().Trim('"');
                     SnapCameraPose(rawPath);
                 }
+                else if (cmd == "GET_SIM_STATE" || cmd == "READ_SIM")
+                {
+                    if (!SimulationManager.exists) WriteDone("ERROR SimulationManager unavailable");
+                    else
+                    {
+                        SimulationManager sm = SimulationManager.instance;
+                        WriteDone("SIM_STATE PAUSED=" + ((sm.SimulationPaused || sm.ForcedSimulationPaused) ? "1" : "0") +
+                            " SPEED=" + sm.SelectedSimulationSpeed.ToString(CultureInfo.InvariantCulture) +
+                            " FRAME=" + sm.m_currentFrameIndex.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                else if (cmd.StartsWith("SET_SPEED "))
+                {
+                    int speed;
+                    if (!SimulationManager.exists) WriteDone("ERROR SimulationManager unavailable");
+                    else if (!int.TryParse(cmd.Substring(10).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out speed) ||
+                        speed < 1 || speed > 3) WriteDone("ERROR SET_SPEED expected 1, 2 or 3");
+                    else
+                    {
+                        SimulationManager.instance.SelectedSimulationSpeed = speed;
+                        WriteDone("SET_SPEED " + speed.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
                 else if (cmd.StartsWith("SET_PAUSED "))
                 {
                     string arg = cmd.Substring(11).Trim();
@@ -1110,6 +1139,7 @@ namespace CS1Turbo.Diagnostics
             catch (Exception ex)
             {
                 SafetyGuard.LogError("RENDER_DIAG.PollControls", ex);
+                WriteDone("ERROR " + ex.Message);
             }
         }
 
@@ -1183,6 +1213,12 @@ namespace CS1Turbo.Diagnostics
             _startBpcMisses = BuildingPropsCache.CacheMisses;
             _startBpcEvictions = BuildingPropsCache.Evictions;
             _startBpcMismatches = BuildingPropsCache.FingerprintMismatches;
+            _startSscSkippedPropLod = SelectiveShadowCaster.SkippedPropLod;
+            _startSscKeptPropLod = SelectiveShadowCaster.KeptPropLod;
+            _startSscSkippedCitizenLod = SelectiveShadowCaster.SkippedCitizenLod;
+            _startSscKeptCitizenLod = SelectiveShadowCaster.KeptCitizenLod;
+            _startSscSkippedPropNearFlat = SelectiveShadowCaster.SkippedPropNearFlat;
+            _startSscKeptPropNear = SelectiveShadowCaster.KeptPropNear;
             _capturing = true;
         }
 
@@ -1391,6 +1427,8 @@ namespace CS1Turbo.Diagnostics
 
             // Opt-in GPU Tree Instancer snapshot (0 hot-path allocs)
             WriteTreeInstancerJson(json, ci);
+            json.AppendLine(",");
+            WriteSelectiveShadowCasterJson(json, ci);
 
             json.AppendLine("}");
 
@@ -1636,6 +1674,25 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("  },");
         }
 
+        private static void WriteSelectiveShadowCasterJson(StringBuilder json, CultureInfo ci)
+        {
+            long propLod = SelectiveShadowCaster.SkippedPropLod - _startSscSkippedPropLod;
+            long citizenLod = SelectiveShadowCaster.SkippedCitizenLod - _startSscSkippedCitizenLod;
+            long propNearFlat = SelectiveShadowCaster.SkippedPropNearFlat - _startSscSkippedPropNearFlat;
+            json.AppendLine("  \"selective_shadow_caster\": {");
+            json.AppendLine("    \"enabled\": " + (SelectiveShadowCaster.IsRuntimeEnabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (SelectiveShadowCaster.IsPatched ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (SelectiveShadowCaster.IsTripped ? "true" : "false") + ",");
+            json.AppendLine("    \"total_skipped\": " + (propLod + citizenLod + propNearFlat).ToString(ci) + ",");
+            json.AppendLine("    \"skipped_prop_lod\": " + propLod.ToString(ci) + ",");
+            json.AppendLine("    \"skipped_citizen_lod\": " + citizenLod.ToString(ci) + ",");
+            json.AppendLine("    \"skipped_prop_near_flat\": " + propNearFlat.ToString(ci) + ",");
+            json.AppendLine("    \"kept_prop_lod\": " + (SelectiveShadowCaster.KeptPropLod - _startSscKeptPropLod).ToString(ci) + ",");
+            json.AppendLine("    \"kept_citizen_lod\": " + (SelectiveShadowCaster.KeptCitizenLod - _startSscKeptCitizenLod).ToString(ci) + ",");
+            json.AppendLine("    \"kept_prop_near\": " + (SelectiveShadowCaster.KeptPropNear - _startSscKeptPropNear).ToString(ci));
+            json.AppendLine("  }");
+        }
+
         private static void ApplySetOptCommand(string args)
         {
             try
@@ -1649,6 +1706,7 @@ namespace CS1Turbo.Diagnostics
                 int bpc = cfg.EnableBuildingPropsCache ? 1 : 0;
                 int ti = cfg.EnableTreeInstancer ? (cfg.EnableTreeInstancerLod ? 2 : 1) : 0;
                 int allSrc = cfg.EnableTreeInstancerAllSources ? 1 : 0;
+                int ssc = cfg.EnableSelectiveShadowCaster ? 1 : 0;
                 string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -1660,6 +1718,7 @@ namespace CS1Turbo.Diagnostics
                     if (k == "BPC") bpc = (v != 0) ? 1 : 0;
                     else if (k == "TI") ti = (v < 0) ? 0 : (v > 2 ? 2 : v);
                     else if (k == "ALLSRC") allSrc = (v != 0) ? 1 : 0;
+                    else if (k == "SSC") ssc = (v != 0) ? 1 : 0;
                 }
 
                 // In-memory only (never persists to CS1Turbo_Config.xml)
@@ -1667,6 +1726,7 @@ namespace CS1Turbo.Diagnostics
                 cfg.EnableTreeInstancer = (ti > 0);
                 cfg.EnableTreeInstancerLod = (ti >= 2);
                 cfg.EnableTreeInstancerAllSources = (ti > 0 && allSrc != 0);
+                cfg.EnableSelectiveShadowCaster = (ssc != 0);
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
@@ -1674,15 +1734,20 @@ namespace CS1Turbo.Diagnostics
                         BuildingPropsCache.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableTreeInstancer && !TreeInstancer.IsPatched)
                         TreeInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableSelectiveShadowCaster && !SelectiveShadowCaster.IsPatched)
+                        SelectiveShadowCaster.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                 }
                 BuildingPropsCache.UpdateConfig(cfg);
                 TreeInstancer.UpdateConfig(cfg);
+                SelectiveShadowCaster.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
                     " ALLSRC=" + allSrc +
+                    " SSC=" + ssc +
                     " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
                     " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
+                    " SSC_PATCHED=" + (SelectiveShadowCaster.IsPatched ? "1" : "0") +
                     " TI_BACKEND=" + TreeInstancer.ActiveBackendName;
                 SafetyGuard.Log("RENDER_DIAG " + status);
                 WriteDone(status);

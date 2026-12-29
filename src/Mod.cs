@@ -70,6 +70,12 @@ namespace CS1Turbo
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
+            grp.AddCheckbox("Selective Shadow Caster [Experimental] (restart)", cfg.EnableSelectiveShadowCaster, delegate(bool val)
+            {
+                cfg.EnableSelectiveShadowCaster = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
             grp.AddCheckbox("GPU Tree Instancer [Experimental] (restart)", cfg.EnableTreeInstancer, delegate(bool val)
             {
                 cfg.EnableTreeInstancer = val;
@@ -176,10 +182,11 @@ namespace CS1Turbo
         {
             bool changed = cfg.EnableUiGcReduction || cfg.EnableFastFrustumCull ||
                 cfg.EnableTreeAtlasThrottle || cfg.EnableBuildingPropsCache ||
-                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableDynamicResolution;
+                cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources || cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
             cfg.EnableTreeAtlasThrottle = false;
+            cfg.EnableSelectiveShadowCaster = false;
             cfg.EnableBuildingPropsCache = false;
             cfg.EnableTreeInstancer = false;
             cfg.EnableTreeInstancerAllSources = false;
@@ -226,6 +233,8 @@ namespace CS1Turbo
                     TreeAtlasThrottle.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(64, Config.Enabled && Config.EnableBuildingPropsCache, "Activating experimental Building Props Cache patches");
                     BuildingPropsCache.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(256, Config.Enabled && Config.EnableSelectiveShadowCaster, "Activating experimental Selective Shadow Caster patches");
+                    SelectiveShadowCaster.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer patches");
                     TreeInstancer.InstallPatches(HarmonyInstance, Config);
                 }
@@ -259,6 +268,7 @@ namespace CS1Turbo
             HarmonyInstance = null;
             TreeAtlasThrottle.ResetPatchState();
             BuildingPropsCache.ResetPatchState();
+            SelectiveShadowCaster.ResetPatchState();
             TreeInstancer.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
@@ -308,6 +318,8 @@ namespace CS1Turbo
             Profiler.ResetRingBuffer();
             BuildingPropsCache.EnsureTableCapacity();
             BuildingPropsCache.ResetSessionCache();
+            SelectiveShadowCaster.ResetSessionCache();
+            if (Config.Enabled && Config.EnableSelectiveShadowCaster && !SafeModeActive) SelectiveShadowCaster.RefreshPrefabCache();
             CpuOpt.OnSceneTransitionGc(Config);
             ApplyAll();
             Benchmark.CheckPendingInGameRequest(Config, GpuOpt, Adaptive, DynRes);
@@ -327,6 +339,7 @@ namespace CS1Turbo
             UiGcOptimizer.ResetSessionCache();
             FastFrustumCull.ResetSessionCache();
             BuildingPropsCache.ResetSessionCache();
+            SelectiveShadowCaster.ResetSessionCache();
             SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.Camera", delegate { if (Profiler != null) Profiler.DetachCameraCallbacks(); });
 #if RENDER_DIAG
@@ -362,7 +375,9 @@ namespace CS1Turbo
             FastFrustumCull.UpdateConfig(Config);
             TreeAtlasThrottle.UpdateConfig(Config);
             BuildingPropsCache.UpdateConfig(Config);
+            SelectiveShadowCaster.UpdateConfig(Config);
             BuildingPropsCache.ResetSessionCache();
+            SelectiveShadowCaster.ResetSessionCache();
             TreeInstancer.UpdateConfig(Config);
             TreeInstancer.ReleaseAllBuffers();
             _activeRiskyOptimizations = 0;
@@ -379,6 +394,7 @@ namespace CS1Turbo
             RecordActivation(4, Config.Enabled && Config.EnableTreeAtlasThrottle, "Activating experimental Tree Atlas Throttle");
             RecordActivation(64, Config.Enabled && Config.EnableBuildingPropsCache, "Activating experimental Building Props Cache");
             RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer");
+            RecordActivation(256, Config.Enabled && Config.EnableSelectiveShadowCaster, "Activating experimental Selective Shadow Caster");
             RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
             RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
             RecordActivation(32, Config.Enabled && Config.EnableDynamicResolution, "Activating Dynamic Resolution");
@@ -394,6 +410,7 @@ namespace CS1Turbo
             FastFrustumCull.UpdateConfig(Config);
             TreeAtlasThrottle.UpdateConfig(Config);
             BuildingPropsCache.UpdateConfig(Config);
+            SelectiveShadowCaster.UpdateConfig(Config);
             TreeInstancer.UpdateConfig(Config);
             if (GpuOpt != null)
             {

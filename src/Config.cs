@@ -63,10 +63,11 @@ namespace CS1Turbo
         public bool CompatMoreFps = false;
         public bool CompatMcsb = false;
 
-        // Phase A opt-ins and Safe Mode are preserved across profiles except Vanilla.
+        // Phase A opt-ins and Safe Mode survive non-Vanilla profiles. SSC resets on every preset.
         public bool EnableUiGcReduction = false;
         public bool EnableFastFrustumCull = false;
         public bool EnableTreeAtlasThrottle = false;
+        public bool EnableSelectiveShadowCaster = false;
         public bool EnableBuildingPropsCache = false;
         public bool EnableTreeInstancer = false;
         public bool EnableTreeInstancerAllSources = false;
@@ -224,6 +225,7 @@ namespace CS1Turbo
         public void ApplyVisualPreset(VisualPreset preset)
         {
             VisualPreset = preset;
+            EnableSelectiveShadowCaster = false;
             if (preset == VisualPreset.Vanilla)
             {
                 EnableRealisticLighting = false;
@@ -279,6 +281,7 @@ namespace CS1Turbo
         public void ApplyProfile(TurboProfile profile)
         {
             Profile = profile;
+            EnableSelectiveShadowCaster = false;
             if (profile == TurboProfile.Vanilla)
             {
                 Enabled = false;
