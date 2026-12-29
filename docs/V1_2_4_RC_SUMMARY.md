@@ -45,28 +45,28 @@
 
 ---
 
-## 3. Krátký plán živého testu (až po schválení uživatelem)
+## 3. Krátký jednorázový živý test (`scripts\LiveTest124RC.ps1`)
 
-1. **Test 1 — Jonova kombinace (`Render It!` + `Visibility Control` + `ACME` + `Dynamic Resolution`):**
-   - Načti město se zapnutými lighting volbami CS1 Turbo OFF → ověř v `CS1Turbo.log` řádek `Compatibility mods detected:` a `External ownership: lighting, shadows/PostFX, LOD/visibility, props, camera draw/shadow distance, dynamic resolution`.
-   - Ověř, že osvětlení z `Render It!` sedí okamžitě bez nutnosti měnit nastavení v `Render It!`.
-   - Ověř, že se propy ani povrchy (decals) neztrácí při mírném odzoomování a že `ACME` drží svůj `farClipPlane` i `shadowDistance`.
-   - Otevři panel přes `Ctrl+Shift+Y` (`F10` je přenecháno `Dynamic Resolution`) a ověř zobrazené `[detected]` badge a `OwnershipSummary`.
-2. **Test 2 — `MaximumQuality` vs `Vanilla` bez konfliktních grafických modů:**
-   - Přepni `Balanced` → `MaximumQuality` → `Vanilla` → `Balanced` a ověř, že `MaximumQuality` zachovává stíny, `VeryHigh` shadow resolution, reflections, soft vegetation a post-FX.
-3. **Test 3 — `MaximumPerformance` + opt-in přepínače:**
-   - Ověř, že přepnutí na `MaximumPerformance` **nezapne** `VRAM Saver`, `Dynamic Resolution` ani `High Process Priority`, a že propy zůstávají viditelné až do `550 m` / `0.85×`.
-4. **Test 4 — `Custom` + persistence:**
-   - Změň `TargetFps`, `PropCullDistance`, `LockShadowDistance` a `CompatAcme`, ulož a znovu načti hru → ověř zachování hodnot v `CS1Turbo_Config.xml` (`ConfigVersion = 4`).
-5. **Test 5 — `Render It! Plus` a `ULOD Updated` (pokud jsou k dispozici):**
-   - Ověř žádné blikání z `OtherModsGuard`, žádné připojení CS1 Turbo `DynamicResolution`, a korektní detekci `TrueLodToggler`.
+Skript `scripts\LiveTest124RC.ps1` automaticky zazálohuje `v1.2.3` DLL + konfigurace, ověří hashe savů a připraví nejrychlejší test na jediné spuštění hry (~3 min):
+
+```powershell
+# 1. Read-only preflight + inventář nainstalovaných modů
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\LiveTest124RC.ps1
+
+# 2. Bezpečný deploy RC + záloha v1.2.3 a hashů savů
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\LiveTest124RC.ps1 -Deploy
+
+# (Spustit hru s -noWorkshop, projet 5 presetů + manuální Compat přepínače + Export JSON + Rollback, ukončit)
+
+# 3. Vyhodnocení nového úseku CS1Turbo.log, configu, snapshotu a hashů savů
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\LiveTest124RC.ps1 -VerifyLog
+
+# 4. Okamžitý rollback zpět na stabilní v1.2.3 + původní konfiguraci
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\LiveTest124RC.ps1 -Rollback -RestoreConfig
+```
 
 ---
 
-## 4. Pokyny pro bezpečnou integraci do `v1.3-rendering`
+## 4. Integrace do `v1.3-rendering`
 
-1. **Nový soubor:** přenes `src/Optimizations/ModCompatRegistry.cs` bez úprav (čisté statické API bez vazeb na `v1.3` render pipeline).
-2. **`src/Config.cs`:** přenes `ConfigVersion`, `MigrateIfNeeded()`, atomické `Save()`, nové `Compat*` a `Iter2`/`PropMaxDistanceMultiplier` volby, sjednocené presety a kompletní `Clamp()` (případná nová `v1.3` pole pouze doplň a zarovnej do `Balanced` + `Vanilla`).
-3. **`src/Optimizations/GpuOptimizer.cs`:** přenes `CameraControllerRef.GetCityCamera()`, per-property `_captured*`/`_applied*` flagy, call-site guardy v `RestoreVanilla(TurboConfig cfg)`, `ModCompatRegistry` doménové guardy (včetně `ACME` a decal `0f` LOD guardu) a `RefreshRenderGroups()`.
-4. **`src/Optimizations/VisualEnhancer.cs`, `src/AdaptiveQualityEngine.cs`, `src/Mod.cs`, `src/UI/TurboPanel.cs`:** přenes ownership guardy a nové UI sekce (zvláště `GetCityCamera()` před `DynamicResolution` a `DetectCompatMods()` před capture).
-5. **Testy:** přidej `tests/V124Checks.ps1` (uprav cílovou cestu/verzi DLL pro `v1.3`) jako povinnou regresní bránu před dalším vydáním `v1.3`.
+Kompletní bezkolizní plán (Kategorie A/B/C a povinná ověřovací brána `V124Checks` + `V13*.ps1`) je v **[V1_3_INTEGRATION_PLAN.md](V1_3_INTEGRATION_PLAN.md)**.

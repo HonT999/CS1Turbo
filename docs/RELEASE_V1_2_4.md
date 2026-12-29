@@ -69,25 +69,25 @@ v1.2.4 - Compatibility & preset hotfix: full hands-off ownership for Render It!/
 
 ## 3. Matice kompatibility a vlastnictví
 
-| Externí mod | Detekce (`ModCompatRegistry`) | Převzatá doména (CS1 Turbo hands-off) | Poznámka |
-|---|---|---|---|
-| **Render It!** (`keallu`) | `RenderIt`, `Render It!` | Lighting, Shadows/PostFX, ShadowDistance | Respektováno při `Apply`, `UpdatePerFrame` i `RestoreVanilla`. |
-| **Render It! Plus** (`AndreaGhirardi83`) | `RenderItPlus`, `Render It! Plus` | Lighting, Shadows/PostFX, ShadowDistance, Dynamic Resolution | Zabráněno přetahování s `OtherModsGuard` i konfliktu interního scaleru. |
-| **Visibility Control** (`algernon-A`) | `VisibilityControl`, `Visibility Control`, `com.github.algernon-A.csl.visibilitycontrol` | LOD/Visibility, Props, ShadowDistance | Úplný hands-off na `layerCullDistances`, `lodBias`, prefaby a shadow distance. |
-| **Prop Control** (`algernon-A`) | `PropControl`, `Prop Control`, `com.github.algernon-A.csl.propcontrol`, `AdaptivePropVisibilityDistance` | Props (`Props` layer cull, `PropInfo`, `m_maxPropDistance`) | Nepropové optimalizace zůstávají dostupné. |
-| **ULOD / ULOD Updated** | `TrueLodToggler`, `ULOD`, `UltimateLevelOfDetail`, `Ultimate Level Of Detail`, `com.ex409phoenix.ulod`, `boformer.TrueLodToggler` | LOD/Visibility, Props, ShadowDistance | Opravena detekce pro Workshop instalace (`TrueLodToggler` + `IUserMod.Name`). |
-| **ACME** (`algernon-A`) | slovní `ACME`, `ACME.Mod`, `ACME, A Camera Mod`, `com.github.algernon-A.csl.cam`, `2778750497` | FarClip (`farClipPlane`), ShadowDistance | Žádný false-positive na podřetězce typu `PlacementMod`. |
-| **Dynamic Resolution** (oba forky) | `DynamicResolution`, `Dynamic Resolution`, `812713438`, `406629464` | Dynamic Resolution | Vlastní DynRes nepřipojen, panel dostupný přes `Ctrl+Shift+Y`. |
-| **Theme Mixer 2.5** | `ThemeMixer`, `Theme Mixer` | Lighting (`VisualEnhancer`) | `GpuOptimizer` stíny/LOD neblokuje zbytečně. |
-| **Light and Shade** | `LightAndShade`, `Light and Shade`, `RealLight.Mod`, `reallight.light` | Lighting, Shadows/PostFX, ShadowDistance | Plný hands-off na osvětlení, stíny i post-FX. |
-| **Lumina / Relight / Daylight Classic / Softer Shadows / Fog** | názvy sestavení/modů | Lighting, Shadows/PostFX, ShadowDistance | Respektováno bez zásahu do `VisualEnhancer` i `GpuOptimizer`. |
-| **FPS Booster** | `FPS_Booster`, `FPSBooster`, `FPS Booster`, `2105755179` | Žádná (plně kompatibilní) | Neduplikuje patche `BehaviourUpdater`; UI zobrazí `[detected - compatible]`. |
-| **MOREFPS / MultiCoreSimBoost** | `MoreFPS`, `CullingIntelligente` / `MultiCoreSimulationBoost`, `Watki`, `3850568136` | FastFrustum / Phase A | Stávající ochrana zachována + self-exclusion pro `CS1Turbo`. |
+| Externí mod | Detekce (`ModCompatRegistry`) | Převzatá doména (CS1 Turbo hands-off) | Stav ověření | Poznámka |
+|---|---|---|---|---|
+| **Render It!** (`keallu`) | `RenderIt`, `Render It!` | Lighting, Shadows/PostFX, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Respektováno při `Apply`, `UpdatePerFrame` i `RestoreVanilla`; nutno živě ověřit s uživatelem/Workshopem. |
+| **Render It! Plus** (`AndreaGhirardi83`) | `RenderItPlus`, `Render It! Plus` | Lighting, Shadows/PostFX, ShadowDistance, Dynamic Resolution | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Zabráněno přetahování s `OtherModsGuard` i konfliktu interního scaleru. |
+| **Visibility Control** (`algernon-A`) | `VisibilityControl`, `Visibility Control`, `com.github.algernon-A.csl.visibilitycontrol` | LOD/Visibility, Props, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Úplný hands-off na `layerCullDistances`, `lodBias`, prefaby a shadow distance. |
+| **Prop Control** (`algernon-A`) | `PropControl`, `Prop Control`, `com.github.algernon-A.csl.propcontrol`, `AdaptivePropVisibilityDistance` | Props (`Props` layer cull, `PropInfo`, `m_maxPropDistance`) | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Nepropové optimalizace zůstávají dostupné. |
+| **ULOD / ULOD Updated** | `TrueLodToggler`, `ULOD`, `UltimateLevelOfDetail`, `Ultimate Level Of Detail`, `com.ex409phoenix.ulod`, `boformer.TrueLodToggler` | LOD/Visibility, Props, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Opravena detekce pro Workshop instalace (`TrueLodToggler` + `IUserMod.Name`). |
+| **ACME** (`algernon-A`) | slovní `ACME`, `ACME.Mod`, `ACME, A Camera Mod`, `com.github.algernon-A.csl.cam`, `2778750497` | FarClip (`farClipPlane`), ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Žádný false-positive na podřetězce typu `PlacementMod`. |
+| **Dynamic Resolution** (oba forky) | `DynamicResolution`, `Dynamic Resolution`, `812713438`, `406629464` | Dynamic Resolution | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Vlastní DynRes nepřipojen, panel dostupný přes `Ctrl+Shift+Y`. |
+| **Theme Mixer 2.5** | `ThemeMixer`, `Theme Mixer` | Lighting (`VisualEnhancer`) | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | `GpuOptimizer` stíny/LOD neblokuje zbytečně. |
+| **Light and Shade** | `LightAndShade`, `Light and Shade`, `RealLight.Mod`, `reallight.light` | Lighting, Shadows/PostFX, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Plný hands-off na osvětlení, stíny i post-FX. |
+| **Lumina / Relight / Daylight Classic / Softer Shadows / Fog** | názvy sestavení/modů | Lighting, Shadows/PostFX, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Respektováno bez zásahu do `VisualEnhancer` i `GpuOptimizer`. |
+| **FPS Booster** | `FPS_Booster`, `FPSBooster`, `FPS Booster`, `2105755179` | Žádná (plně kompatibilní) | Offline ✅ / **Nainstalován lokálně (připraven k živému testu)** | Neduplikuje patche `BehaviourUpdater`; UI zobrazí `[detected - compatible]`. |
+| **MOREFPS / MultiCoreSimBoost** | `MoreFPS`, `CullingIntelligente` / `MultiCoreSimulationBoost`, `Watki`, `3850568136` | FastFrustum / Phase A | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Stávající ochrana zachována + self-exclusion pro `CS1Turbo`. |
 
 ---
 
 ## 4. Doporučení pro postup vydání (až po schválení a živém testu)
 
-1. Nejprve proveď krátký živý test (viz `docs/V1_2_4_RC_SUMMARY.md`).
+1. Proveď krátký jednorázový živý test pomocí `scripts\LiveTest124RC.ps1` (viz `docs/V1_2_4_RC_SUMMARY.md`).
 2. Teprve po schválení uživatelem nasaď `build\clean-124\off\CS1Turbo.dll` (SHA256 `EB2D16DE89B08C3083FC7EC2229B30FA015EEB1F3C435152D0F80FD373EE961C`), merge do `main`, tag `v1.2.4` a SteamCMD upload.
-3. Pro bezpečné zpětné navázání s `v1.3-rendering` postupuj podle sekce 4 v `docs/V1_2_4_RC_SUMMARY.md`.
+3. Pro bezpečné zpětné navázání s `v1.3-rendering` postupuj podle **[V1_3_INTEGRATION_PLAN.md](V1_3_INTEGRATION_PLAN.md)**.
