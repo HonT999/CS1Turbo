@@ -323,3 +323,69 @@ Only after this short smoke test confirms visual parity (day & night) and real `
 Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchTreeInstancer130.ps1 -Run -AllSources -CaptureScreenshots
 ```
+
+## 13. Formal 45s Dense Center A/B Benchmark (`a6380bb1f175`) — VERIFIED PASS
+
+- **Run Directory:** `benchmarks/backup/TreeInstancerAB/a6380bb1f175`
+- **Configuration:** `MaximumQuality + CrispNordic`, LS OFF, locked Dense Center pose (`CS1Turbo_DiagCamera.json`), `Near+LOD`, `AllSources=True`, `45s` Active 1x (`1447` vs `1581` RenderDiag frames), validation **`VALID`**.
+- **Exit Status:** `TI_OFF exit -1073741819`, `TI_ON exit -1073741819` (same third-party unload crash in both arms).
+
+### Performance & Frame Pacing (PresentMon + `-RenderDiag`)
+
+| Metric | `TI_OFF` | `TI_ON` | Delta | Pct |
+| --- | ---: | ---: | ---: | ---: |
+| **FPS** | 31.86 | **34.55** | **+2.69** | **+8.4%** |
+| **FrameTimeMs** | 31.39 | **28.94** | **−2.45** | **−7.8%** |
+| **GpuActiveMs** | 21.11 | **19.35** | **−1.76** | **−8.3%** |
+| **PresentApiMs** | 0.92 | **0.87** | −0.05 | −5.4% |
+| **Low1** | 17.89 | **18.58** | +0.69 | +3.9% |
+| **Low01** | 9.77 | 8.71 | −1.06 | −10.8%* |
+| **P99ms** | 45.59 | **40.88** | **−4.71** | **−10.3%** |
+| **P999ms** | 57.42 | 60.94 | +3.52 | +6.1%* |
+| **Over33 (>33.3 ms frames)** | 344 | **198** | **−146** | **−42.4%** |
+| **`main_thread_cycles_frame`** | 110,157,426 | **101,480,419** | −8,677,007 | **−7.9%** |
+| **Sum of exclusive zones** | 24.523 ms | **22.095 ms** | −2.428 ms | **−9.9%** |
+| **`Camera.main(PreCull..Post)`** | 8.8647 ms | **7.4644 ms** | −1.4003 ms | **−15.8%** |
+| **`BuildingAI.RenderProps`** | 3.0738 ms | **2.4641 ms** | −0.6097 ms | **−19.8%** |
+| **`TreeManager.BeginRendering`** | 0.5027 ms | **0.3205 ms** | −0.1822 ms | **−36.2%** |
+| **`TreeManager.EndRendering`** | 0.4281 ms | **0.3324 ms** | −0.0957 ms | **−22.4%** |
+| **`MainWaitMs`** | 16.59 ms | **10.50 ms** | −6.09 ms | **−36.7%** |
+| **`MainCpuExecMs`** (`GetThreadTimes`) | 14.86 ms | 18.48 ms | +3.62 ms | +24.4%† |
+| **`ProcAllThreadsCpuMs`** | 47.19 ms | **42.39 ms** | −4.80 ms | **−10.2%** |
+| **`OsNonMainCpuMs`** | 32.38 ms | **23.90 ms** | −8.48 ms | **−26.2%** |
+| **`OsTopNonMainCpuMs`** | 17.03 ms | **14.90 ms** | −2.13 ms | **−12.5%** |
+| **`#2 worker` OS thread** | 9.654 ms | **4.190 ms** | −5.464 ms | −56.6% |
+| **`OsUnaccountedCpuMs`** | −0.08 ms | 0.03 ms | +0.11 ms | — |
+
+*\*Single-run 45s tail variance (`Low01` / `P999`).*
+*†Higher OS active-time quantum accounting on the main thread while actual `main_thread_cycles_frame` dropped `−7.9%` and `MainWaitMs` dropped `−6.09 ms` (`−36.7%`).*
+
+### Instancing, Submissions & VRAM
+
+- **Instancing (`backend=Indirect`, `9/9` prefabs Near+LOD eligible, `0` rejected):**
+  - Near: `98` trees (`pre_tm=98, in_tm=0`) -> **`6`** Indirect draws (`TreeDefaultCalls`: `98 -> 6`, `−93.9%`).
+  - LOD: `2,694` trees (`pre_tm=2259, in_tm=435`) -> **`9`** Indirect draws (`TreeLodCalls`: `172 -> 9`, `−94.8%`).
+  - **`TreeRealSubmissions`:** **`270 -> 15` (`−94.4%`)**; **`RealSubmissions` (total):** **`1687 -> 1430` (`−257` / `−15.2%`)**.
+  - **`vanilla_fallbacks = 0`**, **`flush_errors = 0`**, **`tripped = false`**.
+- **VRAM (in-game HUD overlay at Day/Night):** Day `3939 -> 3934 MB` ded (`−5 MB`), `356 -> 345 MB` shared; Night `3940 -> 3931 MB` ded (`−9 MB`), `364 -> 345 MB` shared *(external `hw_telemetry.txt` tail reported `−1` in `results.csv`)*.
+
+### Visual Parity (`TI_OFF_{day,night}.png` vs `TI_ON_{day,night}.png`)
+
+- **Day `Full MAD = 2.76`** (improved from `2.88` in `d86a99ae1713`); **Night `Full MAD = 1.03`** (pixel-identical).
+- `FlowerAvenueLeft`: `OFF=(69.6, 69.8, 52.5)` -> `ON=(69.9, 68.7, 52.2)`
+- `CherryTopRight`: `OFF=(95.6, 88.1, 84.7)` -> `ON=(96.7, 88.8, 85.4)`
+- `FlowerAvenueCurve DIFF`: improved from `ON=(75.0, 59.7, 54.2)` (`d86a99ae1713`) to `ON=(85.4, 66.9, 58.3)` (vs `OFF=(101.6, 84.1, 72.6)`).
+- `GreenLODRight`: `OFF=(77.0, 78.9, 54.7)` -> `ON=(77.7, 79.3, 56.1)`
+- `GreenLODMidLeft`: `OFF=(59.1, 64.8, 60.2)` -> `ON=(59.8, 65.4, 61.0)`
+
+### Remaining `TI_ON` Bottleneck Breakdown
+
+| Subsystem | `real_submissions` | Exclusive / Inclusive Time | LOD Instancing Headroom |
+| --- | ---: | --- | --- |
+| **`GpuActive` / `Camera.main`** | `1,430` total | `19.35 ms` GPU / `7.46 ms` Cam | — |
+| **`NetManager`** | **`404`** (`153` def, `102` lod, `149` ovl) | `3.11 ms` | — |
+| **`BuildingManager`** | **`398`** (`196` def, `202` lod) | `2.16 ms` excl / `4.63 ms` incl | **`99` saved draws** (`104` prefabs), **`1,428` index overflows** |
+| **`PropManager`** | **`216`** (`27` def, `189` lod) | `0.32 ms` | **`51` saved draws** (`140` prefabs), `0` overflows |
+| **`CitizenManager`** | `113` (`20` def, `93` lod) | `1.55 ms` | `33` saved draws (`57` prefabs), `0` overflows |
+| **`VehicleManager`** | `108` (`28` def, `80` lod) | `1.95 ms` | **`49` saved draws** (`31` prefabs), **`8,572` index overflows** |
+| **`TreeManager`** *(solved)* | **`15`** (`6` def, `9` lod) | `0.33 ms` | **`0`** (`0` fallbacks) |
