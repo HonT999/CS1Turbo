@@ -127,9 +127,10 @@ Každá optimalizace musí samostatně projít všemi branami, jinak zůstane mi
 
 ---
 
-## 4. Aktuální stav vývoje `v1.3-rendering` (k 31. 12. 2026, tag `v1.3-verified`)
+## 4. Aktuální stav vývoje `v1.3-rendering` (k 31. 12. 2026, tag `v1.3.0-rc1`)
 
 > **Stabilní vydání nedotčena:** `v1.2.3 == 57ebacb...`, `main == v1.2.4 == 019d409...` (`v1.2.4-hotfix` worktree čistý na `7a602ba`). Živá `v1.2.3 RC` DLL (`693C373D...`) i savy (`66E63563...`) jsou nedotčeny. Všechny experimentální přepínače `v1.3` jsou **výchozí `false`**.
+> **Release Gate `v1.3.0-rc1` PASS** (podrobnosti a draft GitHub/Workshop poznámek viz [RELEASE_V1_3_0.md](RELEASE_V1_3_0.md)): Security Gate `PASS` (`0 CRITICAL / 0 HIGH`, `SEC-01..03` opraveny), Legal/Compliance Gate `PASS` (`LEG-01` + `LEG-03` v `THIRD_PARTY_NOTICES.md`), Build/Hygiene/11/11 testů `PASS`, `build/clean-130/off/CS1Turbo.dll` (`307,200 B`, `C6891571...`).
 > **Finální validace `v1.3` dokončena (`7f66a6c559e2`, `v1.3-verified`, podrobnosti viz [V13_FINAL_VALIDATION.md](V13_FINAL_VALIDATION.md)):** jednotný zero-compromise `MaximumQuality + CrispNordic` (`V124_BASE` vs `V13_FULL = TI+BPC+NLC+NNO+VLI+BLI, SSC=0`, single-launch, `GcGen0 = 1→1`, `GcGen2 = 1→1`):
 > - **Dense Center:** **`31.22 → 35.25 FPS (+4.03 / +12.9%)`**, **`GpuActive 22.32 → 19.49 ms (−12.7%)`**, **`MainCpuExec 17.52 → 11.24 ms (−35.8%)`**, **`RenderThread 11.694 → 3.313 ms (−71.7%)`**, **`RealSubmissions 1,788 → 1,268 (−29.1%)`**, `Low1 +15.1%`, `Low01 +75.2%`, `Over33 277 → 86 (−69.0%)`.
 > - **Outskirts:** **`64.24 → 66.40 FPS (+2.16 / +3.4%)`**, **`GpuActive 10.76 → 10.37 ms (−3.6%)`**, **`RealSubmissions 594 → 459 (−22.7%)`** *(tail `P99/P99.9` z vanilla `RenderGroup.Render(Cam)` rebuild špiček `25.2–35.0 ms`, viz `v1.4.3`)*.

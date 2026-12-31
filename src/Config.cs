@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Xml;
 using System.Xml.Serialization;
 using CS1Turbo.Optimizations;
 
@@ -150,8 +151,9 @@ namespace CS1Turbo
                 {
                     XmlSerializer ser = new XmlSerializer(typeof(TurboConfig));
                     using (FileStream fs = File.OpenRead(ConfigPath))
+                    using (XmlReader xr = XmlReader.Create(fs, new XmlReaderSettings { ProhibitDtd = true, XmlResolver = null }))
                     {
-                        TurboConfig cfg = (TurboConfig)ser.Deserialize(fs);
+                        TurboConfig cfg = (TurboConfig)ser.Deserialize(xr);
                         cfg.MigrateIfNeeded();
                         cfg.Clamp();
                         return cfg;
@@ -180,8 +182,8 @@ namespace CS1Turbo
                     ser.Serialize(fs, this);
                     fs.Flush();
                 }
-                File.Copy(tmp, ConfigPath, true);
-                File.Delete(tmp);
+                if (File.Exists(ConfigPath)) File.Replace(tmp, ConfigPath, null);
+                else File.Move(tmp, ConfigPath);
             }
             catch (Exception ex)
             {

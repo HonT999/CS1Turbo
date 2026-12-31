@@ -196,7 +196,7 @@ namespace CS1Turbo.Optimizations
         public static void UpdateConfig(TurboConfig cfg)
         {
             bool enable = cfg != null && cfg.Enabled && cfg.EnableBuildingLodInstancer &&
-                _isPatched && !_tripped && _backend != BackendKind.None;
+                _isPatched && !_tripped && _backend != BackendKind.None && !CS1TurboRuntime.SafeModeActive;
             if (!enable && _runtimeEnabled)
             {
                 _runtimeEnabled = false;

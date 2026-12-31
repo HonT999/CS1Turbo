@@ -478,7 +478,13 @@ namespace CS1Turbo
             {
                 if (Config.Enabled && Config.Profile != TurboProfile.Vanilla)
                 {
-                    if (inGame) Profiler.AttachCameraCallbacks();
+                    if (inGame)
+                    {
+                        Profiler.AttachCameraCallbacks();
+#if RENDER_DIAG
+                        CS1Turbo.Diagnostics.RenderDiagProfiler.AttachCameraCallbacks();
+#endif
+                    }
                 }
                 else if (Benchmark == null || !Benchmark.IsRunning)
                     Profiler.DetachCameraCallbacks();
