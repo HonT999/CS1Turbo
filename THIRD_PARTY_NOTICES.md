@@ -4,8 +4,31 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 
 ## CitiesHarmony.API (`CitiesHarmony.API.dll`)
 - **Author:** boformer and CitiesHarmony contributors
-- **License:** MIT License
+- **License:** MIT License (`Copyright (c) 2020 boformer`)
 - **Repository:** https://github.com/boformer/CitiesHarmony
+- **Distribution:** Bundled alongside `CS1Turbo.dll`.
+
+> MIT License
+>
+> Copyright (c) 2020 boformer
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
 
 ## Harmony (`0Harmony` / `CitiesHarmony.Harmony.dll`)
 - **Author:** Andreas Pardeike
@@ -43,6 +66,10 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 - **Repository:** https://github.com/NerdTv4K/MultiCoreSimulationBoost (Workshop ID `3850568136`).
 - **Usage:** No source code from MultiCoreSimulationBoost is included in CS1 Turbo. Features addressing similar vanilla CS1/Unity bottlenecks (UI GC reduction, tree atlas redraw deadzone) are independently implemented from vanilla game assembly behavior and include automatic compatibility detection.
 
+## Clean-Room Shader Bundles (`assets/bundles/cs1turbo-*-win.bundle`)
+- **Provenance:** The embedded DirectX 11 shader bundles (`cs1turbo-trees-win.bundle`, `cs1turbo-vehicles-win.bundle`, `cs1turbo-buildings-win.bundle`) are compiled from original clean-room shader sources in `unity-lab/Assets/Shaders/` using Unity `5.6.7f1` Editor. No proprietary Colossal Order Ltd., vanilla game, `LightAndShadeCS1/RealLight/Resources`, `LSM-Revisited`, or `NerdTv4K` shader/source code is included.
+
 ## Trademark Notice
 *Cities: Skylines* is a registered trademark of Paradox Interactive AB / Colossal Order Ltd.
-CS1 Turbo is an independent, unofficial community modification and is not affiliated with or endorsed by Paradox Interactive or Colossal Order.
+*Unity* is a trademark or registered trademark of Unity Technologies or its affiliates.
+CS1 Turbo is an independent, unofficial community modification and is not affiliated with or endorsed by Paradox Interactive, Colossal Order, or Unity Technologies.

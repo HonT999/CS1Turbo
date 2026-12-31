@@ -31,6 +31,12 @@ namespace CS1Turbo
         public int UiGc = -1; // -1 = keep config, 0 = off, 1 = on
         public int FastFrustum = -1;
         public int TreeAtlas = -1;
+        public int SelectiveShadowCaster = -1;
+        public int BuildingPropsCache = -1;
+        public int TreeInstancer = -1; // -1 = keep config, 0 = off, 1 = near-only, 2 = near+LOD
+        public int TreeInstancerAllSources = -1; // -1 = keep config, 0 = off, 1 = on
+        public int VehicleLodInstancer = -1; // -1 = keep config, 0 = off, 1 = on
+        public int BuildingLodInstancer = -1; // -1 = keep config, 0 = off, 1 = on
 
         public void ApplyPhaseAOverrides(TurboConfig cfg)
         {
@@ -38,12 +44,31 @@ namespace CS1Turbo
             if (UiGc == 0 || UiGc == 1) cfg.EnableUiGcReduction = UiGc == 1;
             if (FastFrustum == 0 || FastFrustum == 1) cfg.EnableFastFrustumCull = FastFrustum == 1;
             if (TreeAtlas == 0 || TreeAtlas == 1) cfg.EnableTreeAtlasThrottle = TreeAtlas == 1;
+            if (SelectiveShadowCaster == 0 || SelectiveShadowCaster == 1) cfg.EnableSelectiveShadowCaster = SelectiveShadowCaster == 1;
+            if (BuildingPropsCache == 0 || BuildingPropsCache == 1) cfg.EnableBuildingPropsCache = BuildingPropsCache == 1;
+            if (TreeInstancer == 0)
+            {
+                cfg.EnableTreeInstancer = false;
+            }
+            else if (TreeInstancer == 1)
+            {
+                cfg.EnableTreeInstancer = true;
+                cfg.EnableTreeInstancerLod = false;
+            }
+            else if (TreeInstancer == 2)
+            {
+                cfg.EnableTreeInstancer = true;
+                cfg.EnableTreeInstancerLod = true;
+            }
+            if (TreeInstancerAllSources == 0 || TreeInstancerAllSources == 1) cfg.EnableTreeInstancerAllSources = TreeInstancerAllSources == 1;
+            if (VehicleLodInstancer == 0 || VehicleLodInstancer == 1) cfg.EnableVehicleLodInstancer = VehicleLodInstancer == 1;
+            if (BuildingLodInstancer == 0 || BuildingLodInstancer == 1) cfg.EnableBuildingLodInstancer = BuildingLodInstancer == 1;
         }
 
         public static void ApplyStartupOverrides(TurboConfig cfg)
         {
             BenchRequest req = TryLoad();
-            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1)) return;
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1 && req.TreeInstancerAllSources == -1 && req.VehicleLodInstancer == -1 && req.BuildingLodInstancer == -1 && req.SelectiveShadowCaster == -1)) return;
             // Restart-required patches must see the scenario before installation.
             // Keep these overrides in memory; never save the benchmark config.
             cfg.Enabled = req.TurboEnabled;
@@ -82,6 +107,12 @@ namespace CS1Turbo
                 req.UiGc = GetOptionalToggle(raw, "uiGc");
                 req.FastFrustum = GetOptionalToggle(raw, "fastFrustum");
                 req.TreeAtlas = GetOptionalToggle(raw, "treeAtlas");
+                req.BuildingPropsCache = GetOptionalToggle(raw, "buildingPropsCache");
+                req.SelectiveShadowCaster = GetOptionalToggle(raw, "selectiveShadowCaster");
+                req.TreeInstancer = GetOptionalTriState(raw, "treeInstancer");
+                req.TreeInstancerAllSources = GetOptionalToggle(raw, "treeInstancerAllSources");
+                req.VehicleLodInstancer = GetOptionalToggle(raw, "vehicleLodInstancer");
+                req.BuildingLodInstancer = GetOptionalToggle(raw, "buildingLodInstancer");
                 return req;
             }
             catch (Exception ex)
@@ -89,6 +120,17 @@ namespace CS1Turbo
                 SafetyGuard.LogError("BenchRequest.TryLoad", ex);
                 return null;
             }
+        }
+
+        private static int GetOptionalTriState(string json, string key)
+        {
+            string value = GetRawValue(json, key);
+            if (value == null) return -1;
+            bool enabled;
+            if (bool.TryParse(value, out enabled)) return enabled ? 2 : 0;
+            int flag;
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out flag) &&
+                (flag == 0 || flag == 1 || flag == 2) ? flag : -1;
         }
 
         private static int GetOptionalToggle(string json, string key)
@@ -220,6 +262,11 @@ namespace CS1Turbo
             UiGcOptimizer.UpdateConfig(cfg);
             FastFrustumCull.UpdateConfig(cfg);
             TreeAtlasThrottle.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.BuildingPropsCache.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.TreeInstancer.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.VehicleLodInstancer.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.BuildingLodInstancer.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.SelectiveShadowCaster.UpdateConfig(cfg);
             if (!req.TurboEnabled)
             {
                 gpu.RestoreVanilla();
@@ -395,12 +442,35 @@ namespace CS1Turbo
             }
         }
 
+        private static string SanitizeScenarioName(string raw)
+        {
+            if (String.IsNullOrEmpty(raw)) return "Manual";
+            StringBuilder sb = new StringBuilder(Math.Min(raw.Length, 64));
+            for (int i = 0; i < raw.Length && sb.Length < 64; i++)
+            {
+                char c = raw[i];
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
+                    sb.Append(c);
+            }
+            return sb.Length > 0 ? sb.ToString() : "Manual";
+        }
+
+        private static string SanitizeCsvCell(string val)
+        {
+            if (String.IsNullOrEmpty(val)) return "";
+            char c = val[0];
+            if (c == '=' || c == '+' || c == '-' || c == '@' || c == '\t' || c == '\r')
+                return "'" + val;
+            return val;
+        }
+
         private void RecordSample(string phase, int iteration, ProfilerSnapshot s)
         {
+            string safeScenario = SanitizeScenarioName(_req.ScenarioName);
             CultureInfo ci = CultureInfo.InvariantCulture;
             string line = string.Format(ci,
                 "{0},{1},{2},{3:F2},{4:F2},{5:F2},{6:F2},{7:F3},{8:F3},{9:F3},{10:F2},{11},{12},{13},{14},{15},{16:F1},{17:F1},{18:F1},{19:F1},{20:F1},{21:F1},{22:F1},{23:F1},{24},{25:F1},{26:F3},\"{27}\"",
-                _req.ScenarioName, iteration, phase,
+                SanitizeCsvCell(safeScenario), iteration, phase,
                 s.AvgFps, s.MinFps, s.OnePercentLowFps, s.ZeroOnePercentLowFps, s.FrameTimeMs,
                 s.SimStepMs, s.RenderSubmitMs, s.SimTicksPerSec,
                 s.TotalDrawCalls, s.DefaultDrawCalls, s.LodDrawCalls, s.BatchedDrawCalls, s.OverlayDrawCalls,
@@ -446,10 +516,10 @@ namespace CS1Turbo
         private void FinishBenchmark(TurboConfig cfg)
         {
             _state = BenchState.Done;
+            string safeScenario = SanitizeScenarioName(_req.ScenarioName);
             string ts = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            string csvPath = Path.Combine(SafetyGuard.ExportDir, "bench_" + _req.ScenarioName + "_" + ts + ".csv");
-            string jsonPath = Path.Combine(SafetyGuard.ExportDir, "bench_" + _req.ScenarioName + "_" + ts + ".json");
-            File.WriteAllLines(csvPath, _csvLines.ToArray());
+            string csvPath = Path.Combine(SafetyGuard.ExportDir, "bench_" + safeScenario + "_" + ts + ".csv");
+            string jsonPath = Path.Combine(SafetyGuard.ExportDir, "bench_" + safeScenario + "_" + ts + ".json");
             StringBuilder jb = new StringBuilder();
             jb.AppendLine("[");
             for (int i = 0; i < _jsonEntries.Count; i++)
@@ -457,9 +527,13 @@ namespace CS1Turbo
                 jb.Append("  ").Append(_jsonEntries[i]).AppendLine(i + 1 < _jsonEntries.Count ? "," : "");
             }
             jb.AppendLine("]");
-            File.WriteAllText(jsonPath, jb.ToString());
-            _status = "Saved: " + Path.GetFileName(csvPath);
-            SafetyGuard.Log("Benchmark finished! CSV=" + csvPath + " JSON=" + jsonPath);
+            bool saved = SafetyGuard.RunSafe("Benchmark.SaveResults", delegate
+            {
+                File.WriteAllLines(csvPath, _csvLines.ToArray());
+                File.WriteAllText(jsonPath, jb.ToString());
+            });
+            _status = saved ? ("Saved: " + Path.GetFileName(csvPath)) : "Save failed (see log)";
+            if (saved) SafetyGuard.Log("Benchmark finished! CSV=" + csvPath + " JSON=" + jsonPath);
 
             // Clean drop-file so next launch doesn't re-run accidentally
             try

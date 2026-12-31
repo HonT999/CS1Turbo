@@ -1,6 +1,7 @@
 param(
     [switch]$NoDeploy,
     [switch]$SpikeDiag,
+    [switch]$RenderDiag,
     [switch]$Isolated
 )
 $ErrorActionPreference = 'Stop'
@@ -14,10 +15,15 @@ $harmonyDll = "$localMods\Harmony\CitiesHarmony.Harmony.dll"
 $outDir = "$proj\build"
 $defines = @()
 if ($SpikeDiag) { $defines += 'SPIKE_DIAG' }
+if ($RenderDiag) { $defines += 'RENDER_DIAG' }
 if ($Isolated -or $defines.Count) {
     $NoDeploy = $true
     $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
-    $outDir = Join-Path $outDir "clean-124\$variant"
+    if ($RenderDiag) {
+        $outDir = Join-Path $outDir "v13-diag\$variant"
+    } else {
+        $outDir = Join-Path $outDir "clean-130\$variant"
+    }
 }
 $outDll = "$outDir\CS1Turbo.dll"
 $deployDir = "$localMods\CS1Turbo"
@@ -49,6 +55,21 @@ $args = @(
     '/warn:3'
 )
 if ($defines.Count) { $args += '/define:' + ($defines -join ';') }
+$treeBundle = Join-Path $proj 'assets\bundles\cs1turbo-trees-win.bundle'
+if (Test-Path -LiteralPath $treeBundle) {
+    $args += "/resource:$treeBundle,CS1Turbo.Resources.cs1turbo-trees-win.bundle"
+    Write-Output "Embedding tree shader bundle: $treeBundle ($((Get-Item -LiteralPath $treeBundle).Length) bytes)"
+}
+$vehicleBundle = Join-Path $proj 'assets\bundles\cs1turbo-vehicles-win.bundle'
+if (Test-Path -LiteralPath $vehicleBundle) {
+    $args += "/resource:$vehicleBundle,CS1Turbo.Resources.cs1turbo-vehicles-win.bundle"
+    Write-Output "Embedding vehicle shader bundle: $vehicleBundle ($((Get-Item -LiteralPath $vehicleBundle).Length) bytes)"
+}
+$buildingBundle = Join-Path $proj 'assets\bundles\cs1turbo-buildings-win.bundle'
+if (Test-Path -LiteralPath $buildingBundle) {
+    $args += "/resource:$buildingBundle,CS1Turbo.Resources.cs1turbo-buildings-win.bundle"
+    Write-Output "Embedding building shader bundle: $buildingBundle ($((Get-Item -LiteralPath $buildingBundle).Length) bytes)"
+}
 foreach ($r in $refs) { $args += "/reference:$r" }
 foreach ($s in $sources) { $args += $s }
 

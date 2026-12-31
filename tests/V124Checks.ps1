@@ -3,7 +3,7 @@
 # plugin scanning, runtime initialization, or Unity native getters.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$dllPath = Join-Path $root 'build\clean-124\off\CS1Turbo.dll'
+$dllPath = Join-Path $root 'build\clean-130\off\CS1Turbo.dll'
 if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing RC build: $dllPath" }
 
 $managed = 'C:\Program Files (x86)\Steam\steamapps\common\Cities_Skylines\Cities_Data\Managed'
@@ -13,7 +13,7 @@ foreach ($name in 'UnityEngine','ColossalManaged','ICities','Assembly-CSharp') {
 
 $rc = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dllPath))
 $ver = $rc.GetName().Version.ToString()
-if ($ver -ne '1.2.4.0') { throw "Expected version 1.2.4.0, got $ver" }
+if ($ver -notin '1.2.4.0','1.3.0.0') { throw "Expected version 1.2.4.0 or 1.3.0.0, got $ver" }
 Write-Output "Version: PASS ($ver)"
 
 # 1. Zero direct allocations in all 6 verified hot methods
@@ -437,6 +437,49 @@ Test-Check 'Golden rollback VisualEnhancer [RenderItDetected]' {
         Assert-Equal $det.RenderItDetected $true 'Visual rollback preserves detection'
     }
     finally { $gpuField.SetValue($null,$previous) }
+}
+
+# 11. v1.3 Release exclusion & Category C ownership guards
+Test-Check 'v1.3 Release exclusion (RenderDiagProfiler absent)' {
+    if ($null -ne $rc.GetType('CS1Turbo.Diagnostics.RenderDiagProfiler', $false)) {
+        throw 'RenderDiagProfiler leaked into Release build!'
+    }
+}
+Test-Check 'Category C guard: BuildingPropsCache respects PropControl' {
+    $cfg = New-Config; $cfg.Enabled = $true; $cfg.EnableBuildingPropsCache = $true
+    $gpu = New-TestGpu
+    $det = $gpuType.GetField('_compat', $flags).GetValue($gpu)
+    $det.PropControlDetected = $true
+    $rtType = $rc.GetType('CS1Turbo.CS1TurboRuntime', $true)
+    $gpuField = $rtType.GetField('GpuOpt', [Reflection.BindingFlags]'Public,NonPublic,Static')
+    $prev = $gpuField.GetValue($null)
+    $bpc = $rc.GetType('CS1Turbo.Optimizations.BuildingPropsCache', $true)
+    try {
+        $gpuField.SetValue($null, $gpu)
+        $bpc.GetMethod('UpdateConfig', [type[]]@($cfgType)).Invoke($null, @($cfg))
+        Assert-Equal ([bool]$bpc.GetProperty('IsRuntimeEnabled').GetValue($null, $null)) $false 'BPC runtimeEnabled with PropControl'
+    } finally { $gpuField.SetValue($null, $prev) }
+}
+Test-Check 'Category C guard: SelectiveShadowCaster respects RenderIt' {
+    $cfg = New-Config; $cfg.Enabled = $true; $cfg.EnableSelectiveShadowCaster = $true
+    $gpu = New-TestGpu
+    $det = $gpuType.GetField('_compat', $flags).GetValue($gpu)
+    $det.RenderItDetected = $true
+    $rtType = $rc.GetType('CS1Turbo.CS1TurboRuntime', $true)
+    $gpuField = $rtType.GetField('GpuOpt', [Reflection.BindingFlags]'Public,NonPublic,Static')
+    $prev = $gpuField.GetValue($null)
+    $ssc = $rc.GetType('CS1Turbo.Optimizations.SelectiveShadowCaster', $true)
+    $patchedField = $ssc.GetField('_isPatched', [Reflection.BindingFlags]'NonPublic,Static')
+    $prevPatched = $patchedField.GetValue($null)
+    try {
+        $gpuField.SetValue($null, $gpu)
+        $patchedField.SetValue($null, $true)
+        $ssc.GetMethod('UpdateConfig', [type[]]@($cfgType)).Invoke($null, @($cfg))
+        Assert-Equal ([bool]$ssc.GetProperty('IsRuntimeEnabled').GetValue($null, $null)) $false 'SSC runtimeEnabled with RenderIt'
+    } finally {
+        $patchedField.SetValue($null, $prevPatched)
+        $gpuField.SetValue($null, $prev)
+    }
 }
 
 if ($failures.Count -ne 0) {

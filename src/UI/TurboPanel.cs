@@ -259,7 +259,7 @@ namespace CS1Turbo.UI
             }
 
             GUILayout.Space(4);
-            GUILayout.Label("--- Phase A Optimizations (opt-in, off by default) ---");
+            GUILayout.Label("--- Phase A & v1.3 Experimental Optimizations (opt-in, off by default) ---");
             bool phaseAChanged = false;
             b = GUILayout.Toggle(cfg.EnableUiGcReduction, "UI Zero-Alloc GC Reduction (restart)");
             if (b != cfg.EnableUiGcReduction) { cfg.EnableUiGcReduction = b; phaseAChanged = true; }
@@ -267,6 +267,27 @@ namespace CS1Turbo.UI
             if (b != cfg.EnableFastFrustumCull) { cfg.EnableFastFrustumCull = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableTreeAtlasThrottle, "Tree Atlas Redraw Deadzone (1 deg cam / 2 deg sun, restart)");
             if (b != cfg.EnableTreeAtlasThrottle) { cfg.EnableTreeAtlasThrottle = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableBuildingPropsCache, "Building Props Cache [Experimental] (restart)");
+            if (b != cfg.EnableBuildingPropsCache) { cfg.EnableBuildingPropsCache = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableNetLaneCache, "Net Lane Prop/Tree Cache [Experimental] (restart)");
+            if (b != cfg.EnableNetLaneCache) { cfg.EnableNetLaneCache = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableNetNameOverlayCull, "Net Street-Name Overlay Cull [Experimental] (restart)");
+            if (b != cfg.EnableNetNameOverlayCull) { cfg.EnableNetNameOverlayCull = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableSelectiveShadowCaster, "Selective Shadow Caster [Experimental] (restart)");
+            if (b != cfg.EnableSelectiveShadowCaster) { cfg.EnableSelectiveShadowCaster = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableTreeInstancer, "GPU Tree Instancer [Experimental] (restart)");
+            if (b != cfg.EnableTreeInstancer) { cfg.EnableTreeInstancer = b; phaseAChanged = true; }
+            if (cfg.EnableTreeInstancer)
+            {
+                b = GUILayout.Toggle(cfg.EnableTreeInstancerAllSources, "  Include Building & Road Trees [Experimental] (restart)");
+                if (b != cfg.EnableTreeInstancerAllSources) { cfg.EnableTreeInstancerAllSources = b; phaseAChanged = true; }
+                b = GUILayout.Toggle(cfg.EnableTreeInstancerLod, "  Include Tree LOD Billboards (restart)");
+                if (b != cfg.EnableTreeInstancerLod) { cfg.EnableTreeInstancerLod = b; phaseAChanged = true; }
+            }
+            b = GUILayout.Toggle(cfg.EnableVehicleLodInstancer, "GPU Vehicle LOD Instancer [Experimental] (restart)");
+            if (b != cfg.EnableVehicleLodInstancer) { cfg.EnableVehicleLodInstancer = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableBuildingLodInstancer, "GPU Building LOD Instancer [Experimental] (restart)");
+            if (b != cfg.EnableBuildingLodInstancer) { cfg.EnableBuildingLodInstancer = b; phaseAChanged = true; }
             if (phaseAChanged)
             {
                 cfg.Save();

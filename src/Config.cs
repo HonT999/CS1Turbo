@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Xml;
 using System.Xml.Serialization;
 using CS1Turbo.Optimizations;
 
@@ -69,10 +70,20 @@ namespace CS1Turbo
         public bool CompatLightAndShade = false;
         public bool CompatAcme = false;
 
-        // Phase A opt-ins are preserved except in Vanilla; Balanced also resets Safe Mode.
+        // Phase A & v1.3 opt-ins are preserved except in Vanilla; Balanced resets Safe Mode.
+        // SSC, NetLaneCache, NetNameOverlayCull, VehicleLodInstancer, BuildingLodInstancer reset on non-Custom presets.
         public bool EnableUiGcReduction = false;
         public bool EnableFastFrustumCull = false;
         public bool EnableTreeAtlasThrottle = false;
+        public bool EnableSelectiveShadowCaster = false;
+        public bool EnableBuildingPropsCache = false;
+        public bool EnableNetLaneCache = false;
+        public bool EnableNetNameOverlayCull = false;
+        public bool EnableTreeInstancer = false;
+        public bool EnableTreeInstancerAllSources = false;
+        public bool EnableTreeInstancerLod = true;
+        public bool EnableVehicleLodInstancer = false;
+        public bool EnableBuildingLodInstancer = false;
         public float BuildingLodMultiplier = 0.90f;
         public float TreeLodMultiplier = 0.85f;
         public float PropLodMultiplier = 0.85f;
@@ -140,8 +151,9 @@ namespace CS1Turbo
                 {
                     XmlSerializer ser = new XmlSerializer(typeof(TurboConfig));
                     using (FileStream fs = File.OpenRead(ConfigPath))
+                    using (XmlReader xr = XmlReader.Create(fs, new XmlReaderSettings { ProhibitDtd = true, XmlResolver = null }))
                     {
-                        TurboConfig cfg = (TurboConfig)ser.Deserialize(fs);
+                        TurboConfig cfg = (TurboConfig)ser.Deserialize(xr);
                         cfg.MigrateIfNeeded();
                         cfg.Clamp();
                         return cfg;
@@ -170,8 +182,8 @@ namespace CS1Turbo
                     ser.Serialize(fs, this);
                     fs.Flush();
                 }
-                File.Copy(tmp, ConfigPath, true);
-                File.Delete(tmp);
+                if (File.Exists(ConfigPath)) File.Replace(tmp, ConfigPath, null);
+                else File.Move(tmp, ConfigPath);
             }
             catch (Exception ex)
             {
@@ -269,6 +281,11 @@ namespace CS1Turbo
         public void ApplyVisualPreset(VisualPreset preset)
         {
             VisualPreset = preset;
+            EnableSelectiveShadowCaster = false;
+            EnableNetLaneCache = false;
+            EnableNetNameOverlayCull = false;
+            EnableVehicleLodInstancer = false;
+            EnableBuildingLodInstancer = false;
             if (preset == VisualPreset.Vanilla)
             {
                 EnableRealisticLighting = false;
@@ -324,6 +341,14 @@ namespace CS1Turbo
         public void ApplyProfile(TurboProfile profile)
         {
             Profile = profile;
+            if (profile != TurboProfile.Custom)
+            {
+                EnableSelectiveShadowCaster = false;
+                EnableNetLaneCache = false;
+                EnableNetNameOverlayCull = false;
+                EnableVehicleLodInstancer = false;
+                EnableBuildingLodInstancer = false;
+            }
             if (profile == TurboProfile.Vanilla)
             {
                 Enabled = false;
@@ -331,6 +356,10 @@ namespace CS1Turbo
                 EnableUiGcReduction = false;
                 EnableFastFrustumCull = false;
                 EnableTreeAtlasThrottle = false;
+                EnableBuildingPropsCache = false;
+                EnableTreeInstancer = false;
+                EnableTreeInstancerAllSources = false;
+                EnableTreeInstancerLod = false;
                 EnableAdaptiveQuality = false;
                 EnableCpuNameThrottle = false;
                 EnableChirpThrottle = false;
