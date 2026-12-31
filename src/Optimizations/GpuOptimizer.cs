@@ -1,15 +1,53 @@
 using System;
 using System.Collections.Generic;
-using ColossalFramework.Plugins;
-using ICities;
 using UnityEngine;
 
 namespace CS1Turbo.Optimizations
 {
     public class GpuOptimizer
     {
-        // Cached vanilla QualitySettings
-        private bool _vanillaCaptured = false;
+        private readonly CompatDetectionResult _compat = new CompatDetectionResult();
+        private bool _compatDetectionLogged = false;
+        private TurboConfig _lastCfg;
+
+        // Per-property baseline capture flags
+        private bool _capturedAsyncUpload = false;
+        private bool _capturedSoftParticles = false;
+        private bool _capturedPostFx = false;
+        private bool _capturedLayerCull = false;
+        private bool _capturedFarClip = false;
+        private bool _capturedPixelLightCount = false;
+        private bool _capturedReflectionProbes = false;
+        private bool _capturedSoftVegetation = false;
+        private bool _capturedShadowResolution = false;
+        private bool _capturedMasterTextureLimit = false;
+        private bool _capturedLodBias = false;
+        private bool _capturedShadowCascades = false;
+        private bool _capturedShadowDist = false;
+        private bool _capturedCamShadowDist = false;
+
+        // Per-property ownership flags (true ONLY when CS1 Turbo actually changed the value)
+        private bool _appliedAsyncUpload = false;
+        private bool _appliedSoftParticles = false;
+        private bool _appliedPostFx = false;
+        private bool _appliedLayerCull = false;
+        private bool _appliedPropLayerCull = false;
+        private bool _appliedFarClip = false;
+        private bool _appliedPixelLightCount = false;
+        private bool _appliedReflectionProbes = false;
+        private bool _appliedSoftVegetation = false;
+        private bool _appliedShadowResolution = false;
+        private bool _appliedMasterTextureLimit = false;
+        private bool _appliedLodBias = false;
+        private bool _appliedShadowCascades = false;
+        private bool _appliedShadowDist = false;
+        private bool _appliedBuildingLod = false;
+        private bool _appliedTreeLod = false;
+        private bool _appliedPropLod = false;
+        private bool _appliedVehicleLod = false;
+        private bool _appliedBuildingMaxPropDist = false;
+
+        // Cached vanilla QualitySettings / Camera values
         private int _origShadowCascades;
         private float _origShadowCascade2Split;
         private float _origShadowDistance;
@@ -19,7 +57,6 @@ namespace CS1Turbo.Optimizations
         private int _origAsyncUploadSlice;
         private int _origMaxQueuedFrames;
         private float _origCamMaxShadowDist = -1f;
-        private float _origCamMinShadowDist = -1f;
         private float[] _origLayerCullDistances;
         private bool _origLayerCullSpherical;
         private float _origFarClipPlane = 10000f;
@@ -29,8 +66,9 @@ namespace CS1Turbo.Optimizations
         private ShadowResolution _origShadowResolution;
         private int _origMasterTextureLimit = 0;
 
-        // Cached vanilla PostFX enabled state
+        // Cached vanilla PostFX enabled state (track ONLY components Turbo disabled)
         private readonly Dictionary<MonoBehaviour, bool> _origPostFxState = new Dictionary<MonoBehaviour, bool>();
+        private readonly List<MonoBehaviour> _disabledPostFx = new List<MonoBehaviour>();
 
         // Cached vanilla Prefab LOD distances (restorable at any time)
         private bool _prefabsCaptured = false;
@@ -39,121 +77,131 @@ namespace CS1Turbo.Optimizations
         private readonly Dictionary<PropInfo, Vector2> _origPropLod = new Dictionary<PropInfo, Vector2>(); // x=lod, y=max
         private readonly Dictionary<VehicleInfo, Vector2> _origVehicleLod = new Dictionary<VehicleInfo, Vector2>(); // x=lod, y=max
 
-        private bool _lodCurrentlyApplied = false;
-        private bool _appliedLayerCull = false;
-        private bool _appliedLodBias = false;
-        private bool _appliedShadowDist = false;
-        private bool _ulodDetected = false;
-        private bool _themeMixerDetected = false;
-        private bool _dynamicResModDetected = false;
-        private bool _moreFpsDetected = false;
-        private bool _mcsbDetected = false;
-        private bool _compatDetectionLogged = false;
-
-        public bool UlodDetected { get { return _ulodDetected; } }
-        public bool ThemeMixerDetected { get { return _themeMixerDetected; } }
-        public bool DynamicResModDetected { get { return _dynamicResModDetected; } }
-        public bool MoreFpsDetected { get { return _moreFpsDetected; } }
-        public bool McsbDetected { get { return _mcsbDetected; } }
-
-        public bool IsUlodCompatActive(TurboConfig cfg)
-        {
-            return cfg != null && (cfg.CompatUlod || (cfg.AutoDetectCompatMods && UlodDetected));
-        }
-
-        public bool IsThemeMixerCompatActive(TurboConfig cfg)
-        {
-            return cfg != null && (cfg.CompatThemeMixer || (cfg.AutoDetectCompatMods && ThemeMixerDetected));
-        }
-
-        public bool IsDynResCompatActive(TurboConfig cfg)
-        {
-            return cfg != null && (cfg.CompatDynamicResolution || (cfg.AutoDetectCompatMods && DynamicResModDetected));
-        }
-
-        public bool IsMoreFpsCompatActive(TurboConfig cfg)
-        {
-            return cfg != null && (cfg.CompatMoreFps || (cfg.AutoDetectCompatMods && MoreFpsDetected));
-        }
-
-        public bool IsMcsbCompatActive(TurboConfig cfg)
-        {
-            return cfg != null && (cfg.CompatMcsb || (cfg.AutoDetectCompatMods && McsbDetected));
-        }
-
-        public void DetectCompatMods()
-        {
-            _ulodDetected = false;
-            _themeMixerDetected = false;
-            _dynamicResModDetected = false;
-            _moreFpsDetected = false;
-            _mcsbDetected = false;
-            try
-            {
-                foreach (PluginManager.PluginInfo plugin in PluginManager.instance.GetPluginsInfo())
-                {
-                    if (!plugin.isEnabled) continue;
-                    try
-                    {
-                        string identity = (plugin.name ?? "") + " " + (plugin.modPath ?? "") + " " + plugin.publishedFileID;
-                        IUserMod mod = plugin.userModInstance as IUserMod;
-                        if (mod != null)
-                        {
-                            Type type = mod.GetType();
-                            identity += " " + type.FullName + " " + type.Assembly.GetName().Name;
-                        }
-                        DetectCompatIdentity(identity);
-                    }
-                    catch (Exception ex)
-                    {
-                        // A broken mod instance must not prevent detection of other plugins.
-                        DetectCompatIdentity((plugin.name ?? "") + " " + (plugin.modPath ?? ""));
-                        SafetyGuard.LogError("GpuOptimizer.DetectCompatPlugin", ex);
-                    }
-                }
-            }
-            catch (Exception ex) { SafetyGuard.LogError("GpuOptimizer.DetectCompatMods", ex); }
-            if (!_compatDetectionLogged && (_ulodDetected || _themeMixerDetected || _dynamicResModDetected || _moreFpsDetected || _mcsbDetected))
-            {
-                _compatDetectionLogged = true;
-                SafetyGuard.Log("Compatibility mods detected: ULOD=" + _ulodDetected +
-                    ", Theme Mixer / visual mods=" + _themeMixerDetected + ", Dynamic Resolution=" + _dynamicResModDetected +
-                    ", MOREFPS=" + _moreFpsDetected + ", MultiCoreSimBoost=" + _mcsbDetected);
-            }
-        }
-
-        private void DetectCompatIdentity(string identity)
-        {
-            if (ContainsCompatName(identity, "ULOD") || ContainsCompatName(identity, "UltimateLevelOfDetail") ||
-                ContainsCompatName(identity, "Ultimate Level Of Detail")) _ulodDetected = true;
-            if (ContainsCompatName(identity, "ThemeMixer") || ContainsCompatName(identity, "Theme Mixer") ||
-                ContainsCompatName(identity, "Lumina") || ContainsCompatName(identity, "RenderIt") ||
-                ContainsCompatName(identity, "CloudAndFogToggler") || ContainsCompatName(identity, "Relight")) _themeMixerDetected = true;
-            if (!ContainsCompatName(identity, "CS1Turbo") &&
-                (ContainsCompatName(identity, "DynamicResolution") || ContainsCompatName(identity, "Dynamic Resolution") ||
-                 ContainsCompatName(identity, "812713438"))) _dynamicResModDetected = true;
-            if (!ContainsCompatName(identity, "CS1Turbo"))
-            {
-                if (ContainsCompatName(identity, "MoreFPS") || ContainsCompatName(identity, "CullingIntelligente"))
-                    _moreFpsDetected = true;
-                if (ContainsCompatName(identity, "MultiCoreSimulationBoost") || ContainsCompatName(identity, "Watki") ||
-                    ContainsCompatName(identity, "3850568136")) _mcsbDetected = true;
-            }
-        }
-
-        private static bool ContainsCompatName(string value, string name)
-        {
-            return value.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
         private float _lastAppliedBuildMult = -1f;
         private float _lastAppliedTreeMult = -1f;
-        private float _lastAppliedPropMult = -1f;
+        private float _lastAppliedPropLodMult = -1f;
+        private float _lastAppliedPropMaxMult = -1f;
         private float _lastAppliedVehMult = -1f;
 
         // Adaptive override multipliers (1.0 = no adaptive tightening)
         public float AdaptiveShadowDistMult = 1.0f;
         public float AdaptiveLodMult = 1.0f;
         public int AdaptiveShadowCascadesOverride = 0; // 0 = use config
+
+        // Compatibility detection exposure
+        public CompatDetectionResult CompatDetection { get { return _compat; } }
+        public bool UlodDetected { get { return _compat.UlodDetected; } }
+        public bool ThemeMixerDetected
+        {
+            get
+            {
+                return _compat.ThemeMixerDetected || _compat.RenderItDetected || _compat.RenderItPlusDetected ||
+                    _compat.LightAndShadeDetected || _compat.OtherLightingModDetected;
+            }
+        }
+        public bool DynamicResModDetected { get { return _compat.DynamicResModDetected; } }
+        public bool MoreFpsDetected { get { return _compat.MoreFpsDetected; } }
+        public bool McsbDetected { get { return _compat.McsbDetected; } }
+        public bool RenderItDetected { get { return _compat.RenderItDetected; } }
+        public bool RenderItPlusDetected { get { return _compat.RenderItPlusDetected; } }
+        public bool VisibilityControlDetected { get { return _compat.VisibilityControlDetected; } }
+        public bool PropControlDetected { get { return _compat.PropControlDetected; } }
+        public bool LightAndShadeDetected { get { return _compat.LightAndShadeDetected; } }
+        public bool AcmeDetected { get { return _compat.AcmeDetected; } }
+        public bool FpsBoosterDetected { get { return _compat.FpsBoosterDetected; } }
+
+        public bool IsUlodCompatActive(TurboConfig cfg)
+        {
+            return IsLodVisibilityCompatActive(cfg);
+        }
+
+        public bool IsLodVisibilityCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsLodVisibilityOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsThemeMixerCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsLightingOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsShadowLightingCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsShadowLightingOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsPropVisibilityCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsPropVisibilityOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsDynResCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsDynResOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsFarClipCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsFarClipOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsShadowDistanceCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsShadowDistanceOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsMoreFpsCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsMoreFpsOwnedExternally(cfg, _compat);
+        }
+
+        public bool IsMcsbCompatActive(TurboConfig cfg)
+        {
+            return ModCompatRegistry.IsMcsbOwnedExternally(cfg, _compat);
+        }
+
+        public string GetOwnershipSummary(TurboConfig cfg)
+        {
+            return ModCompatRegistry.FormatSummary(cfg, _compat);
+        }
+
+        public void DetectCompatMods()
+        {
+            CompatDetectionResult scanned = ModCompatRegistry.ScanInstalledPlugins();
+            _compat.RenderItDetected = scanned.RenderItDetected;
+            _compat.RenderItPlusDetected = scanned.RenderItPlusDetected;
+            _compat.VisibilityControlDetected = scanned.VisibilityControlDetected;
+            _compat.PropControlDetected = scanned.PropControlDetected;
+            _compat.UlodDetected = scanned.UlodDetected;
+            _compat.DynamicResModDetected = scanned.DynamicResModDetected;
+            _compat.ThemeMixerDetected = scanned.ThemeMixerDetected;
+            _compat.LightAndShadeDetected = scanned.LightAndShadeDetected;
+            _compat.OtherLightingModDetected = scanned.OtherLightingModDetected;
+            _compat.AcmeDetected = scanned.AcmeDetected;
+            _compat.FpsBoosterDetected = scanned.FpsBoosterDetected;
+            _compat.MoreFpsDetected = scanned.MoreFpsDetected;
+            _compat.McsbDetected = scanned.McsbDetected;
+
+            if (!_compatDetectionLogged && _compat.AnyDetected())
+            {
+                _compatDetectionLogged = true;
+                SafetyGuard.Log("Compatibility mods detected: " +
+                    "RenderIt=" + _compat.RenderItDetected +
+                    ", RenderItPlus=" + _compat.RenderItPlusDetected +
+                    ", VisibilityControl=" + _compat.VisibilityControlDetected +
+                    ", PropControl=" + _compat.PropControlDetected +
+                    ", ULOD=" + _compat.UlodDetected +
+                    ", DynRes=" + _compat.DynamicResModDetected +
+                    ", ThemeMixer=" + _compat.ThemeMixerDetected +
+                    ", LightAndShade=" + _compat.LightAndShadeDetected +
+                    ", OtherLighting=" + _compat.OtherLightingModDetected +
+                    ", ACME=" + _compat.AcmeDetected +
+                    ", FPSBooster=" + _compat.FpsBoosterDetected +
+                    ", MoreFPS=" + _compat.MoreFpsDetected +
+                    ", MCSB=" + _compat.McsbDetected);
+                SafetyGuard.Log(ModCompatRegistry.FormatSummary(_lastCfg, _compat));
+            }
+        }
 
         public void ResetAdaptiveOverrides()
         {
@@ -164,68 +212,188 @@ namespace CS1Turbo.Optimizations
 
         public void ResetSessionCaptures()
         {
-            _vanillaCaptured = false;
-            _prefabsCaptured = false;
-            _lodCurrentlyApplied = false;
+            _lastCfg = null;
+            _capturedAsyncUpload = false;
+            _capturedSoftParticles = false;
+            _capturedPostFx = false;
+            _capturedLayerCull = false;
+            _capturedFarClip = false;
+            _capturedPixelLightCount = false;
+            _capturedReflectionProbes = false;
+            _capturedSoftVegetation = false;
+            _capturedShadowResolution = false;
+            _capturedMasterTextureLimit = false;
+            _capturedLodBias = false;
+            _capturedShadowCascades = false;
+            _capturedShadowDist = false;
+            _capturedCamShadowDist = false;
+
+            _appliedAsyncUpload = false;
+            _appliedSoftParticles = false;
+            _appliedPostFx = false;
             _appliedLayerCull = false;
+            _appliedPropLayerCull = false;
+            _appliedFarClip = false;
+            _appliedPixelLightCount = false;
+            _appliedReflectionProbes = false;
+            _appliedSoftVegetation = false;
+            _appliedShadowResolution = false;
+            _appliedMasterTextureLimit = false;
             _appliedLodBias = false;
+            _appliedShadowCascades = false;
             _appliedShadowDist = false;
-            _ulodDetected = false;
-            _themeMixerDetected = false;
-            _dynamicResModDetected = false;
-            _moreFpsDetected = false;
-            _mcsbDetected = false;
+            _appliedBuildingLod = false;
+            _appliedTreeLod = false;
+            _appliedPropLod = false;
+            _appliedVehicleLod = false;
+            _appliedBuildingMaxPropDist = false;
+
+            _prefabsCaptured = false;
+            _compat.Reset();
             _compatDetectionLogged = false;
             _origPostFxState.Clear();
+            _disabledPostFx.Clear();
             _origBuildingLod.Clear();
             _origTreeLod.Clear();
             _origPropLod.Clear();
             _origVehicleLod.Clear();
+            _lastAppliedBuildMult = -1f;
+            _lastAppliedTreeMult = -1f;
+            _lastAppliedPropLodMult = -1f;
+            _lastAppliedPropMaxMult = -1f;
+            _lastAppliedVehMult = -1f;
+        }
+
+        private void EnsureAsyncUploadCaptured()
+        {
+            if (_capturedAsyncUpload) return;
+            _origAsyncUploadBuf = QualitySettings.asyncUploadBufferSize;
+            _origAsyncUploadSlice = QualitySettings.asyncUploadTimeSlice;
+            _origMaxQueuedFrames = QualitySettings.maxQueuedFrames;
+            _capturedAsyncUpload = true;
+        }
+
+        private void EnsureSoftParticlesCaptured()
+        {
+            if (_capturedSoftParticles) return;
+            _origSoftParticles = QualitySettings.softParticles;
+            _capturedSoftParticles = true;
+        }
+
+        private void EnsurePostFxCaptured()
+        {
+            if (_capturedPostFx) return;
+            CameraController cc = CameraControllerRef.Get();
+            if (cc == null || cc.m_NormalPostChain == null) return;
+            for (int i = 0; i < cc.m_NormalPostChain.Length; i++)
+            {
+                MonoBehaviour mb = cc.m_NormalPostChain[i];
+                if (mb != null && !_origPostFxState.ContainsKey(mb))
+                    _origPostFxState[mb] = mb.enabled;
+            }
+            _capturedPostFx = true;
+        }
+
+        private void EnsureLayerCullCaptured(Camera cam)
+        {
+            if (_capturedLayerCull || cam == null) return;
+            _origLayerCullDistances = (float[])cam.layerCullDistances.Clone();
+            _origLayerCullSpherical = cam.layerCullSpherical;
+            _capturedLayerCull = true;
+        }
+
+        private void EnsureFarClipCaptured(Camera cam)
+        {
+            if (_capturedFarClip || cam == null) return;
+            _origFarClipPlane = cam.farClipPlane;
+            _capturedFarClip = true;
+        }
+
+        private void EnsurePixelLightCaptured()
+        {
+            if (_capturedPixelLightCount) return;
+            _origPixelLightCount = QualitySettings.pixelLightCount;
+            _capturedPixelLightCount = true;
+        }
+
+        private void EnsureReflectionProbesCaptured()
+        {
+            if (_capturedReflectionProbes) return;
+            _origRealtimeReflectionProbes = QualitySettings.realtimeReflectionProbes;
+            _capturedReflectionProbes = true;
+        }
+
+        private void EnsureSoftVegetationCaptured()
+        {
+            if (_capturedSoftVegetation) return;
+            _origSoftVegetation = QualitySettings.softVegetation;
+            _capturedSoftVegetation = true;
+        }
+
+        private void EnsureShadowResolutionCaptured()
+        {
+            if (_capturedShadowResolution) return;
+            _origShadowResolution = QualitySettings.shadowResolution;
+            _capturedShadowResolution = true;
+        }
+
+        private void EnsureMasterTextureLimitCaptured()
+        {
+            if (_capturedMasterTextureLimit) return;
+            _origMasterTextureLimit = QualitySettings.masterTextureLimit;
+            _capturedMasterTextureLimit = true;
+        }
+
+        private void EnsureLodBiasCaptured()
+        {
+            if (_capturedLodBias) return;
+            _origLodBias = QualitySettings.lodBias;
+            _capturedLodBias = true;
+        }
+
+        private void EnsureShadowCascadesCaptured()
+        {
+            if (_capturedShadowCascades) return;
+            _origShadowCascades = QualitySettings.shadowCascades;
+            _origShadowCascade2Split = QualitySettings.shadowCascade2Split;
+            _capturedShadowCascades = true;
+        }
+
+        private void EnsureShadowDistCaptured(CameraController cc)
+        {
+            if (!_capturedShadowDist)
+            {
+                _origShadowDistance = QualitySettings.shadowDistance;
+                _capturedShadowDist = true;
+            }
+            if (!_capturedCamShadowDist && cc != null)
+            {
+                _origCamMaxShadowDist = cc.m_maxShadowDistance;
+                _capturedCamShadowDist = true;
+            }
         }
 
         public void CaptureVanilla()
         {
-            if (_vanillaCaptured) return;
-            _vanillaCaptured = true;
-            _origShadowCascades = QualitySettings.shadowCascades;
-            _origShadowCascade2Split = QualitySettings.shadowCascade2Split;
-            _origShadowDistance = QualitySettings.shadowDistance;
-            _origLodBias = QualitySettings.lodBias;
-            _origSoftParticles = QualitySettings.softParticles;
-            _origAsyncUploadBuf = QualitySettings.asyncUploadBufferSize;
-            _origAsyncUploadSlice = QualitySettings.asyncUploadTimeSlice;
-            _origMaxQueuedFrames = QualitySettings.maxQueuedFrames;
-            _origPixelLightCount = QualitySettings.pixelLightCount;
-            _origRealtimeReflectionProbes = QualitySettings.realtimeReflectionProbes;
-            _origSoftVegetation = QualitySettings.softVegetation;
-            _origShadowResolution = QualitySettings.shadowResolution;
-            _origMasterTextureLimit = QualitySettings.masterTextureLimit;
-
-            CameraController cc = UnityEngine.Object.FindObjectOfType<CameraController>();
-            if (cc != null)
-            {
-                _origCamMaxShadowDist = cc.m_maxShadowDistance;
-                _origCamMinShadowDist = cc.m_minShadowDistance;
-                if (cc.m_NormalPostChain != null)
-                {
-                    for (int i = 0; i < cc.m_NormalPostChain.Length; i++)
-                    {
-                        MonoBehaviour mb = cc.m_NormalPostChain[i];
-                        if (mb != null && !_origPostFxState.ContainsKey(mb))
-                        {
-                            _origPostFxState[mb] = mb.enabled;
-                        }
-                    }
-                }
-            }
-            Camera cam = Camera.main;
+            // Read-only baseline helper kept for backward compatibility; mutations also lazy-capture before first write.
+            EnsureShadowCascadesCaptured();
+            EnsureShadowDistCaptured(CameraControllerRef.Get());
+            EnsureLodBiasCaptured();
+            EnsureSoftParticlesCaptured();
+            EnsureAsyncUploadCaptured();
+            EnsurePixelLightCaptured();
+            EnsureReflectionProbesCaptured();
+            EnsureSoftVegetationCaptured();
+            EnsureShadowResolutionCaptured();
+            EnsureMasterTextureLimitCaptured();
+            EnsurePostFxCaptured();
+            Camera cam = CameraControllerRef.GetCityCamera();
             if (cam != null)
             {
-                _origLayerCullDistances = (float[])cam.layerCullDistances.Clone();
-                _origLayerCullSpherical = cam.layerCullSpherical;
-                _origFarClipPlane = cam.farClipPlane;
+                EnsureLayerCullCaptured(cam);
+                EnsureFarClipCaptured(cam);
             }
-            SafetyGuard.Log("Captured vanilla GPU state: cascades=" + _origShadowCascades +
+            SafetyGuard.Log("Captured baseline GPU state: cascades=" + _origShadowCascades +
                 ", shadowDist=" + _origShadowDistance + ", lodBias=" + _origLodBias +
                 ", asyncBuf=" + _origAsyncUploadBuf + "MB, maxQueued=" + _origMaxQueuedFrames);
         }
@@ -272,64 +440,117 @@ namespace CS1Turbo.Optimizations
 
         public void ApplyStaticSettings(TurboConfig cfg)
         {
-            if (!_vanillaCaptured) CaptureVanilla();
+            if (cfg == null) return;
+            _lastCfg = cfg;
 
             if (!cfg.Enabled)
             {
-                RestoreVanilla();
+                RestoreVanilla(cfg);
                 return;
             }
 
-            // 1. PCIe 3.0 x4 / 4 GB VRAM async upload tuning
+            bool shadowLightCompat = IsShadowLightingCompatActive(cfg);
+            bool lodCompat = IsLodVisibilityCompatActive(cfg);
+            bool propCompat = IsPropVisibilityCompatActive(cfg);
+            bool farClipCompat = IsFarClipCompatActive(cfg);
+
+            // Release Turbo ownership flags immediately if an external mod now owns a domain (never overwrite external values).
+            if (shadowLightCompat) ReleaseShadowLightingOwnership();
+            if (lodCompat) ReleaseLodVisibilityOwnership();
+            else if (propCompat) ReleasePropVisibilityOwnership();
+            if (farClipCompat) ReleaseFarClipOwnership();
+
+            // 1. PCIe 3.0 x4 / async upload tuning (safe across lighting/LOD mods)
             if (cfg.EnablePcieUploadTuning && !SafetyGuard.IsTripped("GpuOptimizer.PcieUpload"))
             {
                 SafetyGuard.RunSafe("GpuOptimizer.PcieUpload", delegate
                 {
+                    EnsureAsyncUploadCaptured();
                     QualitySettings.asyncUploadBufferSize = cfg.AsyncUploadBufferSizeMB;
                     QualitySettings.asyncUploadTimeSlice = cfg.AsyncUploadTimeSliceMs;
                     QualitySettings.maxQueuedFrames = cfg.MaxQueuedFrames;
+                    _appliedAsyncUpload = true;
                 });
             }
-            else if (_vanillaCaptured)
+            else if (_appliedAsyncUpload)
             {
-                QualitySettings.asyncUploadBufferSize = _origAsyncUploadBuf;
-                QualitySettings.asyncUploadTimeSlice = _origAsyncUploadSlice;
-                QualitySettings.maxQueuedFrames = _origMaxQueuedFrames;
+                RestoreAsyncUpload();
             }
 
-            // 2. Post-processing trim
-            if (!cfg.LockPostProcessing)
+            // 2. Post-processing trim (hands off when lighting/shadow mod is active)
+            if (!shadowLightCompat && !cfg.LockPostProcessing)
             {
                 SafetyGuard.RunSafe("GpuOptimizer.PostFx", delegate
                 {
-                    QualitySettings.softParticles = (cfg.EnablePostFxTrim && cfg.DisableSoftParticles) ? false : _origSoftParticles;
-                    foreach (KeyValuePair<MonoBehaviour, bool> kv in _origPostFxState)
+                    bool disableSoftParticles = cfg.EnablePostFxTrim && cfg.DisableSoftParticles;
+                    if (disableSoftParticles)
                     {
-                        if (kv.Key == null) continue;
-                        string typeName = kv.Key.GetType().Name;
-                        if (cfg.EnablePostFxTrim && cfg.DisableTiltShift && typeName.IndexOf("TiltShift", StringComparison.OrdinalIgnoreCase) >= 0)
-                            kv.Key.enabled = false;
-                        else if (cfg.EnablePostFxTrim && cfg.DisableFilmGrain && typeName.IndexOf("FilmGrain", StringComparison.OrdinalIgnoreCase) >= 0)
-                            kv.Key.enabled = false;
-                        else
-                            kv.Key.enabled = kv.Value;
+                        EnsureSoftParticlesCaptured();
+                        QualitySettings.softParticles = false;
+                        _appliedSoftParticles = true;
+                    }
+                    else if (_appliedSoftParticles)
+                    {
+                        RestoreSoftParticles();
+                    }
+
+                    bool wantAnyPostTrim = cfg.EnablePostFxTrim && (cfg.DisableTiltShift || cfg.DisableFilmGrain);
+                    if (wantAnyPostTrim)
+                    {
+                        EnsurePostFxCaptured();
+                        bool anyDisabled = false;
+                        foreach (KeyValuePair<MonoBehaviour, bool> kv in _origPostFxState)
+                        {
+                            MonoBehaviour mb = kv.Key;
+                            if (mb == null) continue;
+                            string typeName = mb.GetType().Name;
+                            bool shouldDisable =
+                                (cfg.DisableTiltShift && typeName.IndexOf("TiltShift", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                (cfg.DisableFilmGrain && typeName.IndexOf("FilmGrain", StringComparison.OrdinalIgnoreCase) >= 0);
+                            if (shouldDisable && kv.Value)
+                            {
+                                mb.enabled = false;
+                                if (!_disabledPostFx.Contains(mb)) _disabledPostFx.Add(mb);
+                                anyDisabled = true;
+                            }
+                            else if (_disabledPostFx.Contains(mb))
+                            {
+                                mb.enabled = kv.Value;
+                                _disabledPostFx.Remove(mb);
+                            }
+                        }
+                        _appliedPostFx = anyDisabled || _disabledPostFx.Count > 0;
+                    }
+                    else if (_appliedPostFx)
+                    {
+                        RestorePostFx();
                     }
                 });
             }
 
-            // 3. Spherical layer culling + farClipPlane trim (cuts distant batched draw calls & VRAM)
+            // 3. Spherical layer culling + farClipPlane trim (real city camera)
             SafetyGuard.RunSafe("GpuOptimizer.LayerCull", delegate
             {
-                Camera cam = Camera.main;
+                Camera cam = CameraControllerRef.GetCityCamera();
                 if (cam == null) return;
-                if (cfg.EnableLayerCulling && !IsUlodCompatActive(cfg))
+
+                if (!lodCompat && cfg.EnableLayerCulling)
                 {
+                    EnsureLayerCullCaptured(cam);
                     float[] dists = (float[])(_origLayerCullDistances != null ? _origLayerCullDistances.Clone() : new float[32]);
                     int propsLayer = LayerMask.NameToLayer("Props");
                     int citizensLayer = LayerMask.NameToLayer("Citizens");
                     int vehiclesLayer = LayerMask.NameToLayer("Vehicles");
                     int treesLayer = LayerMask.NameToLayer("Trees");
-                    if (propsLayer >= 0 && propsLayer < 32) dists[propsLayer] = cfg.PropCullDistance * AdaptiveLodMult;
+                    if (!propCompat && propsLayer >= 0 && propsLayer < 32)
+                    {
+                        dists[propsLayer] = cfg.PropCullDistance * AdaptiveLodMult;
+                        _appliedPropLayerCull = true;
+                    }
+                    else
+                    {
+                        _appliedPropLayerCull = false;
+                    }
                     if (citizensLayer >= 0 && citizensLayer < 32) dists[citizensLayer] = cfg.CitizenCullDistance * AdaptiveLodMult;
                     if (vehiclesLayer >= 0 && vehiclesLayer < 32) dists[vehiclesLayer] = cfg.VehicleCullDistance * AdaptiveLodMult;
                     if (treesLayer >= 0 && treesLayer < 32) dists[treesLayer] = cfg.TreeCullDistance * AdaptiveLodMult;
@@ -337,120 +558,221 @@ namespace CS1Turbo.Optimizations
                     cam.layerCullSpherical = true;
                     _appliedLayerCull = true;
                 }
-                else if (_appliedLayerCull)
+                else if (!lodCompat && _appliedLayerCull)
                 {
                     RestoreLayerCull();
                 }
-                cam.farClipPlane = cfg.EnableFarClipTrim ? Mathf.Min(_origFarClipPlane, cfg.FarClipDistance) : _origFarClipPlane;
-            });
 
-            // 3b. Iteration 2 GPU/VRAM savings: cap VeryHigh shadow map (saves ~64-128MB VRAM on RX 6500 XT), pixel lights & vegetation
-            SafetyGuard.RunSafe("GpuOptimizer.Iter2", delegate
-            {
-                QualitySettings.pixelLightCount = cfg.PixelLightCount;
-                QualitySettings.realtimeReflectionProbes = false;
-                QualitySettings.softVegetation = false;
-                if (cfg.CapShadowResolutionHigh && !cfg.LockShadowQuality && QualitySettings.shadowResolution == ShadowResolution.VeryHigh)
+                if (!farClipCompat)
                 {
-                    QualitySettings.shadowResolution = ShadowResolution.High;
+                    if (cfg.EnableFarClipTrim)
+                    {
+                        EnsureFarClipCaptured(cam);
+                        cam.farClipPlane = Mathf.Min(_origFarClipPlane, cfg.FarClipDistance);
+                        _appliedFarClip = true;
+                    }
+                    else if (_appliedFarClip)
+                    {
+                        RestoreFarClip();
+                    }
                 }
             });
 
-            // 3c. VRAM Saver (Medium mipmap = masterTextureLimit 1 frees ~800-1400 MB VRAM on RX 6500 XT)
+            // 3b. Explicit Iter2 GPU/VRAM toggles (hands off when lighting/shadow mod is active)
+            if (!shadowLightCompat)
+            {
+                SafetyGuard.RunSafe("GpuOptimizer.Iter2", delegate
+                {
+                    if (cfg.EnablePixelLightTuning)
+                    {
+                        EnsurePixelLightCaptured();
+                        QualitySettings.pixelLightCount = cfg.PixelLightCount;
+                        _appliedPixelLightCount = true;
+                    }
+                    else if (_appliedPixelLightCount)
+                    {
+                        RestorePixelLight();
+                    }
+
+                    if (cfg.DisableRealtimeReflectionProbes)
+                    {
+                        EnsureReflectionProbesCaptured();
+                        QualitySettings.realtimeReflectionProbes = false;
+                        _appliedReflectionProbes = true;
+                    }
+                    else if (_appliedReflectionProbes)
+                    {
+                        RestoreReflectionProbes();
+                    }
+
+                    if (cfg.DisableSoftVegetation)
+                    {
+                        EnsureSoftVegetationCaptured();
+                        QualitySettings.softVegetation = false;
+                        _appliedSoftVegetation = true;
+                    }
+                    else if (_appliedSoftVegetation)
+                    {
+                        RestoreSoftVegetation();
+                    }
+
+                    if (cfg.CapShadowResolutionHigh && !cfg.LockShadowQuality)
+                    {
+                        EnsureShadowResolutionCaptured();
+                        if (QualitySettings.shadowResolution == ShadowResolution.VeryHigh)
+                        {
+                            QualitySettings.shadowResolution = ShadowResolution.High;
+                            _appliedShadowResolution = true;
+                        }
+                    }
+                    else if (_appliedShadowResolution)
+                    {
+                        RestoreShadowResolution();
+                    }
+                });
+            }
+
+            // 3c. VRAM Saver (explicit opt-in; never auto-enabled)
             SafetyGuard.RunSafe("GpuOptimizer.VramSaver", delegate
             {
-                int wantLimit = cfg.EnableVramSaver ? 1 : _origMasterTextureLimit;
-                if (QualitySettings.masterTextureLimit != wantLimit)
-                    QualitySettings.masterTextureLimit = wantLimit;
+                if (cfg.EnableVramSaver)
+                {
+                    EnsureMasterTextureLimitCaptured();
+                    if (QualitySettings.masterTextureLimit != 1)
+                        QualitySettings.masterTextureLimit = 1;
+                    _appliedMasterTextureLimit = true;
+                }
+                else if (_appliedMasterTextureLimit)
+                {
+                    RestoreMasterTextureLimit();
+                }
             });
 
-            // 4. Unity & Prefab LOD tuning
-            if (IsUlodCompatActive(cfg))
-            {
-                RestoreLodBias();
-                RestorePrefabLod();
-            }
-            else if (!cfg.LockLodBias)
+            // 4. Unity & Prefab LOD tuning (hands off when ULOD / Visibility Control is active)
+            if (!lodCompat && !cfg.LockLodBias)
             {
                 if (cfg.EnableLodTuning)
                 {
+                    EnsureLodBiasCaptured();
                     QualitySettings.lodBias = Mathf.Clamp(cfg.UnityLodBias * AdaptiveLodMult, 0.6f, 3.0f);
                     _appliedLodBias = true;
-                    ApplyPrefabLod(cfg.BuildingLodMultiplier * AdaptiveLodMult,
+                    ApplyPrefabLod(
+                        cfg.BuildingLodMultiplier * AdaptiveLodMult,
                         cfg.TreeLodMultiplier * AdaptiveLodMult,
                         cfg.PropLodMultiplier * AdaptiveLodMult,
-                        cfg.VehicleLodMultiplier * AdaptiveLodMult);
+                        cfg.PropMaxDistanceMultiplier,
+                        cfg.VehicleLodMultiplier * AdaptiveLodMult,
+                        !propCompat);
                 }
                 else
                 {
                     RestoreLodBias();
-                    RestorePrefabLod();
+                    RestorePrefabLod(true, !propCompat);
                 }
             }
-            if (IsUlodCompatActive(cfg) || !cfg.EnableSmartShadows)
+
+            if (!shadowLightCompat && !lodCompat && !farClipCompat && !cfg.EnableSmartShadows && _appliedShadowDist)
                 RestoreShadowDistance();
+            if (!shadowLightCompat && !cfg.EnableSmartShadows && _appliedShadowCascades)
+                RestoreShadowCascades();
         }
 
         public void UpdatePerFrame(TurboConfig cfg)
         {
-            if (!cfg.Enabled || !cfg.EnableSmartShadows)
+            if (cfg == null) return;
+            _lastCfg = cfg;
+            if (SafetyGuard.IsTripped("GpuOptimizer.Shadows")) return;
+
+            bool shadowLightCompat = IsShadowLightingCompatActive(cfg);
+            if (shadowLightCompat)
             {
-                RestoreShadowDistance();
+                ReleaseShadowLightingOwnership();
                 return;
             }
-            bool ulodCompat = IsUlodCompatActive(cfg);
-            if (ulodCompat) RestoreShadowDistance();
-            if (cfg.LockShadowDistance && !ulodCompat) return;
-            if (SafetyGuard.IsTripped("GpuOptimizer.Shadows")) return;
+
+            bool lodCompat = IsLodVisibilityCompatActive(cfg);
+            bool farClipCompat = IsFarClipCompatActive(cfg);
+            bool shadowDistBlocked = lodCompat || farClipCompat;
+            if (!cfg.Enabled || !cfg.EnableSmartShadows)
+            {
+                if (!shadowDistBlocked && _appliedShadowDist) RestoreShadowDistance();
+                if (_appliedShadowCascades) RestoreShadowCascades();
+                return;
+            }
+            if (shadowDistBlocked && _appliedShadowDist)
+            {
+                _appliedShadowDist = false;
+            }
 
             try
             {
-                ApplyFrameShadows(cfg, ulodCompat);
+                ApplyFrameShadows(cfg, shadowDistBlocked);
                 SafetyGuard.RecordSuccess("GpuOptimizer.Shadows");
             }
             catch (Exception ex) { SafetyGuard.RecordError("GpuOptimizer.Shadows", ex); }
         }
 
-        private void ApplyFrameShadows(TurboConfig cfg, bool ulodCompat)
+        private void ApplyFrameShadows(TurboConfig cfg, bool lodCompat)
+        {
+            CameraController cc = CameraControllerRef.Get();
+            if (cc == null) return;
+
+            // Scale shadow distance smoothly with camera altitude (zoom level)
+            float zoom = Mathf.Clamp(cc.m_currentSize, 40f, 3000f);
+            float t = Mathf.InverseLerp(80f, 1400f, zoom);
+
+            if (!lodCompat && !cfg.LockShadowDistance)
             {
-                CameraController cc = CameraControllerRef.Get();
-                if (cc == null) return;
+                EnsureShadowDistCaptured(cc);
+                float targetDist = Mathf.Lerp(cfg.ShadowBaseDistance, cfg.ShadowMaxZoomDistance, t) * AdaptiveShadowDistMult;
+                targetDist = Mathf.Clamp(targetDist, 140f, 2500f);
+                if (Mathf.Abs(QualitySettings.shadowDistance - targetDist) > 10f)
+                    QualitySettings.shadowDistance = targetDist;
+                cc.m_maxShadowDistance = targetDist;
+                _appliedShadowDist = true;
+            }
 
-                // Scale shadow distance smoothly with camera altitude (zoom level)
-                float zoom = Mathf.Clamp(cc.m_currentSize, 40f, 3000f);
-                float t = Mathf.InverseLerp(80f, 1400f, zoom);
-                if (!ulodCompat)
+            // LockShadowDistance is decoupled from LockShadowQuality so locking distance never freezes cascades.
+            if (!cfg.LockShadowQuality)
+            {
+                EnsureShadowCascadesCaptured();
+                int wantCascades = AdaptiveShadowCascadesOverride > 0 ? AdaptiveShadowCascadesOverride : cfg.ShadowCascades;
+                if (zoom > 1000f && wantCascades > 2 && cfg.Profile != TurboProfile.MaximumQuality)
+                    wantCascades = 2;
+                if (QualitySettings.shadowCascades != wantCascades)
                 {
-                    float targetDist = Mathf.Lerp(cfg.ShadowBaseDistance, cfg.ShadowMaxZoomDistance, t) * AdaptiveShadowDistMult;
-                    targetDist = Mathf.Clamp(targetDist, 140f, 2500f);
-                    if (Mathf.Abs(QualitySettings.shadowDistance - targetDist) > 10f)
-                        QualitySettings.shadowDistance = targetDist;
-                    cc.m_maxShadowDistance = targetDist;
-                    _appliedShadowDist = true;
+                    QualitySettings.shadowCascades = wantCascades;
+                    if (wantCascades == 2) QualitySettings.shadowCascade2Split = cfg.ShadowCascade2Split;
                 }
-
-                if (!cfg.LockShadowQuality)
-                {
-                    int wantCascades = AdaptiveShadowCascadesOverride > 0 ? AdaptiveShadowCascadesOverride : cfg.ShadowCascades;
-                    // When zoomed very far out (>1000m), 2 cascades give virtually identical visual fidelity at half shadow-pass cost
-                    if (zoom > 1000f && wantCascades > 2) wantCascades = 2;
-                    if (QualitySettings.shadowCascades != wantCascades)
-                    {
-                        QualitySettings.shadowCascades = wantCascades;
-                        if (wantCascades == 2) QualitySettings.shadowCascade2Split = cfg.ShadowCascade2Split;
-                    }
-                }
+                _appliedShadowCascades = true;
+            }
         }
 
-        private void ApplyPrefabLod(float buildMult, float treeMult, float propMult, float vehMult)
+        private void ApplyPrefabLod(float buildMult, float treeMult, float propLodMult, float propMaxMult, float vehMult, bool allowProps)
         {
             if (!_prefabsCaptured) CapturePrefabs();
-            if (_lodCurrentlyApplied &&
-                Mathf.Abs(buildMult - _lastAppliedBuildMult) < 0.02f &&
-                Mathf.Abs(treeMult - _lastAppliedTreeMult) < 0.02f &&
-                Mathf.Abs(propMult - _lastAppliedPropMult) < 0.02f &&
-                Mathf.Abs(vehMult - _lastAppliedVehMult) < 0.02f)
-                return;
+            if (!_prefabsCaptured) return;
+
+            bool needPropChange = allowProps && (
+                !_appliedPropLod ||
+                !_appliedBuildingMaxPropDist ||
+                Mathf.Abs(propLodMult - _lastAppliedPropLodMult) >= 0.02f ||
+                Mathf.Abs(propMaxMult - _lastAppliedPropMaxMult) >= 0.02f);
+
+            bool needNonPropChange =
+                !_appliedBuildingLod ||
+                !_appliedTreeLod ||
+                !_appliedVehicleLod ||
+                Mathf.Abs(buildMult - _lastAppliedBuildMult) >= 0.02f ||
+                Mathf.Abs(treeMult - _lastAppliedTreeMult) >= 0.02f ||
+                Mathf.Abs(vehMult - _lastAppliedVehMult) >= 0.02f;
+
+            if (!needPropChange && !needNonPropChange) return;
+
+            bool dirtyBuildings = false;
+            bool dirtyTrees = false;
+            bool dirtyProps = false;
+            bool dirtyVehicles = false;
 
             SafetyGuard.RunSafe("GpuOptimizer.PrefabLod", delegate
             {
@@ -459,130 +781,415 @@ namespace CS1Turbo.Optimizations
                     if (kv.Key == null) continue;
                     kv.Key.m_minLodDistance = Mathf.Max(60f, kv.Value.x * buildMult);
                     kv.Key.m_maxLodDistance = Mathf.Max(120f, kv.Value.y * buildMult);
-                    kv.Key.m_maxPropDistance = Mathf.Max(80f, kv.Value.z * propMult);
+                    if (allowProps)
+                    {
+                        float maxProp = propMaxMult >= 1.0f
+                            ? (kv.Value.z * propMaxMult)
+                            : Mathf.Max(Mathf.Min(kv.Value.z, 150f), kv.Value.z * propMaxMult);
+                        kv.Key.m_maxPropDistance = maxProp;
+                        _appliedBuildingMaxPropDist = true;
+                        dirtyProps = true;
+                    }
+                    dirtyBuildings = true;
                 }
+                _appliedBuildingLod = true;
+
                 foreach (KeyValuePair<TreeInfo, float> kv in _origTreeLod)
                 {
                     if (kv.Key == null) continue;
                     kv.Key.m_lodRenderDistance = Mathf.Max(50f, kv.Value * treeMult);
+                    dirtyTrees = true;
                 }
-                foreach (KeyValuePair<PropInfo, Vector2> kv in _origPropLod)
+                _appliedTreeLod = true;
+
+                if (allowProps)
                 {
-                    if (kv.Key == null) continue;
-                    kv.Key.m_lodRenderDistance = Mathf.Max(40f, kv.Value.x * propMult);
-                    kv.Key.m_maxRenderDistance = Mathf.Max(90f, kv.Value.y * propMult);
+                    foreach (KeyValuePair<PropInfo, Vector2> kv in _origPropLod)
+                    {
+                        if (kv.Key == null) continue;
+                        // Preserve 0f m_lodRenderDistance used by decals / no-LOD surface props.
+                        kv.Key.m_lodRenderDistance = kv.Value.x > 0f
+                            ? Mathf.Max(Mathf.Min(kv.Value.x, 40f), kv.Value.x * propLodMult)
+                            : 0f;
+                        float maxDist = propMaxMult >= 1.0f
+                            ? (kv.Value.y * propMaxMult)
+                            : Mathf.Max(Mathf.Min(kv.Value.y, 180f), kv.Value.y * propMaxMult);
+                        kv.Key.m_maxRenderDistance = maxDist;
+                        dirtyProps = true;
+                    }
+                    _appliedPropLod = true;
+                    _lastAppliedPropLodMult = propLodMult;
+                    _lastAppliedPropMaxMult = propMaxMult;
                 }
+
                 foreach (KeyValuePair<VehicleInfo, Vector2> kv in _origVehicleLod)
                 {
                     if (kv.Key == null) continue;
                     kv.Key.m_lodRenderDistance = Mathf.Max(40f, kv.Value.x * vehMult);
                     kv.Key.m_maxRenderDistance = Mathf.Max(120f, kv.Value.y * vehMult);
+                    dirtyVehicles = true;
                 }
-                _lodCurrentlyApplied = true;
+                _appliedVehicleLod = true;
+
                 _lastAppliedBuildMult = buildMult;
                 _lastAppliedTreeMult = treeMult;
-                _lastAppliedPropMult = propMult;
                 _lastAppliedVehMult = vehMult;
+
+                RefreshRenderGroups(dirtyBuildings, dirtyTrees, dirtyProps, dirtyVehicles);
             });
         }
 
-        private void RestorePrefabLod()
+        private void RestorePrefabLod(bool restoreNonProps, bool restoreProps)
         {
-            if (!_lodCurrentlyApplied) return;
-            foreach (KeyValuePair<BuildingInfo, Vector3> kv in _origBuildingLod)
+            bool dirtyBuildings = false;
+            bool dirtyTrees = false;
+            bool dirtyProps = false;
+            bool dirtyVehicles = false;
+
+            if (restoreNonProps && _appliedBuildingLod)
             {
-                if (kv.Key == null) continue;
-                kv.Key.m_minLodDistance = kv.Value.x;
-                kv.Key.m_maxLodDistance = kv.Value.y;
-                kv.Key.m_maxPropDistance = kv.Value.z;
+                foreach (KeyValuePair<BuildingInfo, Vector3> kv in _origBuildingLod)
+                {
+                    if (kv.Key == null) continue;
+                    kv.Key.m_minLodDistance = kv.Value.x;
+                    kv.Key.m_maxLodDistance = kv.Value.y;
+                    if (restoreProps && _appliedBuildingMaxPropDist)
+                        kv.Key.m_maxPropDistance = kv.Value.z;
+                    dirtyBuildings = true;
+                }
+                _appliedBuildingLod = false;
+                if (restoreProps && _appliedBuildingMaxPropDist)
+                {
+                    _appliedBuildingMaxPropDist = false;
+                    dirtyProps = true;
+                }
             }
-            foreach (KeyValuePair<TreeInfo, float> kv in _origTreeLod)
+            else if (restoreProps && _appliedBuildingMaxPropDist)
             {
-                if (kv.Key == null) continue;
-                kv.Key.m_lodRenderDistance = kv.Value;
+                foreach (KeyValuePair<BuildingInfo, Vector3> kv in _origBuildingLod)
+                {
+                    if (kv.Key == null) continue;
+                    kv.Key.m_maxPropDistance = kv.Value.z;
+                    dirtyProps = true;
+                }
+                _appliedBuildingMaxPropDist = false;
             }
-            foreach (KeyValuePair<PropInfo, Vector2> kv in _origPropLod)
+
+            if (restoreNonProps && _appliedTreeLod)
             {
-                if (kv.Key == null) continue;
-                kv.Key.m_lodRenderDistance = kv.Value.x;
-                kv.Key.m_maxRenderDistance = kv.Value.y;
+                foreach (KeyValuePair<TreeInfo, float> kv in _origTreeLod)
+                {
+                    if (kv.Key == null) continue;
+                    kv.Key.m_lodRenderDistance = kv.Value;
+                    dirtyTrees = true;
+                }
+                _appliedTreeLod = false;
             }
-            foreach (KeyValuePair<VehicleInfo, Vector2> kv in _origVehicleLod)
+
+            if (restoreProps && _appliedPropLod)
             {
-                if (kv.Key == null) continue;
-                kv.Key.m_lodRenderDistance = kv.Value.x;
-                kv.Key.m_maxRenderDistance = kv.Value.y;
+                foreach (KeyValuePair<PropInfo, Vector2> kv in _origPropLod)
+                {
+                    if (kv.Key == null) continue;
+                    kv.Key.m_lodRenderDistance = kv.Value.x;
+                    kv.Key.m_maxRenderDistance = kv.Value.y;
+                    dirtyProps = true;
+                }
+                _appliedPropLod = false;
+                _lastAppliedPropLodMult = -1f;
+                _lastAppliedPropMaxMult = -1f;
             }
-            _lodCurrentlyApplied = false;
+
+            if (restoreNonProps && _appliedVehicleLod)
+            {
+                foreach (KeyValuePair<VehicleInfo, Vector2> kv in _origVehicleLod)
+                {
+                    if (kv.Key == null) continue;
+                    kv.Key.m_lodRenderDistance = kv.Value.x;
+                    kv.Key.m_maxRenderDistance = kv.Value.y;
+                    dirtyVehicles = true;
+                }
+                _appliedVehicleLod = false;
+            }
+
+            if (restoreNonProps)
+            {
+                _lastAppliedBuildMult = -1f;
+                _lastAppliedTreeMult = -1f;
+                _lastAppliedVehMult = -1f;
+            }
+
+            if (dirtyBuildings || dirtyTrees || dirtyProps || dirtyVehicles)
+                RefreshRenderGroups(dirtyBuildings, dirtyTrees, dirtyProps, dirtyVehicles);
+        }
+
+        private static void RefreshRenderGroups(bool buildings, bool trees, bool props, bool vehicles)
+        {
+            if (!buildings && !trees && !props && !vehicles) return;
+            SafetyGuard.RunSafe("GpuOptimizer.RefreshRenderGroups", delegate
+            {
+                if (!RenderManager.exists) return;
+                RenderGroup[] groups = RenderManager.instance.m_groups;
+                if (groups == null) return;
+
+                int buildingsLayer = buildings ? LayerMask.NameToLayer("Buildings") : -1;
+                int treesLayer = trees ? LayerMask.NameToLayer("Trees") : -1;
+                int propsLayer = props ? LayerMask.NameToLayer("Props") : -1;
+                int vehiclesLayer = vehicles ? LayerMask.NameToLayer("Vehicles") : -1;
+
+                if (buildingsLayer < 0 && treesLayer < 0 && propsLayer < 0 && vehiclesLayer < 0) return;
+
+                for (int i = 0; i < groups.Length; i++)
+                {
+                    RenderGroup group = groups[i];
+                    if (group == null) continue;
+                    bool touched = false;
+                    if (buildingsLayer >= 0) { group.SetLayerDataDirty(buildingsLayer); touched = true; }
+                    if (treesLayer >= 0) { group.SetLayerDataDirty(treesLayer); touched = true; }
+                    if (propsLayer >= 0) { group.SetLayerDataDirty(propsLayer); touched = true; }
+                    if (vehiclesLayer >= 0) { group.SetLayerDataDirty(vehiclesLayer); touched = true; }
+                    if (touched) group.UpdateMeshData();
+                }
+            });
+        }
+
+        private void ReleaseShadowLightingOwnership()
+        {
+            _appliedSoftParticles = false;
+            _appliedPostFx = false;
+            _disabledPostFx.Clear();
+            _appliedPixelLightCount = false;
+            _appliedReflectionProbes = false;
+            _appliedSoftVegetation = false;
+            _appliedShadowResolution = false;
+            _appliedShadowCascades = false;
+            _appliedShadowDist = false;
+        }
+
+        private void ReleaseLodVisibilityOwnership()
+        {
+            _appliedLayerCull = false;
+            _appliedPropLayerCull = false;
+            _appliedLodBias = false;
+            _appliedShadowDist = false;
+            _appliedBuildingLod = false;
+            _appliedTreeLod = false;
+            _appliedPropLod = false;
+            _appliedVehicleLod = false;
+            _appliedBuildingMaxPropDist = false;
+            _lastAppliedBuildMult = -1f;
+            _lastAppliedTreeMult = -1f;
+            _lastAppliedPropLodMult = -1f;
+            _lastAppliedPropMaxMult = -1f;
+            _lastAppliedVehMult = -1f;
+        }
+
+        private void ReleasePropVisibilityOwnership()
+        {
+            _appliedPropLayerCull = false;
+            _appliedPropLod = false;
+            _appliedBuildingMaxPropDist = false;
+            _lastAppliedPropLodMult = -1f;
+            _lastAppliedPropMaxMult = -1f;
+        }
+
+        private void ReleaseFarClipOwnership()
+        {
+            _appliedFarClip = false;
+            _appliedShadowDist = false;
+        }
+
+        private void RestoreAsyncUpload()
+        {
+            if (!_appliedAsyncUpload || !_capturedAsyncUpload) return;
+            QualitySettings.asyncUploadBufferSize = _origAsyncUploadBuf;
+            QualitySettings.asyncUploadTimeSlice = _origAsyncUploadSlice;
+            QualitySettings.maxQueuedFrames = _origMaxQueuedFrames;
+            _appliedAsyncUpload = false;
+        }
+
+        private void RestoreSoftParticles()
+        {
+            if (!_appliedSoftParticles || !_capturedSoftParticles) return;
+            QualitySettings.softParticles = _origSoftParticles;
+            _appliedSoftParticles = false;
+        }
+
+        private void RestorePostFx()
+        {
+            if (!_appliedPostFx) return;
+            for (int i = 0; i < _disabledPostFx.Count; i++)
+            {
+                MonoBehaviour mb = _disabledPostFx[i];
+                if (mb == null) continue;
+                bool orig;
+                if (_origPostFxState.TryGetValue(mb, out orig))
+                    mb.enabled = orig;
+            }
+            _disabledPostFx.Clear();
+            _appliedPostFx = false;
         }
 
         private void RestoreLayerCull()
         {
             if (!_appliedLayerCull) return;
-            Camera cam = Camera.main;
+            Camera cam = CameraControllerRef.GetCityCamera();
             if (cam == null) return;
             if (_origLayerCullDistances != null)
-                cam.layerCullDistances = (float[])_origLayerCullDistances.Clone();
+            {
+                float[] restore = (float[])_origLayerCullDistances.Clone();
+                int propsLayer = LayerMask.NameToLayer("Props");
+                // Keep external Prop Control / props layer cull untouched when Turbo does not own it.
+                if (!_appliedPropLayerCull && propsLayer >= 0 && propsLayer < 32)
+                {
+                    float[] live = cam.layerCullDistances;
+                    if (live != null && live.Length > propsLayer)
+                        restore[propsLayer] = live[propsLayer];
+                }
+                cam.layerCullDistances = restore;
+            }
             cam.layerCullSpherical = _origLayerCullSpherical;
             _appliedLayerCull = false;
+            _appliedPropLayerCull = false;
+        }
+
+        private void RestoreFarClip()
+        {
+            if (!_appliedFarClip || !_capturedFarClip) return;
+            Camera cam = CameraControllerRef.GetCityCamera();
+            if (cam == null) return;
+            cam.farClipPlane = _origFarClipPlane;
+            _appliedFarClip = false;
+        }
+
+        private void RestorePixelLight()
+        {
+            if (!_appliedPixelLightCount || !_capturedPixelLightCount) return;
+            QualitySettings.pixelLightCount = _origPixelLightCount;
+            _appliedPixelLightCount = false;
+        }
+
+        private void RestoreReflectionProbes()
+        {
+            if (!_appliedReflectionProbes || !_capturedReflectionProbes) return;
+            QualitySettings.realtimeReflectionProbes = _origRealtimeReflectionProbes;
+            _appliedReflectionProbes = false;
+        }
+
+        private void RestoreSoftVegetation()
+        {
+            if (!_appliedSoftVegetation || !_capturedSoftVegetation) return;
+            QualitySettings.softVegetation = _origSoftVegetation;
+            _appliedSoftVegetation = false;
+        }
+
+        private void RestoreShadowResolution()
+        {
+            if (!_appliedShadowResolution || !_capturedShadowResolution) return;
+            QualitySettings.shadowResolution = _origShadowResolution;
+            _appliedShadowResolution = false;
+        }
+
+        private void RestoreMasterTextureLimit()
+        {
+            if (!_appliedMasterTextureLimit || !_capturedMasterTextureLimit) return;
+            QualitySettings.masterTextureLimit = _origMasterTextureLimit;
+            _appliedMasterTextureLimit = false;
         }
 
         private void RestoreLodBias()
         {
-            if (!_appliedLodBias) return;
+            if (!_appliedLodBias || !_capturedLodBias) return;
             QualitySettings.lodBias = _origLodBias;
             _appliedLodBias = false;
+        }
+
+        private void RestoreShadowCascades()
+        {
+            if (!_appliedShadowCascades || !_capturedShadowCascades) return;
+            QualitySettings.shadowCascades = _origShadowCascades;
+            QualitySettings.shadowCascade2Split = _origShadowCascade2Split;
+            _appliedShadowCascades = false;
         }
 
         private void RestoreShadowDistance()
         {
             if (!_appliedShadowDist) return;
-            QualitySettings.shadowDistance = _origShadowDistance;
+            if (_capturedShadowDist)
+                QualitySettings.shadowDistance = _origShadowDistance;
             CameraController cc = CameraControllerRef.Get();
-            if (cc != null && _origCamMaxShadowDist > 0f)
+            if (cc != null && _capturedCamShadowDist && _origCamMaxShadowDist > 0f)
                 cc.m_maxShadowDistance = _origCamMaxShadowDist;
             _appliedShadowDist = false;
         }
 
         public void RestoreVanilla()
         {
-            if (!_vanillaCaptured) return;
-            QualitySettings.shadowCascades = _origShadowCascades;
-            QualitySettings.shadowCascade2Split = _origShadowCascade2Split;
-            RestoreShadowDistance();
-            RestoreLodBias();
-            RestoreLayerCull();
-            QualitySettings.softParticles = _origSoftParticles;
-            QualitySettings.asyncUploadBufferSize = _origAsyncUploadBuf;
-            QualitySettings.asyncUploadTimeSlice = _origAsyncUploadSlice;
-            QualitySettings.maxQueuedFrames = _origMaxQueuedFrames;
-            QualitySettings.pixelLightCount = _origPixelLightCount;
-            QualitySettings.realtimeReflectionProbes = _origRealtimeReflectionProbes;
-            QualitySettings.softVegetation = _origSoftVegetation;
-            QualitySettings.shadowResolution = _origShadowResolution;
-            QualitySettings.masterTextureLimit = _origMasterTextureLimit;
+            RestoreVanilla(_lastCfg);
+        }
 
-            foreach (KeyValuePair<MonoBehaviour, bool> kv in _origPostFxState)
+        public void RestoreVanilla(TurboConfig cfg)
+        {
+            bool shadowLightCompat = IsShadowLightingCompatActive(cfg);
+            bool lodCompat = IsLodVisibilityCompatActive(cfg);
+            bool propCompat = IsPropVisibilityCompatActive(cfg);
+            bool farClipCompat = IsFarClipCompatActive(cfg);
+
+            // Golden Rollback Rule: release ownership flags for externally-owned domains WITHOUT writing over them.
+            if (shadowLightCompat) ReleaseShadowLightingOwnership();
+            if (lodCompat) ReleaseLodVisibilityOwnership();
+            else if (propCompat) ReleasePropVisibilityOwnership();
+            if (farClipCompat) ReleaseFarClipOwnership();
+
+            // Always safe for Turbo-owned non-conflicting properties
+            if (_appliedAsyncUpload) RestoreAsyncUpload();
+            if (!farClipCompat && _appliedFarClip) RestoreFarClip();
+            if (_appliedMasterTextureLimit) RestoreMasterTextureLimit();
+
+            if (!shadowLightCompat)
             {
-                if (kv.Key != null) kv.Key.enabled = kv.Value;
+                if (_appliedShadowCascades) RestoreShadowCascades();
+                if (_appliedSoftParticles) RestoreSoftParticles();
+                if (_appliedPostFx) RestorePostFx();
+                if (_appliedPixelLightCount) RestorePixelLight();
+                if (_appliedReflectionProbes) RestoreReflectionProbes();
+                if (_appliedSoftVegetation) RestoreSoftVegetation();
+                if (_appliedShadowResolution) RestoreShadowResolution();
             }
-            Camera cam = Camera.main;
-            if (cam != null)
+
+            if (!lodCompat)
             {
-                cam.farClipPlane = _origFarClipPlane;
+                if (!shadowLightCompat && !farClipCompat && _appliedShadowDist) RestoreShadowDistance();
+                if (_appliedLodBias) RestoreLodBias();
+                if (_appliedLayerCull) RestoreLayerCull();
+                if (_appliedBuildingLod || _appliedTreeLod || _appliedPropLod || _appliedVehicleLod || _appliedBuildingMaxPropDist)
+                    RestorePrefabLod(true, !propCompat);
             }
-            RestorePrefabLod();
         }
     }
 
     internal static class CameraControllerRef
     {
         private static CameraController _cached;
+
         public static CameraController Get()
         {
             if (_cached == null) _cached = UnityEngine.Object.FindObjectOfType<CameraController>();
             return _cached;
         }
+
+        public static Camera GetCityCamera()
+        {
+            CameraController cc = Get();
+            if (cc != null)
+            {
+                if (cc.m_camera != null) return cc.m_camera;
+                Camera attached = cc.GetComponent<Camera>();
+                if (attached != null) return attached;
+            }
+            return Camera.main;
+        }
+
         public static void Clear() { _cached = null; }
     }
 }

@@ -17,7 +17,7 @@ if ($SpikeDiag) { $defines += 'SPIKE_DIAG' }
 if ($Isolated -or $defines.Count) {
     $NoDeploy = $true
     $variant = if ($defines.Count) { $defines -join '-' } else { 'off' }
-    $outDir = Join-Path $outDir "clean-123\$variant"
+    $outDir = Join-Path $outDir "clean-124\$variant"
 }
 $outDll = "$outDir\CS1Turbo.dll"
 $deployDir = "$localMods\CS1Turbo"

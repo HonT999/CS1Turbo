@@ -17,6 +17,7 @@ namespace CS1Turbo
     [Serializable]
     public class TurboConfig
     {
+        public int ConfigVersion = 4;
         public bool Enabled = true;
         public bool SafeMode = false;
         public TurboProfile Profile = TurboProfile.Balanced;
@@ -47,14 +48,14 @@ namespace CS1Turbo
 
         // GPU Optimizations (RX 6500 XT 4 GB VRAM + PCIe 3.0 x4)
         public bool EnableSmartShadows = true;
-        public float ShadowBaseDistance = 550f;
-        public float ShadowMaxZoomDistance = 1100f;
+        public float ShadowBaseDistance = 650f;
+        public float ShadowMaxZoomDistance = 1200f;
         public int ShadowCascades = 2;
-        public float ShadowCascade2Split = 0.28f;
+        public float ShadowCascade2Split = 0.30f;
         public bool EnableLayerCulling = true;
-        public float PropCullDistance = 550f;
-        public float CitizenCullDistance = 240f;
-        public float VehicleCullDistance = 900f;
+        public float PropCullDistance = 1000f;
+        public float CitizenCullDistance = 260f;
+        public float VehicleCullDistance = 1000f;
         public bool EnableLodTuning = true;
         public bool AutoDetectCompatMods = true;
         public bool CompatUlod = false;
@@ -62,16 +63,22 @@ namespace CS1Turbo
         public bool CompatDynamicResolution = false;
         public bool CompatMoreFps = false;
         public bool CompatMcsb = false;
+        public bool CompatVisibilityControl = false;
+        public bool CompatPropControl = false;
+        public bool CompatRenderIt = false;
+        public bool CompatLightAndShade = false;
+        public bool CompatAcme = false;
 
-        // Phase A opt-ins and Safe Mode are preserved across profiles except Vanilla.
+        // Phase A opt-ins are preserved except in Vanilla; Balanced also resets Safe Mode.
         public bool EnableUiGcReduction = false;
         public bool EnableFastFrustumCull = false;
         public bool EnableTreeAtlasThrottle = false;
-        public float BuildingLodMultiplier = 0.85f;
-        public float TreeLodMultiplier = 0.78f;
-        public float PropLodMultiplier = 0.65f;
-        public float VehicleLodMultiplier = 0.75f;
-        public float UnityLodBias = 1.4f;
+        public float BuildingLodMultiplier = 0.90f;
+        public float TreeLodMultiplier = 0.85f;
+        public float PropLodMultiplier = 0.85f;
+        public float PropMaxDistanceMultiplier = 1.0f;
+        public float VehicleLodMultiplier = 0.85f;
+        public float UnityLodBias = 1.5f;
         public bool EnablePostFxTrim = true;
         public bool DisableTiltShift = true;
         public bool DisableFilmGrain = true;
@@ -83,11 +90,14 @@ namespace CS1Turbo
 
         // Iteration 2 GPU / VRAM tuning (RX 6500 XT 4 GB VRAM + PCIe 3.0 x4)
         public bool EnableFarClipTrim = true;
-        public float FarClipDistance = 6000f;
-        public float TreeCullDistance = 1800f;
+        public float FarClipDistance = 7500f;
+        public float TreeCullDistance = 2200f;
         public int PixelLightCount = 2;
+        public bool EnablePixelLightTuning = true;
+        public bool DisableRealtimeReflectionProbes = true;
+        public bool DisableSoftVegetation = true;
         public bool CapShadowResolutionHigh = true;
-        public bool EnableVramSaver = true;
+        public bool EnableVramSaver = false;
 
         // Visual Realism Engine (Daylight Classic / Relight / Lumina inspired, ~0% FPS cost, opt-in)
         public VisualPreset VisualPreset = VisualPreset.Vanilla;
@@ -132,6 +142,7 @@ namespace CS1Turbo
                     using (FileStream fs = File.OpenRead(ConfigPath))
                     {
                         TurboConfig cfg = (TurboConfig)ser.Deserialize(fs);
+                        cfg.MigrateIfNeeded();
                         cfg.Clamp();
                         return cfg;
                     }
@@ -153,10 +164,14 @@ namespace CS1Turbo
             {
                 Clamp();
                 XmlSerializer ser = new XmlSerializer(typeof(TurboConfig));
-                using (FileStream fs = File.Create(ConfigPath))
+                string tmp = ConfigPath + ".tmp";
+                using (FileStream fs = File.Create(tmp))
                 {
                     ser.Serialize(fs, this);
+                    fs.Flush();
                 }
+                File.Copy(tmp, ConfigPath, true);
+                File.Delete(tmp);
             }
             catch (Exception ex)
             {
@@ -164,30 +179,58 @@ namespace CS1Turbo
             }
         }
 
+        public void MigrateIfNeeded()
+        {
+            if (ConfigVersion < 4)
+            {
+                if (!Enum.IsDefined(typeof(TurboProfile), Profile)) Profile = TurboProfile.Balanced;
+                if (!Enum.IsDefined(typeof(VisualPreset), VisualPreset)) VisualPreset = VisualPreset.Vanilla;
+                if (PropMaxDistanceMultiplier <= 0f) PropMaxDistanceMultiplier = 1.0f;
+                ConfigVersion = 4;
+            }
+        }
+
         public void Clamp()
         {
+            if (ConfigVersion < 0) ConfigVersion = 0;
             if (TargetFps < 20) TargetFps = 20;
             if (TargetFps > 240) TargetFps = 240;
-            if (ShadowBaseDistance < 120f) ShadowBaseDistance = 120f;
+            if (!(AdaptiveDowngradeMargin >= 1f)) AdaptiveDowngradeMargin = 1f;
+            if (AdaptiveDowngradeMargin > 30f) AdaptiveDowngradeMargin = 30f;
+            if (!(AdaptiveUpgradeMargin >= 1f)) AdaptiveUpgradeMargin = 1f;
+            if (AdaptiveUpgradeMargin > 40f) AdaptiveUpgradeMargin = 40f;
+            if (!(AdaptiveDowngradeDelaySec >= 0.5f)) AdaptiveDowngradeDelaySec = 0.5f;
+            if (AdaptiveDowngradeDelaySec > 30f) AdaptiveDowngradeDelaySec = 30f;
+            if (!(AdaptiveUpgradeDelaySec >= 1f)) AdaptiveUpgradeDelaySec = 1f;
+            if (AdaptiveUpgradeDelaySec > 60f) AdaptiveUpgradeDelaySec = 60f;
+            if (!(ShadowBaseDistance >= 120f)) ShadowBaseDistance = 120f;
             if (ShadowBaseDistance > 2500f) ShadowBaseDistance = 2500f;
-            if (ShadowMaxZoomDistance < ShadowBaseDistance) ShadowMaxZoomDistance = ShadowBaseDistance;
+            if (!(ShadowMaxZoomDistance >= ShadowBaseDistance)) ShadowMaxZoomDistance = ShadowBaseDistance;
             if (ShadowMaxZoomDistance > 4000f) ShadowMaxZoomDistance = 4000f;
             if (ShadowCascades != 1 && ShadowCascades != 2 && ShadowCascades != 4) ShadowCascades = 2;
-            if (ShadowCascade2Split < 0.08f) ShadowCascade2Split = 0.08f;
+            if (!(ShadowCascade2Split >= 0.08f)) ShadowCascade2Split = 0.08f;
             if (ShadowCascade2Split > 0.6f) ShadowCascade2Split = 0.6f;
-            if (BuildingLodMultiplier < 0.4f) BuildingLodMultiplier = 0.4f;
+            if (!(PropCullDistance >= 350f)) PropCullDistance = 350f;
+            if (PropCullDistance > 4000f) PropCullDistance = 4000f;
+            if (!(CitizenCullDistance >= 120f)) CitizenCullDistance = 120f;
+            if (CitizenCullDistance > 2000f) CitizenCullDistance = 2000f;
+            if (!(VehicleCullDistance >= 400f)) VehicleCullDistance = 400f;
+            if (VehicleCullDistance > 4000f) VehicleCullDistance = 4000f;
+            if (!(BuildingLodMultiplier >= 0.4f)) BuildingLodMultiplier = 0.4f;
             if (BuildingLodMultiplier > 2.5f) BuildingLodMultiplier = 2.5f;
-            if (TreeLodMultiplier < 0.3f) TreeLodMultiplier = 0.3f;
+            if (!(TreeLodMultiplier >= 0.3f)) TreeLodMultiplier = 0.3f;
             if (TreeLodMultiplier > 2.5f) TreeLodMultiplier = 2.5f;
-            if (PropLodMultiplier < 0.25f) PropLodMultiplier = 0.25f;
+            if (!(PropLodMultiplier >= 0.25f)) PropLodMultiplier = 0.25f;
             if (PropLodMultiplier > 2.5f) PropLodMultiplier = 2.5f;
-            if (VehicleLodMultiplier < 0.3f) VehicleLodMultiplier = 0.3f;
+            if (!(PropMaxDistanceMultiplier >= 0.65f)) PropMaxDistanceMultiplier = 0.65f;
+            if (PropMaxDistanceMultiplier > 2.5f) PropMaxDistanceMultiplier = 2.5f;
+            if (!(VehicleLodMultiplier >= 0.3f)) VehicleLodMultiplier = 0.3f;
             if (VehicleLodMultiplier > 2.5f) VehicleLodMultiplier = 2.5f;
-            if (UnityLodBias < 0.5f) UnityLodBias = 0.5f;
+            if (!(UnityLodBias >= 0.5f)) UnityLodBias = 0.5f;
             if (UnityLodBias > 3.0f) UnityLodBias = 3.0f;
-            if (ResolutionScale < 0.65f) ResolutionScale = 0.65f;
+            if (!(ResolutionScale >= 0.65f)) ResolutionScale = 0.65f;
             if (ResolutionScale > 1.0f) ResolutionScale = 1.0f;
-            if (MinResolutionScale < 0.65f) MinResolutionScale = 0.65f;
+            if (!(MinResolutionScale >= 0.65f)) MinResolutionScale = 0.65f;
             if (MinResolutionScale > 1.0f) MinResolutionScale = 1.0f;
             if (AsyncUploadBufferSizeMB < 4) AsyncUploadBufferSizeMB = 4;
             if (AsyncUploadBufferSizeMB > 128) AsyncUploadBufferSizeMB = 128;
@@ -195,25 +238,31 @@ namespace CS1Turbo
             if (AsyncUploadTimeSliceMs > 8) AsyncUploadTimeSliceMs = 8;
             if (MaxQueuedFrames < 1) MaxQueuedFrames = 1;
             if (MaxQueuedFrames > 4) MaxQueuedFrames = 4;
-            if (NameUpdateIntervalSec < 0.05f) NameUpdateIntervalSec = 0.05f;
+            if (!(NameUpdateIntervalSec >= 0.05f)) NameUpdateIntervalSec = 0.05f;
             if (NameUpdateIntervalSec > 2.0f) NameUpdateIntervalSec = 2.0f;
-            if (FarClipDistance < 2500f) FarClipDistance = 2500f;
+            if (!(FarClipDistance >= 2500f)) FarClipDistance = 2500f;
             if (FarClipDistance > 16000f) FarClipDistance = 16000f;
-            if (TreeCullDistance < 600f) TreeCullDistance = 600f;
+            if (!(TreeCullDistance >= 600f)) TreeCullDistance = 600f;
             if (TreeCullDistance > 6000f) TreeCullDistance = 6000f;
             if (PixelLightCount < 0) PixelLightCount = 0;
             if (PixelLightCount > 8) PixelLightCount = 8;
-            if (VisualExposureMult < 0.45f) VisualExposureMult = 0.45f;
+            if (!(TelemetryPollIntervalSec >= 0.25f)) TelemetryPollIntervalSec = 0.25f;
+            if (TelemetryPollIntervalSec > 10f) TelemetryPollIntervalSec = 10f;
+            if (!(BaselineAvgFps >= 0f)) BaselineAvgFps = 0f;
+            if (BaselineAvgFps > float.MaxValue) BaselineAvgFps = float.MaxValue;
+            if (!(BaselineOnePercentLow >= 0f)) BaselineOnePercentLow = 0f;
+            if (BaselineOnePercentLow > float.MaxValue) BaselineOnePercentLow = float.MaxValue;
+            if (!(VisualExposureMult >= 0.45f)) VisualExposureMult = 0.45f;
             if (VisualExposureMult > 1.30f) VisualExposureMult = 1.30f;
-            if (VisualSunMult < 0.50f) VisualSunMult = 0.50f;
+            if (!(VisualSunMult >= 0.50f)) VisualSunMult = 0.50f;
             if (VisualSunMult > 1.30f) VisualSunMult = 1.30f;
-            if (VisualShadowStrength < 0.40f) VisualShadowStrength = 0.40f;
+            if (!(VisualShadowStrength >= 0.40f)) VisualShadowStrength = 0.40f;
             if (VisualShadowStrength > 1.00f) VisualShadowStrength = 1.00f;
-            if (VisualFogScale < 0.00f) VisualFogScale = 0.00f;
+            if (!(VisualFogScale >= 0.00f)) VisualFogScale = 0.00f;
             if (VisualFogScale > 1.00f) VisualFogScale = 1.00f;
-            if (VisualDayBloom < 0.00f) VisualDayBloom = 0.00f;
+            if (!(VisualDayBloom >= 0.00f)) VisualDayBloom = 0.00f;
             if (VisualDayBloom > 0.35f) VisualDayBloom = 0.35f;
-            if (VisualNightBloom < 0.00f) VisualNightBloom = 0.00f;
+            if (!(VisualNightBloom >= 0.00f)) VisualNightBloom = 0.00f;
             if (VisualNightBloom > 0.45f) VisualNightBloom = 0.45f;
         }
 
@@ -291,8 +340,14 @@ namespace CS1Turbo
                 EnableLayerCulling = false;
                 EnableLodTuning = false;
                 EnablePostFxTrim = false;
+                DisableTiltShift = false;
+                DisableFilmGrain = false;
+                DisableSoftParticles = false;
                 EnablePcieUploadTuning = false;
                 EnableFarClipTrim = false;
+                EnablePixelLightTuning = false;
+                DisableRealtimeReflectionProbes = false;
+                DisableSoftVegetation = false;
                 CapShadowResolutionHigh = false;
                 EnableVramSaver = false;
                 VisualPreset = VisualPreset.Vanilla;
@@ -310,30 +365,26 @@ namespace CS1Turbo
                 EnableChirpThrottle = true;
                 EnableSceneTransitionGc = true;
                 EnableHighProcessPriority = false;
-                EnableSmartShadows = true;
-                ShadowBaseDistance = 850f;
-                ShadowMaxZoomDistance = 1500f;
+                EnableAdaptiveQuality = false;
+                EnableSmartShadows = false;
                 ShadowCascades = 4;
-                ShadowCascade2Split = 0.30f;
-                EnableLayerCulling = true;
-                PropCullDistance = 850f;
-                CitizenCullDistance = 350f;
-                VehicleCullDistance = 1300f;
-                TreeCullDistance = 2600f;
-                EnableFarClipTrim = true;
-                FarClipDistance = 8500f;
-                PixelLightCount = 3;
-                CapShadowResolutionHigh = true;
+                EnableLayerCulling = false;
+                EnableFarClipTrim = false;
+                EnablePixelLightTuning = false;
+                DisableRealtimeReflectionProbes = false;
+                DisableSoftVegetation = false;
+                CapShadowResolutionHigh = false;
                 EnableVramSaver = false;
-                EnableLodTuning = true;
+                EnableLodTuning = false;
                 BuildingLodMultiplier = 1.0f;
-                TreeLodMultiplier = 0.95f;
-                PropLodMultiplier = 0.85f;
-                VehicleLodMultiplier = 0.95f;
-                UnityLodBias = 1.8f;
-                EnablePostFxTrim = true;
-                DisableTiltShift = true;
-                DisableFilmGrain = true;
+                TreeLodMultiplier = 1.0f;
+                PropLodMultiplier = 1.0f;
+                PropMaxDistanceMultiplier = 1.0f;
+                VehicleLodMultiplier = 1.0f;
+                UnityLodBias = 2.0f;
+                EnablePostFxTrim = false;
+                DisableTiltShift = false;
+                DisableFilmGrain = false;
                 DisableSoftParticles = false;
                 EnablePcieUploadTuning = true;
                 AsyncUploadBufferSizeMB = 32;
@@ -344,40 +395,40 @@ namespace CS1Turbo
             }
             else if (profile == TurboProfile.Balanced)
             {
+                ConfigVersion = 4;
                 Enabled = true;
+                SafeMode = false;
+                EnableAdaptiveQuality = false;
                 EnableCpuNameThrottle = true;
                 NameUpdateIntervalSec = 0.25f;
                 EnableChirpThrottle = true;
                 EnableSceneTransitionGc = true;
                 EnableHighProcessPriority = false;
                 EnableSmartShadows = true;
-                ShadowBaseDistance = 550f;
-                ShadowMaxZoomDistance = 1000f;
+                ShadowBaseDistance = 650f;
+                ShadowMaxZoomDistance = 1200f;
                 ShadowCascades = 2;
-                ShadowCascade2Split = 0.28f;
+                ShadowCascade2Split = 0.30f;
                 EnableLayerCulling = true;
-                PropCullDistance = 420f;
-                CitizenCullDistance = 200f;
-                VehicleCullDistance = 750f;
-                TreeCullDistance = 1800f;
+                PropCullDistance = 1000f;
+                CitizenCullDistance = 260f;
+                VehicleCullDistance = 1000f;
+                TreeCullDistance = 2200f;
                 EnableFarClipTrim = true;
-                FarClipDistance = 6000f;
+                FarClipDistance = 7500f;
+                EnablePixelLightTuning = true;
                 PixelLightCount = 2;
+                DisableRealtimeReflectionProbes = true;
+                DisableSoftVegetation = true;
                 CapShadowResolutionHigh = true;
-                bool lowVram = false;
-                try
-                {
-                    int vramMb = UnityEngine.SystemInfo.graphicsMemorySize;
-                    lowVram = (vramMb > 0 && vramMb <= 4200);
-                }
-                catch { lowVram = false; }
-                EnableVramSaver = lowVram;
+                EnableVramSaver = false;
                 EnableLodTuning = true;
-                BuildingLodMultiplier = 0.85f;
-                TreeLodMultiplier = 0.78f;
-                PropLodMultiplier = 0.65f;
-                VehicleLodMultiplier = 0.75f;
-                UnityLodBias = 1.4f;
+                BuildingLodMultiplier = 0.90f;
+                TreeLodMultiplier = 0.85f;
+                PropLodMultiplier = 0.85f;
+                PropMaxDistanceMultiplier = 1.0f;
+                VehicleLodMultiplier = 0.85f;
+                UnityLodBias = 1.5f;
                 EnablePostFxTrim = true;
                 DisableTiltShift = true;
                 DisableFilmGrain = true;
@@ -388,6 +439,7 @@ namespace CS1Turbo
                 MaxQueuedFrames = 2;
                 EnableDynamicResolution = false;
                 ResolutionScale = 1.0f;
+                MinResolutionScale = 0.78f;
             }
             else if (profile == TurboProfile.MaximumPerformance)
             {
@@ -396,28 +448,33 @@ namespace CS1Turbo
                 NameUpdateIntervalSec = 0.5f;
                 EnableChirpThrottle = true;
                 EnableSceneTransitionGc = true;
-                EnableHighProcessPriority = true;
+                EnableHighProcessPriority = false;
+                EnableAdaptiveQuality = false;
                 EnableSmartShadows = true;
-                ShadowBaseDistance = 320f;
-                ShadowMaxZoomDistance = 600f;
+                ShadowBaseDistance = 400f;
+                ShadowMaxZoomDistance = 750f;
                 ShadowCascades = 2;
-                ShadowCascade2Split = 0.22f;
+                ShadowCascade2Split = 0.24f;
                 EnableLayerCulling = true;
-                PropCullDistance = 340f;
-                CitizenCullDistance = 150f;
-                VehicleCullDistance = 600f;
-                TreeCullDistance = 1300f;
+                PropCullDistance = 550f;
+                CitizenCullDistance = 180f;
+                VehicleCullDistance = 750f;
+                TreeCullDistance = 1500f;
                 EnableFarClipTrim = true;
-                FarClipDistance = 4500f;
+                FarClipDistance = 5500f;
+                EnablePixelLightTuning = true;
                 PixelLightCount = 1;
+                DisableRealtimeReflectionProbes = true;
+                DisableSoftVegetation = true;
                 CapShadowResolutionHigh = true;
-                EnableVramSaver = true;
+                EnableVramSaver = false;
                 EnableLodTuning = true;
-                BuildingLodMultiplier = 0.68f;
-                TreeLodMultiplier = 0.58f;
-                PropLodMultiplier = 0.45f;
-                VehicleLodMultiplier = 0.55f;
-                UnityLodBias = 1.0f;
+                BuildingLodMultiplier = 0.75f;
+                TreeLodMultiplier = 0.68f;
+                PropLodMultiplier = 0.65f;
+                PropMaxDistanceMultiplier = 0.85f;
+                VehicleLodMultiplier = 0.70f;
+                UnityLodBias = 1.15f;
                 EnablePostFxTrim = true;
                 DisableTiltShift = true;
                 DisableFilmGrain = true;
@@ -426,9 +483,9 @@ namespace CS1Turbo
                 AsyncUploadBufferSizeMB = 16;
                 AsyncUploadTimeSliceMs = 2;
                 MaxQueuedFrames = 3;
-                EnableDynamicResolution = true;
-                ResolutionScale = 0.85f;
-                MinResolutionScale = 0.75f;
+                EnableDynamicResolution = false;
+                ResolutionScale = 1.0f;
+                MinResolutionScale = 0.78f;
             }
             Clamp();
         }

@@ -38,8 +38,19 @@ namespace CS1Turbo.Optimizations
             _releaseBuffer = null;
         }
 
+        internal static void ResetPatchState()
+        {
+            IsPatched = false;
+            _runtimeEnabled = false;
+            _renderReplacementApplied = false;
+            _originalObtain = null;
+            _renderDataPool = null;
+            ResetSessionCache();
+        }
+
         public static void InstallPatches(Harmony harmony, TurboConfig cfg)
         {
+            if (IsPatched) return;
             if (harmony == null || cfg == null || !cfg.Enabled || !cfg.EnableUiGcReduction || cfg.CompatMcsb ||
                 (CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsMcsbCompatActive(cfg))) return;
 

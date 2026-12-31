@@ -37,6 +37,8 @@ namespace CS1Turbo.Optimizations
 {
     public static class FastFrustumCull
     {
+        private static bool _isPatched = false;
+        public static bool IsPatched { get { return _isPatched; } }
         private static bool _runtimeEnabled = false;
         private static int _mainThreadId = -1;
         // Only the main thread publishes a camera; worker threads always use vanilla.
@@ -68,14 +70,23 @@ namespace CS1Turbo.Optimizations
             PreparedCamera = null;
         }
 
+        internal static void ResetPatchState()
+        {
+            _isPatched = false;
+            _runtimeEnabled = false;
+            PreparedCamera = null;
+        }
+
         public static void InstallPatches(Harmony harmony, TurboConfig cfg)
         {
-            if (harmony == null || cfg == null || !cfg.Enabled || !cfg.EnableFastFrustumCull || cfg.CompatMoreFps ||
+            if (_isPatched || harmony == null || cfg == null || !cfg.Enabled || !cfg.EnableFastFrustumCull || cfg.CompatMoreFps ||
                 (CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsMoreFpsCompatActive(cfg))) return;
 
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             _runtimeEnabled = true;
             PreparedCamera = null;
+            // A partial install also requires UnpatchAll before another attempt.
+            _isPatched = true;
             if (!SafetyGuard.RunSafe("FastFrustumCull.Install", delegate
             {
                 MethodInfo update = RequireMethod(typeof(RenderManager), "UpdateCameraInfo", Type.EmptyTypes, typeof(void));
