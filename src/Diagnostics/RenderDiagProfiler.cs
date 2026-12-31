@@ -1726,6 +1726,8 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine(",");
             WriteBuildingLodInstancerJson(json, ci);
             json.AppendLine(",");
+            WriteBuildingDuplicateLodCullJson(json, ci);
+            json.AppendLine(",");
             WriteNetOptJson(json, ci);
             WriteSelectiveShadowCasterJson(json, ci);
 
@@ -2161,6 +2163,7 @@ namespace CS1Turbo.Diagnostics
                 int nno = cfg.EnableNetNameOverlayCull ? 1 : 0;
                 int vli = cfg.EnableVehicleLodInstancer ? 1 : 0;
                 int bli = cfg.EnableBuildingLodInstancer ? 1 : 0;
+                int bdlc = cfg.EnableBuildingDuplicateLodCull ? 1 : 0;
                 string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -2177,6 +2180,7 @@ namespace CS1Turbo.Diagnostics
                     else if (k == "NNO") nno = (v != 0) ? 1 : 0;
                     else if (k == "VLI") vli = (v != 0) ? 1 : 0;
                     else if (k == "BLI") bli = (v != 0) ? 1 : 0;
+                    else if (k == "BDLC") bdlc = (v != 0) ? 1 : 0;
                 }
 
                 // In-memory only (never persists to CS1Turbo_Config.xml)
@@ -2189,6 +2193,7 @@ namespace CS1Turbo.Diagnostics
                 cfg.EnableNetNameOverlayCull = (nno != 0);
                 cfg.EnableVehicleLodInstancer = (vli != 0);
                 cfg.EnableBuildingLodInstancer = (bli != 0);
+                cfg.EnableBuildingDuplicateLodCull = (bdlc != 0);
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
@@ -2206,6 +2211,8 @@ namespace CS1Turbo.Diagnostics
                         VehicleLodInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableBuildingLodInstancer && !BuildingLodInstancer.IsPatched)
                         BuildingLodInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableBuildingDuplicateLodCull && !BuildingDuplicateLodCull.IsPatched)
+                        BuildingDuplicateLodCull.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                 }
                 BuildingPropsCache.UpdateConfig(cfg);
                 TreeInstancer.UpdateConfig(cfg);
@@ -2214,6 +2221,7 @@ namespace CS1Turbo.Diagnostics
                 NetNameOverlayCull.UpdateConfig(cfg);
                 VehicleLodInstancer.UpdateConfig(cfg);
                 BuildingLodInstancer.UpdateConfig(cfg);
+                BuildingDuplicateLodCull.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
@@ -2223,6 +2231,7 @@ namespace CS1Turbo.Diagnostics
                     " NNO=" + nno +
                     " VLI=" + vli +
                     " BLI=" + bli +
+                    " BDLC=" + bdlc +
                     " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
                     " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
                     " SSC_PATCHED=" + (SelectiveShadowCaster.IsPatched ? "1" : "0") +
@@ -2230,6 +2239,7 @@ namespace CS1Turbo.Diagnostics
                     " NNO_PATCHED=" + (NetNameOverlayCull.IsPatched ? "1" : "0") +
                     " VLI_PATCHED=" + (VehicleLodInstancer.IsPatched ? "1" : "0") +
                     " BLI_PATCHED=" + (BuildingLodInstancer.IsPatched ? "1" : "0") +
+                    " BDLC_PATCHED=" + (BuildingDuplicateLodCull.IsPatched ? "1" : "0") +
                     " TI_BACKEND=" + TreeInstancer.ActiveBackendName +
                     " VLI_BACKEND=" + VehicleLodInstancer.ActiveBackendName +
                     " BLI_BACKEND=" + BuildingLodInstancer.ActiveBackendName;
@@ -2368,6 +2378,33 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("      \"below_threshold\": " + fbBelow);
             json.AppendLine("    },");
             json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false"));
+            json.AppendLine("  }");
+        }
+
+        private static void WriteBuildingDuplicateLodCullJson(StringBuilder json, CultureInfo ci)
+        {
+            bool enabled, patched, tripped;
+            int skippedLast, mainSkippedLast, subSkippedLast, evaluatedLast, megaCheckedLast, errors;
+            long skippedTotal;
+            string status;
+            BuildingDuplicateLodCull.GetStatsSnapshot(
+                out enabled, out patched, out tripped,
+                out skippedLast, out mainSkippedLast, out subSkippedLast,
+                out evaluatedLast, out megaCheckedLast, out skippedTotal, out errors, out status);
+
+            string safeStatus = (status ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+            json.AppendLine("  \"building_duplicate_lod_cull\": {");
+            json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false") + ",");
+            json.AppendLine("    \"skipped_last_frame\": " + skippedLast + ",");
+            json.AppendLine("    \"main_skipped_last_frame\": " + mainSkippedLast + ",");
+            json.AppendLine("    \"sub_skipped_last_frame\": " + subSkippedLast + ",");
+            json.AppendLine("    \"evaluated_last_frame\": " + evaluatedLast + ",");
+            json.AppendLine("    \"mega_checked_last_frame\": " + megaCheckedLast + ",");
+            json.AppendLine("    \"skipped_total\": " + skippedTotal + ",");
+            json.AppendLine("    \"errors\": " + errors + ",");
+            json.AppendLine("    \"status\": \"" + safeStatus + "\"");
             json.AppendLine("  }");
         }
 

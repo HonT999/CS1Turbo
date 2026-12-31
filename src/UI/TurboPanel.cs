@@ -288,6 +288,8 @@ namespace CS1Turbo.UI
             if (b != cfg.EnableVehicleLodInstancer) { cfg.EnableVehicleLodInstancer = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableBuildingLodInstancer, "GPU Building LOD Instancer [Experimental] (restart)");
             if (b != cfg.EnableBuildingLodInstancer) { cfg.EnableBuildingLodInstancer = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableBuildingDuplicateLodCull, "Skip Duplicate Distant Building LODs [Experimental, MIT MOREFPS] (restart)");
+            if (b != cfg.EnableBuildingDuplicateLodCull) { cfg.EnableBuildingDuplicateLodCull = b; phaseAChanged = true; }
             if (phaseAChanged)
             {
                 cfg.Save();

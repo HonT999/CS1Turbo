@@ -36,11 +36,11 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 - **Repository:** https://github.com/pardeike/Harmony
 - **Distribution:** Not bundled directly in CS1 Turbo; required as a Steam Workshop dependency (ID `2040656402`).
 
-## MOREFPS (`Source/Inquadratura.cs` — Fast Frustum Intersect adaptation)
+## MOREFPS (`Source/Inquadratura.cs` & `Source/Culling.cs` `Doppi` rev 29)
 - **Author:** Andrea Ghirardi
 - **License:** MIT License (`Copyright (c) 2026 Andrea Ghirardi`)
-- **Repository:** https://github.com/AndreaGhirardi83/MOREFPS
-- **Usage:** CS1 Turbo's optional `FastFrustumCull.cs` adapts the prepared camera-plane intersection algorithm from `Source/Inquadratura.cs`.
+- **Repository:** https://github.com/AndreaGhirardi83/MOREFPS (commit `29a0d67`)
+- **Usage:** CS1 Turbo's optional `FastFrustumCull.cs` adapts the prepared camera-plane intersection algorithm from `Source/Inquadratura.cs`. CS1 Turbo's optional `BuildingDuplicateLodCull.cs` adapts the 4-hook duplicate distant building LOD suppression (`Doppi`, rev 29) from `Source/Culling.cs` and `Source/Patch.cs`, with additional Harmony priority coordination, `MegaRenderGroup` readiness checks, and zero-alloc scalar bounds math.
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal

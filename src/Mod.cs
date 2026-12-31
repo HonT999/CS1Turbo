@@ -102,6 +102,12 @@ namespace CS1Turbo
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
+            grp.AddCheckbox("Skip Duplicate Distant Building LODs [Experimental, MIT MOREFPS] (restart)", cfg.EnableBuildingDuplicateLodCull, delegate(bool val)
+            {
+                cfg.EnableBuildingDuplicateLodCull = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
                 cfg.ShowOverlay = val;
@@ -205,6 +211,7 @@ namespace CS1Turbo
                 cfg.EnableNetLaneCache || cfg.EnableNetNameOverlayCull ||
                 cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources ||
                 cfg.EnableVehicleLodInstancer || cfg.EnableBuildingLodInstancer ||
+                cfg.EnableBuildingDuplicateLodCull ||
                 cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
@@ -217,6 +224,7 @@ namespace CS1Turbo
             cfg.EnableTreeInstancerAllSources = false;
             cfg.EnableVehicleLodInstancer = false;
             cfg.EnableBuildingLodInstancer = false;
+            cfg.EnableBuildingDuplicateLodCull = false;
             cfg.EnableDynamicResolution = false;
             return changed;
         }
@@ -281,6 +289,8 @@ namespace CS1Turbo
                     VehicleLodInstancer.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(4096, Config.Enabled && Config.EnableBuildingLodInstancer, "Activating experimental GPU Building LOD Instancer patches");
                     BuildingLodInstancer.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(8192, Config.Enabled && Config.EnableBuildingDuplicateLodCull, "Activating experimental Duplicate Building LOD Cull patches");
+                    BuildingDuplicateLodCull.InstallPatches(HarmonyInstance, Config);
                 }
                 else if (SafeModeActive) SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
 #if RENDER_DIAG
@@ -320,6 +330,7 @@ namespace CS1Turbo
             TreeInstancer.ResetPatchState();
             VehicleLodInstancer.ResetPatchState();
             BuildingLodInstancer.ResetPatchState();
+            BuildingDuplicateLodCull.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
 #endif
@@ -382,6 +393,7 @@ namespace CS1Turbo
             NetLaneCache.EnsureTableCapacity();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            BuildingDuplicateLodCull.ResetSessionCache();
             SafetyGuard.RunSafe("Load.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Load.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
             if (Config.Enabled && Config.EnableSelectiveShadowCaster && !SafeModeActive &&
@@ -407,6 +419,7 @@ namespace CS1Turbo
             BuildingPropsCache.ResetSessionCache();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            BuildingDuplicateLodCull.ResetSessionCache();
             SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
@@ -461,6 +474,8 @@ namespace CS1Turbo
             VehicleLodInstancer.ReleaseAllBuffers();
             BuildingLodInstancer.UpdateConfig(Config);
             BuildingLodInstancer.ReleaseAllBuffers();
+            BuildingDuplicateLodCull.UpdateConfig(Config);
+            BuildingDuplicateLodCull.ResetSessionCache();
             _activeRiskyOptimizations = 0;
             Config.Save();
             SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
@@ -498,6 +513,7 @@ namespace CS1Turbo
             RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer");
             RecordActivation(2048, Config.Enabled && Config.EnableVehicleLodInstancer, "Activating experimental GPU Vehicle LOD Instancer");
             RecordActivation(4096, Config.Enabled && Config.EnableBuildingLodInstancer, "Activating experimental GPU Building LOD Instancer");
+            RecordActivation(8192, Config.Enabled && Config.EnableBuildingDuplicateLodCull, "Activating experimental Duplicate Building LOD Cull");
             RecordActivation(256, Config.Enabled && Config.EnableSelectiveShadowCaster, "Activating experimental Selective Shadow Caster");
             RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
             RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
@@ -520,6 +536,7 @@ namespace CS1Turbo
             TreeInstancer.UpdateConfig(Config);
             VehicleLodInstancer.UpdateConfig(Config);
             BuildingLodInstancer.UpdateConfig(Config);
+            BuildingDuplicateLodCull.UpdateConfig(Config);
             if (GpuOpt != null)
             {
                 if (SafeModeActive) GpuOpt.RestoreVanilla(Config);

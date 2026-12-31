@@ -71,7 +71,7 @@ namespace CS1Turbo
         public bool CompatAcme = false;
 
         // Phase A & v1.3 opt-ins are preserved except in Vanilla; Balanced resets Safe Mode.
-        // SSC, NetLaneCache, NetNameOverlayCull, VehicleLodInstancer, BuildingLodInstancer reset on non-Custom presets.
+        // SSC, NetLaneCache, NetNameOverlayCull, VehicleLodInstancer, BuildingLodInstancer, BuildingDuplicateLodCull reset on non-Custom presets.
         public bool EnableUiGcReduction = false;
         public bool EnableFastFrustumCull = false;
         public bool EnableTreeAtlasThrottle = false;
@@ -84,6 +84,7 @@ namespace CS1Turbo
         public bool EnableTreeInstancerLod = true;
         public bool EnableVehicleLodInstancer = false;
         public bool EnableBuildingLodInstancer = false;
+        public bool EnableBuildingDuplicateLodCull = false;
         public float BuildingLodMultiplier = 0.90f;
         public float TreeLodMultiplier = 0.85f;
         public float PropLodMultiplier = 0.85f;
@@ -286,6 +287,7 @@ namespace CS1Turbo
             EnableNetNameOverlayCull = false;
             EnableVehicleLodInstancer = false;
             EnableBuildingLodInstancer = false;
+            EnableBuildingDuplicateLodCull = false;
             if (preset == VisualPreset.Vanilla)
             {
                 EnableRealisticLighting = false;
@@ -348,6 +350,7 @@ namespace CS1Turbo
                 EnableNetNameOverlayCull = false;
                 EnableVehicleLodInstancer = false;
                 EnableBuildingLodInstancer = false;
+                EnableBuildingDuplicateLodCull = false;
             }
             if (profile == TurboProfile.Vanilla)
             {
@@ -357,6 +360,7 @@ namespace CS1Turbo
                 EnableFastFrustumCull = false;
                 EnableTreeAtlasThrottle = false;
                 EnableBuildingPropsCache = false;
+                EnableBuildingDuplicateLodCull = false;
                 EnableTreeInstancer = false;
                 EnableTreeInstancerAllSources = false;
                 EnableTreeInstancerLod = false;
