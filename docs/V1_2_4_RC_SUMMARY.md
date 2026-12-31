@@ -1,6 +1,6 @@
 # CS1 Turbo — `v1.2.4-hotfix` Release Candidate Summary
 
-**Status:** Offline-verified Release Candidate (izolovaný build, **není** nasazen, spuštěn ve hře, mergován, pushnut ani publikován).
+**Status:** Live smoke test PASS — připraveno/vydáno jako `v1.2.4` (`2026-12-29 22:26–22:31`, `Errors / Watchdog: 0`, `FPSBooster=True`, `Rollback entries: 3`, snapshot `MaximumQuality`: `37.25 FPS`, `Shd=4c/1142.9m`, `Bottleneck=Balanced`, savy `AutoSave.crp` i `CS1Turbo_Bench_Copy.crp` neporušené, zpětný rollback na `v1.2.3` proběhl čistě).
 
 - **Branch:** `v1.2.4-hotfix` (vychází z tagu `v1.2.3` / `57ebacb`)
 - **Version:** `1.2.4.0`

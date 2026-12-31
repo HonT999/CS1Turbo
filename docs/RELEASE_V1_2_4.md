@@ -1,7 +1,7 @@
 # CS1 Turbo — `v1.2.4` Hotfix Release Package (Offline RC Ready for Review)
 
-> **Status:** Offline ověřený Release Candidate. **Zatím nemergováno do `main`, nenasazeno do živé složky hry, nepushnuto na GitHub a nenahráno na Steam Workshop.**
-> Žádná živá konfigurace, savy ani vývojová větev `v1.3-rendering` nebyly změněny.
+> **Status:** Vydání **`v1.2.4`** (offline regrese PASS + živý smoke test PASS: `0` chyb, `0` watchdog zásahů, `FPSBooster=True`, rollback ověřen, savy neporušené).
+> Žádná uživatelská konfigurace, savy ani vývojová větev `v1.3-rendering` nebyly změněny.
 
 - **Verze:** `1.2.4.0` (`AssemblyVersion` / `AssemblyFileVersion`)
 - **Zdrojová větev / základ:** `v1.2.4-hotfix` (z tagu `v1.2.3` / `57ebacb`)
@@ -81,7 +81,7 @@ v1.2.4 - Compatibility & preset hotfix: full hands-off ownership for Render It!/
 | **Theme Mixer 2.5** | `ThemeMixer`, `Theme Mixer` | Lighting (`VisualEnhancer`) | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | `GpuOptimizer` stíny/LOD neblokuje zbytečně. |
 | **Light and Shade** | `LightAndShade`, `Light and Shade`, `RealLight.Mod`, `reallight.light` | Lighting, Shadows/PostFX, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Plný hands-off na osvětlení, stíny i post-FX. |
 | **Lumina / Relight / Daylight Classic / Softer Shadows / Fog** | názvy sestavení/modů | Lighting, Shadows/PostFX, ShadowDistance | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Respektováno bez zásahu do `VisualEnhancer` i `GpuOptimizer`. |
-| **FPS Booster** | `FPS_Booster`, `FPSBooster`, `FPS Booster`, `2105755179` | Žádná (plně kompatibilní) | Offline ✅ / **Nainstalován lokálně (připraven k živému testu)** | Neduplikuje patche `BehaviourUpdater`; UI zobrazí `[detected - compatible]`. |
+| **FPS Booster** | `FPS_Booster`, `FPSBooster`, `FPS Booster`, `2105755179` | Žádná (plně kompatibilní) | Offline ✅ / **Živě ověřeno ✅** | Neduplikuje patche `BehaviourUpdater`; v živém smoke testu detekován jako `[detected - compatible]`. |
 | **MOREFPS / MultiCoreSimBoost** | `MoreFPS`, `CullingIntelligente` / `MultiCoreSimulationBoost`, `Watki`, `3850568136` | FastFrustum / Phase A | Offline ✅ / Živě ⏳ *(není lokálně nainstalován)* | Stávající ochrana zachována + self-exclusion pro `CS1Turbo`. |
 
 ---
