@@ -37,7 +37,7 @@ if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\build.ps1" -RenderDiag -Isolated
 if ($LASTEXITCODE -ne 0) { throw "RENDER_DIAG build failed ($LASTEXITCODE)" }
 
-$relPath = Join-Path $root 'build\clean-123\off\CS1Turbo.dll'
+$relPath = Join-Path $root 'build\clean-130\off\CS1Turbo.dll'
 $diagPath = Join-Path $root 'build\v13-diag\RENDER_DIAG\CS1Turbo.dll'
 $relBytes = [IO.File]::ReadAllBytes($relPath)
 $relAsm = [Reflection.Assembly]::Load($relBytes)

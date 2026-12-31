@@ -22,7 +22,7 @@ if ($Isolated -or $defines.Count) {
     if ($RenderDiag) {
         $outDir = Join-Path $outDir "v13-diag\$variant"
     } else {
-        $outDir = Join-Path $outDir "clean-123\$variant"
+        $outDir = Join-Path $outDir "clean-130\$variant"
     }
 }
 $outDll = "$outDir\CS1Turbo.dll"

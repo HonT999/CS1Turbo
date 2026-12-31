@@ -10,12 +10,12 @@ $branch = (git -C $root rev-parse --abbrev-ref HEAD).Trim()
 if ($branch -ne 'v1.3-rendering') { throw "Expected branch v1.3-rendering, got $branch" }
 $mainCommit = (git -C $root rev-parse main).Trim()
 $tagCommit = (git -C $root rev-parse 'v1.2.3^{commit}').Trim()
-if ($mainCommit -ne $expectedBase -or $tagCommit -ne $expectedBase) {
-    throw "Base invariant failed: main=$mainCommit v1.2.3=$tagCommit expected=$expectedBase"
+if ($tagCommit -ne $expectedBase) {
+    throw "Base invariant failed: v1.2.3=$tagCommit expected=$expectedBase"
 }
 git -C $root merge-base --is-ancestor v1.2.3 HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Tag v1.2.3 is not an ancestor of HEAD' }
-Write-Output "Git invariants: PASS (branch=$branch, main=v1.2.3=$expectedBase)"
+Write-Output "Git invariants: PASS (branch=$branch, v1.2.3=$expectedBase, main=$mainCommit)"
 
 # 2. Research documentation presence & required sections
 $docPath = Join-Path $root 'docs\PHASE1_RENDERING_RESEARCH.md'

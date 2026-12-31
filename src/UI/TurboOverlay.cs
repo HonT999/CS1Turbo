@@ -48,6 +48,8 @@ namespace CS1Turbo.UI
                     string gpuStr = s.Gpu3DPct >= 0f ? string.Format("{0:F0}%", s.Gpu3DPct) : "n/a";
                     string vramStr = s.VramDedicatedMB >= 0f ? string.Format("{0:F0} MB (shd {1:F0})", s.VramDedicatedMB, s.VramSharedMB) : "n/a";
                     string benchLine = bench.IsRunning ? ("\nBENCH: " + bench.Status) : "";
+                    string dynResText = CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsDynResCompatActive(cfg)
+                        ? "Ext" : Mathf.RoundToInt(s.CurrentResScale * 100f).ToString() + "%";
 
                     _cachedText = string.Format(
                         "FPS: {0:F1}  Avg: {1:F1}{2}\n" +
@@ -57,7 +59,7 @@ namespace CS1Turbo.UI
                         "CPU: {13}  GPU: {14}\n" +
                         "RAM: {15:F0}MB  Heap: {16:F0}MB  Heap+: {17:F0}KB/s\n" +
                         "VRAM: {18}\n" +
-                        "Shd: {19}c/{20:F0}m  Res: {21:F0}%  Adp: {22}\n" +
+                        "Shd: {19}c/{20:F0}m  DynRes: {21}  Adp: {22}\n" +
                         "Bottleneck: {23}{24}",
                         s.CurrentFps, s.AvgFps, deltaStr,
                         s.OnePercentLowFps, s.ZeroOnePercentLowFps, s.FrameTimeMs,
@@ -66,7 +68,7 @@ namespace CS1Turbo.UI
                         cpuStr, gpuStr,
                         s.WorkingSetMB, s.ManagedHeapMB, s.GcAllocKBPerSec,
                         vramStr,
-                        s.ShadowCascades, s.ShadowDistance, s.CurrentResScale * 100f, adaptive.CurrentStep,
+                        s.ShadowCascades, s.ShadowDistance, dynResText, adaptive.CurrentStep,
                         s.Bottleneck, benchLine);
                 }
             }

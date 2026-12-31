@@ -35,7 +35,8 @@ namespace CS1Turbo.Optimizations
         public static void UpdateConfig(TurboConfig cfg)
         {
             bool enabled = _isPatched && cfg != null && cfg.Enabled && cfg.EnableSelectiveShadowCaster &&
-                !cfg.SafeMode && !CS1TurboRuntime.SafeModeActive && !_tripped;
+                !cfg.SafeMode && !CS1TurboRuntime.SafeModeActive && !_tripped &&
+                !(CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsShadowLightingCompatActive(cfg));
             if (enabled && !_runtimeEnabled) RefreshPrefabCache();
             _runtimeEnabled = enabled && !_tripped;
         }

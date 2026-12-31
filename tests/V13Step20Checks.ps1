@@ -11,17 +11,17 @@ foreach ($name in 'UnityEngine', 'ColossalManaged', 'ICities', 'Assembly-CSharp'
 Write-Host '=== 1. Standard release build & exclusion check ==='
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\build.ps1" -NoDeploy -Isolated
 if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
-$relPath = Join-Path $root 'build\clean-123\off\CS1Turbo.dll'
+$relPath = Join-Path $root 'build\clean-130\off\CS1Turbo.dll'
 $relAsm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($relPath))
 if ($null -ne $relAsm.GetType('CS1Turbo.Diagnostics.RenderDiagProfiler', $false)) {
     throw 'RenderDiagProfiler leaked into standard release DLL!'
 }
 Write-Output 'Release exclusion: PASS (RenderDiagProfiler absent)'
 
-# 2. Run existing v1.2.3 & Safety checks
-Write-Host '=== 2. Existing v1.2.3 & Safety checks ==='
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\tests\V123Checks.ps1"
-if ($LASTEXITCODE -ne 0) { throw "V123Checks failed ($LASTEXITCODE)" }
+# 2. Run existing v1.2.4 & Safety checks
+Write-Host '=== 2. Existing v1.2.4 & Safety checks ==='
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\tests\V124Checks.ps1"
+if ($LASTEXITCODE -ne 0) { throw "V124Checks failed ($LASTEXITCODE)" }
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\tests\Safety.ps1" -Dll $relPath
 if ($LASTEXITCODE -ne 0) { throw "Safety failed ($LASTEXITCODE)" }
 

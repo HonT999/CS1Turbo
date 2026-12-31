@@ -180,7 +180,9 @@ namespace CS1Turbo.Optimizations
 
         public static void UpdateConfig(TurboConfig cfg)
         {
-            bool enable = cfg != null && cfg.Enabled && cfg.EnableBuildingPropsCache && !_tripped && !CS1TurboRuntime.SafeModeActive;
+            bool enable = cfg != null && cfg.Enabled && cfg.EnableBuildingPropsCache && !_tripped &&
+                !CS1TurboRuntime.SafeModeActive &&
+                !(CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsPropVisibilityCompatActive(cfg));
             if (!enable && _runtimeEnabled)
             {
                 ResetSessionCache();

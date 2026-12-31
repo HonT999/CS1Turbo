@@ -28,8 +28,9 @@ namespace CS1Turbo
             _aboveTimer = 0f;
             _status = "Idle";
             if (gpu != null) gpu.ResetAdaptiveOverrides();
+            if (cfg == null) return;
             bool dynResCompat = gpu != null && gpu.IsDynResCompatActive(cfg);
-            if (dynRes != null && !cfg.EnableDynamicResolution && !dynResCompat) dynRes.ApplyScale(1.0f);
+            if (dynRes != null && cfg != null && !cfg.EnableDynamicResolution && !dynResCompat) dynRes.ApplyScale(1.0f);
         }
 
         public void Update(float dt, float smoothedFps, TurboConfig cfg, GpuOptimizer gpu, DynamicResolution dynRes)
@@ -82,11 +83,15 @@ namespace CS1Turbo
 
         public void ApplyStep(int step, TurboConfig cfg, GpuOptimizer gpu, DynamicResolution dynRes)
         {
-            bool ulodCompat = gpu != null && gpu.IsUlodCompatActive(cfg);
+            bool lodCompat = gpu != null && gpu.IsLodVisibilityCompatActive(cfg);
+            bool propCompat = gpu != null && gpu.IsPropVisibilityCompatActive(cfg);
+            bool shadowLightCompat = gpu != null && gpu.IsShadowLightingCompatActive(cfg);
+            bool farClipCompat = gpu != null && gpu.IsFarClipCompatActive(cfg);
             bool dynResCompat = gpu != null && gpu.IsDynResCompatActive(cfg);
-            bool lockShd = cfg.LockShadowDistance || ulodCompat;
-            bool lockLod = cfg.LockLodBias || ulodCompat;
-            bool lockRes = cfg.LockResolutionScale || dynResCompat;
+            bool lockShd = cfg.LockShadowDistance || lodCompat || shadowLightCompat || farClipCompat;
+            bool lockCascades = cfg.LockShadowQuality || shadowLightCompat;
+            bool lockLod = cfg.LockLodBias || lodCompat || propCompat;
+            bool lockRes = cfg.LockResolutionScale || dynResCompat || !cfg.EnableDynamicResolution;
 
             float shadowMult = 1.0f;
             float lodMult = 1.0f;
@@ -96,7 +101,7 @@ namespace CS1Turbo
             // Priority ladder: lowest visual loss first
             if (step >= 1 && !lockShd) shadowMult = 0.80f;
             if (step >= 2 && !lockLod) lodMult = 0.85f;
-            if (step >= 3 && !cfg.LockShadowQuality) cascadeOverride = 2;
+            if (step >= 3 && !lockCascades) cascadeOverride = 2;
             if (step >= 3 && !lockShd) shadowMult = 0.65f;
             if (step >= 4 && !lockLod) lodMult = 0.72f;
             if (step >= 5 && cfg.EnableDynamicResolution && !lockRes)
@@ -106,12 +111,12 @@ namespace CS1Turbo
 
             if (gpu != null)
             {
-                gpu.AdaptiveShadowDistMult = shadowMult;
-                gpu.AdaptiveLodMult = lodMult;
-                gpu.AdaptiveShadowCascadesOverride = cascadeOverride;
-                gpu.ApplyStaticSettings(cfg);
+                if (!lockShd) gpu.AdaptiveShadowDistMult = shadowMult;
+                if (!lockLod) gpu.AdaptiveLodMult = lodMult;
+                if (!lockCascades) gpu.AdaptiveShadowCascadesOverride = cascadeOverride;
+                if (cfg.Enabled) gpu.ApplyStaticSettings(cfg);
             }
-            if (dynRes != null && !dynResCompat)
+            if (dynRes != null && !dynResCompat && cfg.EnableDynamicResolution)
             {
                 dynRes.ApplyScale(resScale);
             }

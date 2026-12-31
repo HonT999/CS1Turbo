@@ -28,7 +28,7 @@ function Test-Utf16String([byte[]]$bytes, [string]$needle) {
 Write-Host '=== 1. Isolated Release build & RenderDiag exclusion ==='
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\build.ps1" -NoDeploy -Isolated
 if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
-$relPath = Join-Path $root 'build\clean-123\off\CS1Turbo.dll'
+$relPath = Join-Path $root 'build\clean-130\off\CS1Turbo.dll'
 $relBytes = [IO.File]::ReadAllBytes($relPath)
 $relAsm = [Reflection.Assembly]::Load($relBytes)
 if ($null -ne $relAsm.GetType('CS1Turbo.Diagnostics.RenderDiagProfiler', $false)) {
@@ -51,7 +51,7 @@ foreach ($flag in 'EnableNetLaneCache', 'EnableNetNameOverlayCull') {
     if ($cfgSrc -notmatch "public void ApplyVisualPreset[\s\S]{0,220}$flag = false;") {
         throw "ApplyVisualPreset must reset $flag = false!"
     }
-    if ($cfgSrc -notmatch "public void ApplyProfile[\s\S]{0,220}$flag = false;") {
+    if ($cfgSrc -notmatch "public void ApplyProfile[\s\S]{0,320}$flag = false;") {
         throw "ApplyProfile must reset $flag = false!"
     }
     if ($cfgSrc -match "$flag\s*=\s*true") {

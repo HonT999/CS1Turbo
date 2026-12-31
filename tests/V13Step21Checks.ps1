@@ -16,7 +16,7 @@ if (Test-Path -LiteralPath $harmonyDll) {
 Write-Host '=== 1. Standard release build & RenderDiag exclusion ==='
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$root\scripts\build.ps1" -NoDeploy -Isolated
 if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
-$relPath = Join-Path $root 'build\clean-123\off\CS1Turbo.dll'
+$relPath = Join-Path $root 'build\clean-130\off\CS1Turbo.dll'
 $relAsm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($relPath))
 if ($null -ne $relAsm.GetType('CS1Turbo.Diagnostics.RenderDiagProfiler', $false)) {
     throw 'RenderDiagProfiler leaked into standard release DLL!'
