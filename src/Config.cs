@@ -71,7 +71,7 @@ namespace CS1Turbo
         public bool CompatAcme = false;
 
         // Phase A & v1.3 opt-ins are preserved except in Vanilla; Balanced resets Safe Mode.
-        // SSC, NetLaneCache, NetNameOverlayCull, VehicleLodInstancer, BuildingLodInstancer, BuildingDuplicateLodCull reset on non-Custom presets.
+        // SSC, NetLaneCache, NetNameOverlayCull, VehicleLodInstancer, BuildingLodInstancer, BuildingDuplicateLodCull, RenderGroupRebuildPacer reset on non-Custom presets.
         public bool EnableUiGcReduction = false;
         public bool EnableFastFrustumCull = false;
         public bool EnableTreeAtlasThrottle = false;
@@ -85,6 +85,8 @@ namespace CS1Turbo
         public bool EnableVehicleLodInstancer = false;
         public bool EnableBuildingLodInstancer = false;
         public bool EnableBuildingDuplicateLodCull = false;
+        public bool EnableRenderGroupRebuildPacer = false;
+        public float RebuildBudgetMs = 4.0f;
         public float BuildingLodMultiplier = 0.90f;
         public float TreeLodMultiplier = 0.85f;
         public float PropLodMultiplier = 0.85f;
@@ -249,8 +251,11 @@ namespace CS1Turbo
             if (AsyncUploadBufferSizeMB > 128) AsyncUploadBufferSizeMB = 128;
             if (AsyncUploadTimeSliceMs < 1) AsyncUploadTimeSliceMs = 1;
             if (AsyncUploadTimeSliceMs > 8) AsyncUploadTimeSliceMs = 8;
-            if (MaxQueuedFrames < 1) MaxQueuedFrames = 1;
+            if (MaxQueuedFrames < 0) MaxQueuedFrames = 0;
             if (MaxQueuedFrames > 4) MaxQueuedFrames = 4;
+            if (float.IsNaN(RebuildBudgetMs) || float.IsInfinity(RebuildBudgetMs)) RebuildBudgetMs = 4.0f;
+            else if (RebuildBudgetMs < 1.0f) RebuildBudgetMs = 1.0f;
+            else if (RebuildBudgetMs > 16.0f) RebuildBudgetMs = 16.0f;
             if (!(NameUpdateIntervalSec >= 0.05f)) NameUpdateIntervalSec = 0.05f;
             if (NameUpdateIntervalSec > 2.0f) NameUpdateIntervalSec = 2.0f;
             if (!(FarClipDistance >= 2500f)) FarClipDistance = 2500f;
@@ -288,6 +293,7 @@ namespace CS1Turbo
             EnableVehicleLodInstancer = false;
             EnableBuildingLodInstancer = false;
             EnableBuildingDuplicateLodCull = false;
+            EnableRenderGroupRebuildPacer = false;
             if (preset == VisualPreset.Vanilla)
             {
                 EnableRealisticLighting = false;
@@ -351,6 +357,7 @@ namespace CS1Turbo
                 EnableVehicleLodInstancer = false;
                 EnableBuildingLodInstancer = false;
                 EnableBuildingDuplicateLodCull = false;
+                EnableRenderGroupRebuildPacer = false;
             }
             if (profile == TurboProfile.Vanilla)
             {
@@ -361,6 +368,7 @@ namespace CS1Turbo
                 EnableTreeAtlasThrottle = false;
                 EnableBuildingPropsCache = false;
                 EnableBuildingDuplicateLodCull = false;
+                EnableRenderGroupRebuildPacer = false;
                 EnableTreeInstancer = false;
                 EnableTreeInstancerAllSources = false;
                 EnableTreeInstancerLod = false;

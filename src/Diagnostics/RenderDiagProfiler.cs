@@ -143,6 +143,15 @@ namespace CS1Turbo.Diagnostics
         private static long _startUiGcEmptyRel;
         private static long _startUiGcTriReuses;
         private static long _startUiGcTriFallbacks;
+        private static long _startRbpCompleted;
+        private static long _startRbpDeferred;
+        private static long _startRbpMegaCompleted;
+        private static long _startRbpMegaDeferred;
+        private static long _startRbpNewImmediate;
+        private static long _startRbpTreeCollisions;
+        private static long _startTatCalls;
+        private static long _startTatShadow;
+        private static long _startTatCam;
 
         // Per-frame zone accumulators (reset with Array.Clear, 0 alloc)
         private static readonly long[] _curFrameInclTicks = new long[ZoneCount];
@@ -1592,6 +1601,22 @@ namespace CS1Turbo.Diagnostics
             bool ugEn, ugPat, ugRep, ugZero;
             UiGcOptimizer.GetStatsSnapshot(out ugEn, out ugPat, out ugRep, out ugZero,
                 out _startUiGcShaderHits, out _startUiGcEmptyRel, out _startUiGcTriReuses, out _startUiGcTriFallbacks);
+            bool rbpEn, rbpPat, rbpTrip;
+            float rbpBudget;
+            double rbpMaxMs, rbpTotalMs;
+            int rbpErrs;
+            string rbpStatus;
+            RenderGroupRebuildPacer.ResetMaxRebuildWindow();
+            RenderGroupRebuildPacer.GetStatsSnapshot(
+                out rbpEn, out rbpPat, out rbpTrip, out rbpBudget,
+                out _startRbpCompleted, out _startRbpDeferred,
+                out _startRbpMegaCompleted, out _startRbpMegaDeferred,
+                out _startRbpNewImmediate, out _startRbpTreeCollisions,
+                out rbpMaxMs, out rbpTotalMs, out rbpErrs, out rbpStatus);
+            bool tatEn, tatPat, tatZero;
+            TreeAtlasThrottle.GetStatsSnapshot(
+                out tatEn, out tatPat, out tatZero,
+                out _startTatCalls, out _startTatShadow, out _startTatCam);
             _startBpcHits = BuildingPropsCache.CacheHits;
             _startBpcMisses = BuildingPropsCache.CacheMisses;
             _startBpcEvictions = BuildingPropsCache.Evictions;
@@ -1848,6 +1873,11 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine(",");
             WriteUiGcOptimizerJson(json, ci);
             json.AppendLine(",");
+            WriteRebuildPacerJson(json, ci);
+            json.AppendLine(",");
+            WriteTreeAtlasThrottleJson(json, ci);
+            json.AppendLine(",");
+            json.AppendLine("  \"max_queued_frames\": " + QualitySettings.maxQueuedFrames + ",");
             WriteNetOptJson(json, ci);
             WriteSelectiveShadowCasterJson(json, ci);
 
@@ -2285,14 +2315,32 @@ namespace CS1Turbo.Diagnostics
                 int bli = cfg.EnableBuildingLodInstancer ? 1 : 0;
                 int bdlc = cfg.EnableBuildingDuplicateLodCull ? 1 : 0;
                 int uigc = cfg.EnableUiGcReduction ? 1 : 0;
+                int rbp = cfg.EnableRenderGroupRebuildPacer ? 1 : 0;
+                float rbpMs = cfg.RebuildBudgetMs;
+                int tat = cfg.EnableTreeAtlasThrottle ? 1 : 0;
+                int mqf = QualitySettings.maxQueuedFrames;
+                bool mqfRequested = false;
                 string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < parts.Length; i++)
                 {
                     int eq = parts[i].IndexOf('=');
                     if (eq <= 0 || eq >= parts[i].Length - 1) continue;
                     string k = parts[i].Substring(0, eq).ToUpperInvariant();
+                    string rawVal = parts[i].Substring(eq + 1);
+                    if (k == "RBP_MS")
+                    {
+                        float fVal;
+                        if (float.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out fVal) &&
+                            !float.IsNaN(fVal) && !float.IsInfinity(fVal))
+                        {
+                            if (fVal < RenderGroupRebuildPacer.MinBudgetMs) fVal = RenderGroupRebuildPacer.MinBudgetMs;
+                            else if (fVal > RenderGroupRebuildPacer.MaxBudgetMs) fVal = RenderGroupRebuildPacer.MaxBudgetMs;
+                            rbpMs = fVal;
+                        }
+                        continue;
+                    }
                     int v;
-                    if (!int.TryParse(parts[i].Substring(eq + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) continue;
+                    if (!int.TryParse(rawVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) continue;
                     if (k == "BPC") bpc = (v != 0) ? 1 : 0;
                     else if (k == "TI") ti = (v < 0) ? 0 : (v > 2 ? 2 : v);
                     else if (k == "ALLSRC") allSrc = (v != 0) ? 1 : 0;
@@ -2303,6 +2351,13 @@ namespace CS1Turbo.Diagnostics
                     else if (k == "BLI") bli = (v != 0) ? 1 : 0;
                     else if (k == "BDLC") bdlc = (v != 0) ? 1 : 0;
                     else if (k == "UIGC") uigc = (v != 0) ? 1 : 0;
+                    else if (k == "RBP") rbp = (v != 0) ? 1 : 0;
+                    else if (k == "TAT") tat = (v != 0) ? 1 : 0;
+                    else if (k == "MQF")
+                    {
+                        mqf = (v < 0) ? 0 : (v > 4 ? 4 : v);
+                        mqfRequested = true;
+                    }
                 }
 
                 // In-memory only (never persists to CS1Turbo_Config.xml)
@@ -2317,6 +2372,14 @@ namespace CS1Turbo.Diagnostics
                 cfg.EnableBuildingLodInstancer = (bli != 0);
                 cfg.EnableBuildingDuplicateLodCull = (bdlc != 0);
                 cfg.EnableUiGcReduction = (uigc != 0);
+                cfg.EnableRenderGroupRebuildPacer = (rbp != 0);
+                cfg.RebuildBudgetMs = rbpMs;
+                cfg.EnableTreeAtlasThrottle = (tat != 0);
+                if (mqfRequested)
+                {
+                    cfg.MaxQueuedFrames = mqf;
+                    QualitySettings.maxQueuedFrames = mqf;
+                }
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
@@ -2338,6 +2401,10 @@ namespace CS1Turbo.Diagnostics
                         BuildingDuplicateLodCull.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableUiGcReduction && !UiGcOptimizer.IsPatched)
                         UiGcOptimizer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableRenderGroupRebuildPacer && !RenderGroupRebuildPacer.IsPatched)
+                        RenderGroupRebuildPacer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableTreeAtlasThrottle && !TreeAtlasThrottle.IsPatched)
+                        TreeAtlasThrottle.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                 }
                 BuildingPropsCache.UpdateConfig(cfg);
                 TreeInstancer.UpdateConfig(cfg);
@@ -2348,6 +2415,8 @@ namespace CS1Turbo.Diagnostics
                 BuildingLodInstancer.UpdateConfig(cfg);
                 BuildingDuplicateLodCull.UpdateConfig(cfg);
                 UiGcOptimizer.UpdateConfig(cfg);
+                RenderGroupRebuildPacer.UpdateConfig(cfg);
+                TreeAtlasThrottle.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
@@ -2359,6 +2428,10 @@ namespace CS1Turbo.Diagnostics
                     " BLI=" + bli +
                     " BDLC=" + bdlc +
                     " UIGC=" + uigc +
+                    " RBP=" + rbp +
+                    " RBP_MS=" + rbpMs.ToString("F1", CultureInfo.InvariantCulture) +
+                    " TAT=" + tat +
+                    " MQF=" + QualitySettings.maxQueuedFrames +
                     " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
                     " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
                     " SSC_PATCHED=" + (SelectiveShadowCaster.IsPatched ? "1" : "0") +
@@ -2368,6 +2441,8 @@ namespace CS1Turbo.Diagnostics
                     " BLI_PATCHED=" + (BuildingLodInstancer.IsPatched ? "1" : "0") +
                     " BDLC_PATCHED=" + (BuildingDuplicateLodCull.IsPatched ? "1" : "0") +
                     " UIGC_PATCHED=" + (UiGcOptimizer.IsPatched ? "1" : "0") +
+                    " RBP_PATCHED=" + (RenderGroupRebuildPacer.IsPatched ? "1" : "0") +
+                    " TAT_PATCHED=" + (TreeAtlasThrottle.IsPatched ? "1" : "0") +
                     " TI_BACKEND=" + TreeInstancer.ActiveBackendName +
                     " VLI_BACKEND=" + VehicleLodInstancer.ActiveBackendName +
                     " BLI_BACKEND=" + BuildingLodInstancer.ActiveBackendName;
@@ -2617,6 +2692,54 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"empty_buffers_released_delta\": " + (empRel - _startUiGcEmptyRel) + ",");
             json.AppendLine("    \"tri_buffer_reuses_delta\": " + (triReuse - _startUiGcTriReuses) + ",");
             json.AppendLine("    \"tri_buffer_fallbacks_delta\": " + (triFb - _startUiGcTriFallbacks));
+            json.AppendLine("  }");
+        }
+
+        private static void WriteRebuildPacerJson(StringBuilder json, CultureInfo ci)
+        {
+            bool enabled, patched, tripped;
+            float budgetMs;
+            long completed, deferred, megaCompleted, megaDeferred, newImmediate, treeCollisions;
+            double maxRebuildMs, totalRebuildMs;
+            int errors;
+            string status;
+            RenderGroupRebuildPacer.GetStatsSnapshot(
+                out enabled, out patched, out tripped, out budgetMs,
+                out completed, out deferred, out megaCompleted, out megaDeferred,
+                out newImmediate, out treeCollisions,
+                out maxRebuildMs, out totalRebuildMs, out errors, out status);
+            string safeStatus = (status ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+            json.AppendLine("  \"rebuild_pacer\": {");
+            json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false") + ",");
+            json.AppendLine("    \"budget_ms\": " + budgetMs.ToString("F1", ci) + ",");
+            json.AppendLine("    \"completed_delta\": " + (completed - _startRbpCompleted) + ",");
+            json.AppendLine("    \"deferred_delta\": " + (deferred - _startRbpDeferred) + ",");
+            json.AppendLine("    \"mega_completed_delta\": " + (megaCompleted - _startRbpMegaCompleted) + ",");
+            json.AppendLine("    \"mega_deferred_delta\": " + (megaDeferred - _startRbpMegaDeferred) + ",");
+            json.AppendLine("    \"new_mesh_immediate_delta\": " + (newImmediate - _startRbpNewImmediate) + ",");
+            json.AppendLine("    \"tree_collision_frames_delta\": " + (treeCollisions - _startRbpTreeCollisions) + ",");
+            json.AppendLine("    \"max_rebuild_ms\": " + maxRebuildMs.ToString("F3", ci) + ",");
+            json.AppendLine("    \"errors\": " + errors + ",");
+            json.AppendLine("    \"status\": \"" + safeStatus + "\"");
+            json.AppendLine("  }");
+        }
+
+        private static void WriteTreeAtlasThrottleJson(StringBuilder json, CultureInfo ci)
+        {
+            bool enabled, patched, zeroAllocGetters;
+            long calls, shadowThrottled, cameraThrottled;
+            TreeAtlasThrottle.GetStatsSnapshot(
+                out enabled, out patched, out zeroAllocGetters,
+                out calls, out shadowThrottled, out cameraThrottled);
+            json.AppendLine("  \"tree_atlas_throttle\": {");
+            json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
+            json.AppendLine("    \"zero_alloc_getters\": " + (zeroAllocGetters ? "true" : "false") + ",");
+            json.AppendLine("    \"calls_delta\": " + (calls - _startTatCalls) + ",");
+            json.AppendLine("    \"shadow_throttled_delta\": " + (shadowThrottled - _startTatShadow) + ",");
+            json.AppendLine("    \"camera_throttled_delta\": " + (cameraThrottled - _startTatCam));
             json.AppendLine("  }");
         }
 

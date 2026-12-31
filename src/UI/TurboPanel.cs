@@ -134,6 +134,14 @@ namespace CS1Turbo.UI
                 b = GUILayout.Toggle(cfg.DisableSoftParticles, " Disable Soft Particles"); if (b != cfg.DisableSoftParticles) { cfg.DisableSoftParticles = b; changed = true; }
             }
             b = GUILayout.Toggle(cfg.EnablePcieUploadTuning, " Async Upload & Low-VRAM Buffer Tuning"); if (b != cfg.EnablePcieUploadTuning) { cfg.EnablePcieUploadTuning = b; changed = true; }
+            if (cfg.EnablePcieUploadTuning)
+            {
+                if (GUILayout.Button("  Max Queued Frames: " + cfg.MaxQueuedFrames + " (0..3)"))
+                {
+                    cfg.MaxQueuedFrames = (cfg.MaxQueuedFrames + 1) % 4;
+                    changed = true;
+                }
+            }
             b = GUILayout.Toggle(cfg.EnableFarClipTrim, " Far Clip Trim (" + Mathf.RoundToInt(cfg.FarClipDistance) + "m)"); if (b != cfg.EnableFarClipTrim) { cfg.EnableFarClipTrim = b; changed = true; }
             if (cfg.EnableFarClipTrim)
             {
@@ -290,6 +298,14 @@ namespace CS1Turbo.UI
             if (b != cfg.EnableBuildingLodInstancer) { cfg.EnableBuildingLodInstancer = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableBuildingDuplicateLodCull, "Skip Duplicate Distant Building LODs [Experimental, MIT MOREFPS] (restart)");
             if (b != cfg.EnableBuildingDuplicateLodCull) { cfg.EnableBuildingDuplicateLodCull = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableRenderGroupRebuildPacer, "RenderGroup Chunk Rebuild Pacing [Experimental] (restart)");
+            if (b != cfg.EnableRenderGroupRebuildPacer) { cfg.EnableRenderGroupRebuildPacer = b; phaseAChanged = true; }
+            if (cfg.EnableRenderGroupRebuildPacer)
+            {
+                GUILayout.Label("  Rebuild Budget: " + cfg.RebuildBudgetMs.ToString("F1") + " ms");
+                f = GUILayout.HorizontalSlider(cfg.RebuildBudgetMs, 1.0f, 16.0f);
+                if (f != cfg.RebuildBudgetMs) { cfg.RebuildBudgetMs = f; phaseAChanged = true; }
+            }
             if (phaseAChanged)
             {
                 cfg.Save();
