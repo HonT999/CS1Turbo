@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using ColossalFramework.UI;
 using HarmonyLib;
 using UnityEngine;
@@ -10,25 +12,69 @@ namespace CS1Turbo.Optimizations
 {
     // Clean-room implementation based on the installed game's API and IL contracts.
     // UIView rendering and these reusable buffers are confined to Unity's main thread.
+    // B-02 (v1.4): DynamicMethod setter eliminates reflection int-boxing on every UIView.Render mesh submit.
     public static class UiGcOptimizer
     {
+        private delegate void SetListBackingDelegate(List<int> list, int[] items, int size);
+
         public static bool IsPatched { get; private set; }
+        public static bool IsRuntimeEnabled { get { return _runtimeEnabled; } }
+        public static bool RenderReplacementApplied { get { return _renderReplacementApplied; } }
+        public static bool UsesZeroAllocListSetter { get { return _setListBacking != null; } }
+
         private static bool _runtimeEnabled = false;
+        private static int _mainThreadId = -1;
         private static readonly Dictionary<int, string> _shaderNameCache = new Dictionary<int, string>();
         private static int[] _triBuffer = new int[1 << 14];
         private static int _triLen = 0;
         private static readonly List<int> _triList = new List<int>();
         private static readonly FieldInfo _listItemsField = typeof(List<int>).GetField("_items", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo _listSizeField = typeof(List<int>).GetField("_size", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly SetListBackingDelegate _setListBacking = BuildListBackingSetter();
         private static Queue<UIRenderData> _renderDataPool;
         private static UIRenderData _releaseBuffer;
         private static readonly Action _releaseEmptyAction = ReleaseEmptyBuffer;
         private static Func<int, int[]> _originalObtain;
         private static bool _renderReplacementApplied;
 
+        // Zero-alloc telemetry counters
+        private static long _shaderEqualHits = 0;
+        private static long _emptyBuffersReleased = 0;
+        private static long _triBufferReuses = 0;
+        private static long _triBufferFallbacks = 0;
+
+        private static SetListBackingDelegate BuildListBackingSetter()
+        {
+            if (_listItemsField == null || _listSizeField == null) return null;
+            try
+            {
+                DynamicMethod dm = new DynamicMethod(
+                    "CS1Turbo_SetListIntBacking",
+                    typeof(void),
+                    new Type[] { typeof(List<int>), typeof(int[]), typeof(int) },
+                    typeof(List<int>),
+                    true);
+                ILGenerator il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Stfld, _listItemsField);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Stfld, _listSizeField);
+                il.Emit(OpCodes.Ret);
+                return (SetListBackingDelegate)dm.CreateDelegate(typeof(SetListBackingDelegate));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         public static void UpdateConfig(TurboConfig cfg)
         {
             _runtimeEnabled = cfg != null && cfg.Enabled && cfg.EnableUiGcReduction &&
+                IsPatched && !CS1TurboRuntime.SafeModeActive &&
+                !cfg.CompatMcsb &&
                 !(CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsMcsbCompatActive(cfg));
         }
 
@@ -36,6 +82,10 @@ namespace CS1Turbo.Optimizations
         {
             _shaderNameCache.Clear();
             _releaseBuffer = null;
+            _shaderEqualHits = 0;
+            _emptyBuffersReleased = 0;
+            _triBufferReuses = 0;
+            _triBufferFallbacks = 0;
         }
 
         internal static void ResetPatchState()
@@ -51,10 +101,12 @@ namespace CS1Turbo.Optimizations
         public static void InstallPatches(Harmony harmony, TurboConfig cfg)
         {
             if (IsPatched) return;
-            if (harmony == null || cfg == null || !cfg.Enabled || !cfg.EnableUiGcReduction || cfg.CompatMcsb ||
+            if (harmony == null || cfg == null || !cfg.Enabled || !cfg.EnableUiGcReduction ||
+                CS1TurboRuntime.SafeModeActive || cfg.CompatMcsb ||
                 (CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsMcsbCompatActive(cfg))) return;
 
             _runtimeEnabled = true;
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             bool shader = SafetyGuard.RunSafe("UiGcOptimizer.ShaderEqual.Install", delegate
             {
                 MethodInfo target = RequireViewMethod("ShaderEqual", new Type[] { typeof(Shader), typeof(Shader) });
@@ -80,7 +132,8 @@ namespace CS1Turbo.Optimizations
             });
             IsPatched = true;
             SafetyGuard.Log("UiGcOptimizer installed: ShaderEqual=" + shader + ", IsEmptyBuffer=" + empty +
-                ", Render triangle replacement=" + (render && _renderReplacementApplied));
+                ", Render triangle replacement=" + (render && _renderReplacementApplied) +
+                ", zeroAllocListSetter=" + (_setListBacking != null));
         }
 
         private static MethodInfo RequireViewMethod(string name, Type[] parameters)
@@ -105,6 +158,7 @@ namespace CS1Turbo.Optimizations
                 if (ReferenceEquals(__0, __1))
                 {
                     __result = true;
+                    _shaderEqualHits++;
                     return false;
                 }
                 // Use Unity's overloaded equality before accessing potentially destroyed objects.
@@ -112,6 +166,7 @@ namespace CS1Turbo.Optimizations
                 string ln = GetShaderName(__0);
                 string rn = GetShaderName(__1);
                 __result = string.Equals(ln, rn, StringComparison.Ordinal);
+                _shaderEqualHits++;
                 return false;
             }
             catch { return true; }
@@ -145,7 +200,10 @@ namespace CS1Turbo.Optimizations
             if (_runtimeEnabled && buffer != null && buffer.vertices != null && buffer.vertices.Count == 0 &&
                 (buffer.triangles == null || buffer.triangles.Count == 0) &&
                 _renderDataPool != null && !_renderDataPool.Contains(buffer))
+            {
                 buffer.Release();
+                _emptyBuffersReleased++;
+            }
         }
 
         private static IEnumerable<CodeInstruction> RenderTranspiler(IEnumerable<CodeInstruction> instructions)
@@ -208,53 +266,116 @@ namespace CS1Turbo.Optimizations
             }
         }
 
-        public static int[] GetTriBuffer(int len)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int[] GetTriBufferDisabledCold(int len)
         {
-            if (!_runtimeEnabled) return _originalObtain != null ? _originalObtain(len) : new int[len];
+            return _originalObtain != null ? _originalObtain(len) : new int[len];
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int[] GrowTriBufferCold(int len)
+        {
             if (len < 0) throw new ArgumentOutOfRangeException("len");
-            if (len > _triBuffer.Length)
+            int capacity = _triBuffer.Length;
+            while (capacity < len)
             {
-                int capacity = _triBuffer.Length;
-                while (capacity < len)
-                {
-                    if (capacity > int.MaxValue / 2) throw new ArgumentOutOfRangeException("len");
-                    capacity *= 2;
-                }
-                _triBuffer = new int[capacity];
+                if (capacity > int.MaxValue / 2) throw new ArgumentOutOfRangeException("len");
+                capacity *= 2;
             }
+            _triBuffer = new int[capacity];
             _triLen = len;
             return _triBuffer;
         }
 
+        public static int[] GetTriBuffer(int len)
+        {
+            if (!_runtimeEnabled || (_mainThreadId != -1 && Thread.CurrentThread.ManagedThreadId != _mainThreadId))
+                return GetTriBufferDisabledCold(len);
+            if (len < 0 || len > _triBuffer.Length) return GrowTriBufferCold(len);
+            _triLen = len;
+            _triBufferReuses++;
+            return _triBuffer;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetMeshTrianglesFallbackCold(Mesh mesh, int[] tris, int len, int submesh)
+        {
+            _triBufferFallbacks++;
+            int[] exact = new int[len];
+            Array.Copy(tris, exact, len);
+            mesh.SetTriangles(exact, submesh);
+        }
+
+        internal static void ApplyTriBufferToListForTest(int len)
+        {
+            if (_setListBacking != null)
+            {
+                _setListBacking(_triList, _triBuffer, len);
+                return;
+            }
+            _triList.Clear();
+            for (int i = 0; i < len; i++) _triList.Add(_triBuffer[i]);
+        }
+
         public static void SetMeshTriangles(Mesh mesh, int[] tris, int submesh)
         {
-            if (!ReferenceEquals(tris, _triBuffer))
+            if (!ReferenceEquals(tris, _triBuffer) || (_mainThreadId != -1 && Thread.CurrentThread.ManagedThreadId != _mainThreadId))
             {
                 mesh.SetTriangles(tris, submesh);
                 return;
             }
-            if (_listItemsField != null && _listSizeField != null)
+            SetListBackingDelegate setter = _setListBacking;
+            if (setter != null)
             {
-                try
-                {
-                    _listItemsField.SetValue(_triList, _triBuffer);
-                    _listSizeField.SetValue(_triList, _triLen);
-                }
-                catch
-                {
-                    // A runtime rejecting private-field writes still gets exactly the valid triangle range.
-                    int[] exact = new int[_triLen];
-                    Array.Copy(tris, exact, _triLen);
-                    mesh.SetTriangles(exact, submesh);
-                    return;
-                }
+                setter(_triList, _triBuffer, _triLen);
+                mesh.SetTriangles(_triList, submesh);
+                return;
             }
-            else
-            {
-                _triList.Clear();
-                for (int i = 0; i < _triLen; i++) _triList.Add(tris[i]);
-            }
-            mesh.SetTriangles(_triList, submesh);
+            SetMeshTrianglesFallbackCold(mesh, tris, _triLen, submesh);
+        }
+
+        public static void GetStatsSnapshot(
+            out bool enabled,
+            out bool patched,
+            out bool renderReplaced,
+            out bool zeroAllocListSetter,
+            out long shaderEqualHits,
+            out long emptyBuffersReleased,
+            out long triBufferReuses,
+            out long triBufferFallbacks)
+        {
+            enabled = _runtimeEnabled;
+            patched = IsPatched;
+            renderReplaced = _renderReplacementApplied;
+            zeroAllocListSetter = _setListBacking != null;
+            shaderEqualHits = _shaderEqualHits;
+            emptyBuffersReleased = _emptyBuffersReleased;
+            triBufferReuses = _triBufferReuses;
+            triBufferFallbacks = _triBufferFallbacks;
+        }
+
+        // Offline test seams
+        internal static void ResetTestState()
+        {
+            IsPatched = false;
+            _runtimeEnabled = false;
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            _renderReplacementApplied = false;
+            _triLen = 0;
+            _triList.Clear();
+            ResetSessionCache();
+        }
+
+        internal static void ConfigureForTest(bool patched, bool enabled)
+        {
+            IsPatched = patched;
+            _runtimeEnabled = enabled;
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+        }
+
+        internal static List<int> GetTriListForTest()
+        {
+            return _triList;
         }
     }
 }

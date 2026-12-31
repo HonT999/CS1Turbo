@@ -134,6 +134,14 @@ namespace CS1Turbo.UI
                 b = GUILayout.Toggle(cfg.DisableSoftParticles, " Disable Soft Particles"); if (b != cfg.DisableSoftParticles) { cfg.DisableSoftParticles = b; changed = true; }
             }
             b = GUILayout.Toggle(cfg.EnablePcieUploadTuning, " Async Upload & Low-VRAM Buffer Tuning"); if (b != cfg.EnablePcieUploadTuning) { cfg.EnablePcieUploadTuning = b; changed = true; }
+            if (cfg.EnablePcieUploadTuning)
+            {
+                if (GUILayout.Button("  Max Queued Frames: " + cfg.MaxQueuedFrames + " (0..3)"))
+                {
+                    cfg.MaxQueuedFrames = (cfg.MaxQueuedFrames + 1) % 4;
+                    changed = true;
+                }
+            }
             b = GUILayout.Toggle(cfg.EnableFarClipTrim, " Far Clip Trim (" + Mathf.RoundToInt(cfg.FarClipDistance) + "m)"); if (b != cfg.EnableFarClipTrim) { cfg.EnableFarClipTrim = b; changed = true; }
             if (cfg.EnableFarClipTrim)
             {
@@ -288,6 +296,16 @@ namespace CS1Turbo.UI
             if (b != cfg.EnableVehicleLodInstancer) { cfg.EnableVehicleLodInstancer = b; phaseAChanged = true; }
             b = GUILayout.Toggle(cfg.EnableBuildingLodInstancer, "GPU Building LOD Instancer [Experimental] (restart)");
             if (b != cfg.EnableBuildingLodInstancer) { cfg.EnableBuildingLodInstancer = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableBuildingDuplicateLodCull, "Skip Duplicate Distant Building LODs [Experimental, MIT MOREFPS] (restart)");
+            if (b != cfg.EnableBuildingDuplicateLodCull) { cfg.EnableBuildingDuplicateLodCull = b; phaseAChanged = true; }
+            b = GUILayout.Toggle(cfg.EnableRenderGroupRebuildPacer, "RenderGroup Chunk Rebuild Pacing [Experimental] (restart)");
+            if (b != cfg.EnableRenderGroupRebuildPacer) { cfg.EnableRenderGroupRebuildPacer = b; phaseAChanged = true; }
+            if (cfg.EnableRenderGroupRebuildPacer)
+            {
+                GUILayout.Label("  Rebuild Budget: " + cfg.RebuildBudgetMs.ToString("F1") + " ms");
+                f = GUILayout.HorizontalSlider(cfg.RebuildBudgetMs, 1.0f, 16.0f);
+                if (f != cfg.RebuildBudgetMs) { cfg.RebuildBudgetMs = f; phaseAChanged = true; }
+            }
             if (phaseAChanged)
             {
                 cfg.Save();
@@ -313,6 +331,10 @@ namespace CS1Turbo.UI
             ProfilerSnapshot s = profiler.Latest;
             GUILayout.Label("Bottleneck: " + s.Bottleneck);
             GUILayout.Label("Watchdog Tripped: " + SafetyGuard.GetTrippedSummary());
+            if (gpu != null && gpu.CompatDetection != null && gpu.CompatDetection.WatchItDetected)
+                GUILayout.Label("GC Tip: Watch It! detected (can add ~1-2 MB/s UI alloc churn).");
+            else if (s.GcAllocKBPerSec > 4000f)
+                GUILayout.Label("GC Alloc: " + (s.GcAllocKBPerSec / 1024f).ToString("F1") + " MB/s (high churn increases Boehm STW pauses)");
             if (cfg.BaselineAvgFps > 1f)
             {
                 GUILayout.Label(string.Format("Baseline: {0:F1} FPS -> Now: {1:F1} FPS ({2:+0.0;-0.0})", cfg.BaselineAvgFps, s.AvgFps, s.AvgFps - cfg.BaselineAvgFps));

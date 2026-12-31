@@ -37,6 +37,8 @@ namespace CS1Turbo
         public int TreeInstancerAllSources = -1; // -1 = keep config, 0 = off, 1 = on
         public int VehicleLodInstancer = -1; // -1 = keep config, 0 = off, 1 = on
         public int BuildingLodInstancer = -1; // -1 = keep config, 0 = off, 1 = on
+        public int BuildingDuplicateLodCull = -1; // -1 = keep config, 0 = off, 1 = on
+        public int RenderGroupRebuildPacer = -1; // -1 = keep config, 0 = off, 1 = on
 
         public void ApplyPhaseAOverrides(TurboConfig cfg)
         {
@@ -63,12 +65,14 @@ namespace CS1Turbo
             if (TreeInstancerAllSources == 0 || TreeInstancerAllSources == 1) cfg.EnableTreeInstancerAllSources = TreeInstancerAllSources == 1;
             if (VehicleLodInstancer == 0 || VehicleLodInstancer == 1) cfg.EnableVehicleLodInstancer = VehicleLodInstancer == 1;
             if (BuildingLodInstancer == 0 || BuildingLodInstancer == 1) cfg.EnableBuildingLodInstancer = BuildingLodInstancer == 1;
+            if (BuildingDuplicateLodCull == 0 || BuildingDuplicateLodCull == 1) cfg.EnableBuildingDuplicateLodCull = BuildingDuplicateLodCull == 1;
+            if (RenderGroupRebuildPacer == 0 || RenderGroupRebuildPacer == 1) cfg.EnableRenderGroupRebuildPacer = RenderGroupRebuildPacer == 1;
         }
 
         public static void ApplyStartupOverrides(TurboConfig cfg)
         {
             BenchRequest req = TryLoad();
-            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1 && req.TreeInstancerAllSources == -1 && req.VehicleLodInstancer == -1 && req.BuildingLodInstancer == -1 && req.SelectiveShadowCaster == -1)) return;
+            if (cfg == null || req == null || (req.UiGc == -1 && req.FastFrustum == -1 && req.TreeAtlas == -1 && req.BuildingPropsCache == -1 && req.TreeInstancer == -1 && req.TreeInstancerAllSources == -1 && req.VehicleLodInstancer == -1 && req.BuildingLodInstancer == -1 && req.BuildingDuplicateLodCull == -1 && req.RenderGroupRebuildPacer == -1 && req.SelectiveShadowCaster == -1)) return;
             // Restart-required patches must see the scenario before installation.
             // Keep these overrides in memory; never save the benchmark config.
             cfg.Enabled = req.TurboEnabled;
@@ -113,6 +117,8 @@ namespace CS1Turbo
                 req.TreeInstancerAllSources = GetOptionalToggle(raw, "treeInstancerAllSources");
                 req.VehicleLodInstancer = GetOptionalToggle(raw, "vehicleLodInstancer");
                 req.BuildingLodInstancer = GetOptionalToggle(raw, "buildingLodInstancer");
+                req.BuildingDuplicateLodCull = GetOptionalToggle(raw, "buildingDuplicateLodCull");
+                req.RenderGroupRebuildPacer = GetOptionalToggle(raw, "renderGroupRebuildPacer");
                 return req;
             }
             catch (Exception ex)
@@ -266,6 +272,7 @@ namespace CS1Turbo
             CS1Turbo.Optimizations.TreeInstancer.UpdateConfig(cfg);
             CS1Turbo.Optimizations.VehicleLodInstancer.UpdateConfig(cfg);
             CS1Turbo.Optimizations.BuildingLodInstancer.UpdateConfig(cfg);
+            CS1Turbo.Optimizations.RenderGroupRebuildPacer.UpdateConfig(cfg);
             CS1Turbo.Optimizations.SelectiveShadowCaster.UpdateConfig(cfg);
             if (!req.TurboEnabled)
             {

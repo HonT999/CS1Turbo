@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ColossalFramework;
+using CS1Turbo.Rendering;
 using HarmonyLib;
 using UnityEngine;
 
@@ -24,8 +25,6 @@ namespace CS1Turbo.Optimizations
         public const int MaxInstancesPerFrame = 16384;
         public const int MaxPerPrefab = 2048;
         private const int InitialPerPrefab = 64;
-        private const int MaxRetiredBuffers = 256;
-        private const int RetireDelayFrames = 8;
         private const int InstanceDataStride = 80; // 5 * Vector4 (row0, row1, row2, lightState, colorBlink)
         private const string SafetyModule = "VehicleLodInstancer";
 
@@ -78,9 +77,6 @@ namespace CS1Turbo.Optimizations
         private static int _prefabCount = 0;
         private static readonly VehicleInfoBase[] _rejectedPrefabs = new VehicleInfoBase[MaxTrackedPrefabs];
         private static int _rejectedPrefabCount = 0;
-        private static readonly ComputeBuffer[] _retiredBuffers = new ComputeBuffer[MaxRetiredBuffers];
-        private static readonly int[] _retiredFrames = new int[MaxRetiredBuffers];
-        private static int _retiredCount = 0;
 
         // Loaded bundle shader
         private static Shader _shaderLodIndirect;
@@ -254,7 +250,11 @@ namespace CS1Turbo.Optimizations
             });
 
             _isPatched = runOk && patchesInstalled && _backend != BackendKind.None;
-            if (_isPatched) UpdateConfig(cfg);
+            if (_isPatched)
+            {
+                RenderLoop.InstallPatches(harmony, cfg);
+                UpdateConfig(cfg);
+            }
             else _runtimeEnabled = false;
         }
 
@@ -429,34 +429,59 @@ namespace CS1Turbo.Optimizations
         // 1. Detach active RT  2. Unbind _CS1VehicleLodInstances & destroy mats
         // 3. GL.Flush()  4. Release ComputeBuffers  5. Clear slots & counters
         // =====================================================================
-        public static void ReleaseAllBuffers()
+        internal static bool HasGpuResourcesInternal()
         {
-            _inVehicleEndRendering = false;
-            _replaying = false;
-            _activeCameraInfo = null;
-            bool hadGpu = (_retiredCount > 0);
             for (int i = 0; i < MaxTrackedPrefabs; i++)
             {
                 if (_prefabs[i].HasGpuResources || _prefabs[i].LodMat != null ||
                     _prefabs[i].Buffer != null || _prefabs[i].ArgsBuffer != null)
                 {
-                    hadGpu = true;
-                    break;
+                    return true;
                 }
             }
+            return false;
+        }
 
-            if (hadGpu)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void UnbindAndDestroyMatUnity(Material mat)
+        {
+            try { mat.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
+            try { UnityEngine.Object.Destroy(mat); } catch { }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void UnbindAndDestroyMaterialsInternal()
+        {
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
             {
-                ReleaseGpuResources();
+                Material lm = _prefabs[i].LodMat;
+                if (lm != null)
+                {
+                    UnbindAndDestroyMatUnity(lm);
+                    _prefabs[i].LodMat = null;
+                }
             }
+        }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void ReleaseNativeBuffersInternal()
+        {
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                ComputeBufferPool.ReleaseImmediate(ref _prefabs[i].Buffer);
+                ComputeBufferPool.ReleaseImmediate(ref _prefabs[i].ArgsBuffer);
+            }
+        }
+
+        internal static void ClearManagedStateInternal()
+        {
+            _inVehicleEndRendering = false;
+            _replaying = false;
+            _activeCameraInfo = null;
             Array.Clear(_prefabs, 0, MaxTrackedPrefabs);
             _prefabCount = 0;
             Array.Clear(_rejectedPrefabs, 0, MaxTrackedPrefabs);
             _rejectedPrefabCount = 0;
-            Array.Clear(_retiredBuffers, 0, MaxRetiredBuffers);
-            Array.Clear(_retiredFrames, 0, MaxRetiredBuffers);
-            _retiredCount = 0;
             _coldLogCount = 0;
 #if RENDER_DIAG
             _atlasLogged = false;
@@ -491,81 +516,29 @@ namespace CS1Turbo.Optimizations
             _fbFlushReplayLast = 0;
         }
 
+        public static void ReleaseAllBuffers()
+        {
+            _inVehicleEndRendering = false;
+            _replaying = false;
+            _activeCameraInfo = null;
+            if (HasGpuResourcesInternal())
+                ReleaseGpuResources();
+            ClearManagedStateInternal();
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void ReleaseGpuResources()
         {
             try { RenderTexture.active = null; } catch { }
-
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
-            {
-                Material lm = _prefabs[i].LodMat;
-                if (lm != null)
-                {
-                    try { lm.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
-                    try { UnityEngine.Object.Destroy(lm); } catch { }
-                    _prefabs[i].LodMat = null;
-                }
-            }
-
+            UnbindAndDestroyMaterialsInternal();
             try { GL.Flush(); } catch { }
-
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
-            {
-                ReleaseBufferSafe(ref _prefabs[i].Buffer);
-                ReleaseBufferSafe(ref _prefabs[i].ArgsBuffer);
-            }
-
-            for (int i = 0; i < _retiredCount; i++)
-            {
-                ReleaseBufferSafe(ref _retiredBuffers[i]);
-                _retiredFrames[i] = 0;
-            }
-            _retiredCount = 0;
-        }
-
-        private static void RetireBufferCold(ComputeBuffer buf)
-        {
-            if (buf == null) return;
-            if (_retiredCount < MaxRetiredBuffers)
-            {
-                _retiredBuffers[_retiredCount] = buf;
-                _retiredFrames[_retiredCount] = RetireDelayFrames;
-                _retiredCount++;
-                return;
-            }
-            try { GL.Flush(); } catch { }
-            ReleaseBufferSafe(ref buf);
+            ReleaseNativeBuffersInternal();
         }
 
         private static void DrainRetiredBuffers()
         {
-            int i = 0;
-            while (i < _retiredCount)
-            {
-                int rem = _retiredFrames[i] - 1;
-                if (rem <= 0)
-                {
-                    ReleaseBufferSafe(ref _retiredBuffers[i]);
-                    int last = _retiredCount - 1;
-                    _retiredBuffers[i] = _retiredBuffers[last];
-                    _retiredFrames[i] = _retiredFrames[last];
-                    _retiredBuffers[last] = null;
-                    _retiredFrames[last] = 0;
-                    _retiredCount = last;
-                }
-                else
-                {
-                    _retiredFrames[i] = rem;
-                    i++;
-                }
-            }
-        }
-
-        private static void ReleaseBufferSafe(ref ComputeBuffer buf)
-        {
-            if (buf == null) return;
-            try { buf.Release(); } catch { }
-            buf = null;
+            if (!RenderLoop.IsPatched)
+                ComputeBufferPool.TickFrame();
         }
 
         // =====================================================================
@@ -639,7 +612,7 @@ namespace CS1Turbo.Optimizations
                     VehicleManager.instance.m_drawCallData.m_batchedCalls += (lodInsts - lodBatches);
             }
 
-            if (_retiredCount > 0)
+            if (!RenderLoop.IsPatched && ComputeBufferPool.RetiredCount > 0)
             {
                 DrainRetiredBuffers();
             }
@@ -946,11 +919,11 @@ namespace CS1Turbo.Optimizations
             if (_backend == BackendKind.Indirect)
             {
                 ComputeBuffer oldBuf = _prefabs[slotIdx].Buffer;
-                ComputeBuffer newBuf = new ComputeBuffer(newCap, InstanceDataStride);
+                ComputeBuffer newBuf = ComputeBufferPool.Rent(newCap, InstanceDataStride, ComputeBufferType.Default);
                 _prefabs[slotIdx].Buffer = newBuf;
                 if (_prefabs[slotIdx].LodMat != null)
                     _prefabs[slotIdx].LodMat.SetBuffer(_idInstances, newBuf);
-                RetireBufferCold(oldBuf);
+                ComputeBufferPool.Retire(ref oldBuf, oldCap, InstanceDataStride, ComputeBufferType.Default);
             }
             _prefabs[slotIdx].Capacity = newCap;
             return true;
@@ -1076,8 +1049,8 @@ namespace CS1Turbo.Optimizations
             slot.IsTrain = isTrain;
             slot.Capacity = InitialPerPrefab;
             slot.Staging = new VehicleLodInstanceData[InitialPerPrefab];
-            slot.Buffer = new ComputeBuffer(InitialPerPrefab, InstanceDataStride);
-            slot.ArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+            slot.Buffer = ComputeBufferPool.Rent(InitialPerPrefab, InstanceDataStride, ComputeBufferType.Default);
+            slot.ArgsBuffer = ComputeBufferPool.Rent(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
             slot.Args = new uint[] { idxCount, 0u, idxStart, 0u, 0u };
             slot.ArgsBuffer.SetData(slot.Args);
             slot.LodBounds = new Bounds(Vector3.zero, new Vector3(20000f, 4000f, 20000f));
@@ -1315,7 +1288,7 @@ namespace CS1Turbo.Optimizations
                     _prefabs[i].Count = 0;
                 }
             }
-            if (_retiredCount > 0) DrainRetiredBuffers();
+            if (!RenderLoop.IsPatched && ComputeBufferPool.RetiredCount > 0) DrainRetiredBuffers();
             _lodBatchesLastFrame = lodBatches;
             _lodInstancesLastFrame = lodInsts;
             _interceptedCallsLast = _interceptedCallsCur;

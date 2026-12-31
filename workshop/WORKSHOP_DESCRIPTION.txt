@@ -1,6 +1,6 @@
 [h1]CS1 Turbo — Performance Engine & Clean Lighting[/h1]
 
-[b]Maximize FPS, cut draw calls & VRAM spikes, monitor real bottlenecks, and clean up vanilla lighting — all in one lightweight, save-safe mod.[/b]
+[b]Maximize FPS, smooth frame pacing, cut draw calls & VRAM spikes, monitor real bottlenecks, and clean up vanilla lighting — all in one lightweight, save-safe mod.[/b]
 
 Built for players who want smoother High-quality Cities: Skylines 1 without stacking 5 conflicting graphics/utility mods.
 
@@ -12,14 +12,14 @@ Built for players who want smoother High-quality Cities: Skylines 1 without stac
 [h2]Key Features[/h2]
 [list]
 [*][b]Zero-Alloc In-Game Profiler (F9):[/b] Real FPS, Avg, Min, 1% & 0.1% lows, Frame Time, Simulation vs Render Submit time, per-manager Draw Calls, Managed Heap, GC allocation rate, and automatic bottleneck classification.
-[*][b]GPU & Low-VRAM Optimizations:[/b] Smart camera-height shadow distance & cascade scaling, spherical layer culling (Props / Citizens / Vehicles / Trees), far-clip trim, restorable prefab LOD tuning, async upload buffer tuning, and clean shadow-map control.
-[*][b]Clean 5-Preset System & Golden Rollback:[/b] [b]Vanilla[/b], [b]MaximumQuality[/b] (zero-compromise full textures & shadows), [b]Balanced[/b], [b]MaximumPerformance[/b], and [b]Custom[/b] — with per-property Golden Rollback ownership so disabling or removing the mod cleanly restores game defaults.
-[*][b]Opt-In DX11 GPU Instancing & CPU Caches (v1.3.0, default OFF):[/b] Clean-room Unity 5.6.7f1 [i]DrawMeshInstancedIndirect[/i] instancing with automatic vanilla fallback — [b]TreeInstancer[/b] (Near + LOD billboards + optional building/road trees), [b]VehicleLodInstancer[/b], and overflow-only [b]BuildingLodInstancer[/b] (shared StructuredBuffer + lean PREPASSBASE) — plus [b]BuildingPropsCache[/b], [b]NetLaneCache[/b], [b]NetNameOverlayCull[/b], and experimental/HOLD [b]SelectiveShadowCaster[/b]. All experimental toggles default [b]OFF[/b].
-[*][b]Adaptive Quality Engine:[/b] Optional closed-loop controller with hysteresis targeting your chosen FPS (30 / 60 / 70 / 80 / 120 / custom) with per-setting locks so it never touches settings you want protected.
-[*][b]Complementary CPU Tuning:[/b] Stationary-camera street name update throttling, 20 Hz ChirpPanel polling, scene-transition cleanup, and optional High Process Priority. Does [b]not[/b] duplicate [i]FPS Booster[/i].
-[*][b]Visual Realism Engine (~0% FPS cost):[/b] Presets ([b]Vanilla[/b], [b]Clean Cinema[/b], [b]Golden[/b], [b]Nordic[/b]) plus [b]6 live sliders[/b] for Exposure, Sun Intensity, Shadow Depth, Horizon Fog, Day Bloom (kills daytime glare), and Night Bloom — plus forced Anisotropic Filtering for crisp angled roads.
-[*][b]Safety Watchdog:[/b] Every optimization module is fault-isolated and automatically disables itself after 3 consecutive errors instead of crashing your game.
-[*][b]Built-in Repeatable Benchmark Runner:[/b] Fixed camera pose, Paused + Active phases, exports CSV & JSON telemetry.
+[*][b]GPU & Low-VRAM Optimizations:[/b] Smart camera-height shadow distance & cascade scaling, spherical layer culling, far-clip trim, restorable prefab LOD tuning, async upload & [b]Max Queued Frames (0–3)[/b] tuning, and clean shadow-map control.
+[*][b]Clean 5-Preset System & Golden Rollback:[/b] [b]Vanilla[/b], [b]MaximumQuality[/b] (zero-compromise full textures & shadows), [b]Balanced[/b], [b]MaximumPerformance[/b], and [b]Custom[/b] — with per-property Golden Rollback ownership so disabling or removing the mod cleanly restores defaults.
+[*][b]Opt-In DX11 GPU Instancing & CPU Caches (v1.3–v1.4, default OFF):[/b] Clean-room Unity 5.6.7f1 [i]DrawMeshInstancedIndirect[/i] instancing with automatic vanilla fallback — [b]TreeInstancer[/b] (Near + LOD + optional building/road trees), [b]VehicleLodInstancer[/b], and overflow-only [b]BuildingLodInstancer[/b] — plus [b]BuildingPropsCache[/b], [b]NetLaneCache[/b], [b]NetNameOverlayCull[/b], and [b]SelectiveShadowCaster[/b].
+[*][b]Frame Pacing & DX11 Lifecycle (v1.4.0, opt-in default OFF):[/b] [b]RenderGroupRebuildPacer[/b] (time-sliced chunk rebuilds with tree-atlas collision avoidance, FPS Booster safe), zero-box [b]TreeAtlasThrottle[/b] (DynamicMethod getters), [b]BuildingDuplicateLodCull[/b] (MIT MOREFPS Doppi), hardened [b]UiGcOptimizer[/b] + [b]TurboFastList[/b], and shared [b]ComputeBufferPool[/b] (8-frame DX11 retirement, 4 MB cap) & centralized [b]RenderLoop[/b].
+[*][b]Adaptive Quality Engine:[/b] Optional closed-loop controller targeting your chosen FPS (30 / 60 / 70 / 80 / 120 / custom) with hysteresis and per-setting locks.
+[*][b]Complementary CPU Tuning:[/b] Stationary-camera street name throttling, 20 Hz ChirpPanel polling, scene-transition cleanup, and optional High Process Priority. Does [b]not[/b] duplicate [i]FPS Booster[/i].
+[*][b]Visual Realism Engine (~0% FPS cost):[/b] Presets ([b]Vanilla[/b], [b]Clean Cinema[/b], [b]Golden[/b], [b]Nordic[/b]) + [b]6 live sliders[/b] (Exposure, Sun Intensity, Shadow Depth, Horizon Fog, Day/Night Bloom) + forced Anisotropic Filtering.
+[*][b]Safety Watchdog & Repeatable Benchmark:[/b] Fault-isolated modules auto-disable after 3 consecutive errors; fixed-camera CSV/JSON benchmarks built in.
 [/list]
 
 [h2]Controls[/h2]
@@ -29,33 +29,33 @@ Built for players who want smoother High-quality Cities: Skylines 1 without stac
 [*][b]Options -> CS1 Turbo[/b] — Profiles, Target FPS, Watchdog Reset, JSON Export
 [/list]
 
-[h2]Real Measured Benchmark Results (v1.3.0 Unified Validation)[/h2]
-Tested on [b]Ryzen 5 3600 | RX 6500 XT (4 GB VRAM, PCIe 3.0 x4) | 32 GB RAM | 1080p[/b] (unified zero-compromise [b]MaximumQuality + CrispNordic[/b], Lossless Scaling OFF, single-launch locked-camera A/B, active 1x sim, symmetric GC):
+[h2]Real Measured Benchmarks (v1.3.0 & v1.4.0)[/h2]
+Tested on [b]Ryzen 5 3600 | RX 6500 XT (4 GB, PCIe 3.0 x4) | 32 GB RAM | 1080p[/b] ([b]MaximumQuality + CrispNordic[/b], LS OFF, single-launch locked-camera A/B, active 1x sim):
 [list]
-[*][b]Dense Center (v1.2.4 baseline -> v1.3.0 full opt-in stack):[/b] [b]31.22 -> 35.25 FPS (+12.9%)[/b] | GpuActive [b]22.32 -> 19.49 ms (-12.7%)[/b] | MainCpuExec [b]-35.8%[/b] | RenderThread [b]-71.7%[/b] | Real Submissions [b]1,788 -> 1,268 (-29.1%)[/b] | 1% Low [b]+15.1%[/b] | 0.1% Low [b]+75.2%[/b] | Over 33 ms frames [b]-69%[/b]
-[*][b]Outskirts (v1.2.4 baseline -> v1.3.0 full opt-in stack):[/b] [b]64.24 -> 66.40 FPS (+3.4%)[/b] | GpuActive [b]-3.6%[/b] | Real Submissions [b]-22.7%[/b]
+[*][b]v1.3.0 Dense Center (v1.2.4 -> v1.3 full stack, sym. GC):[/b] [b]31.22 -> 35.25 FPS (+12.9%)[/b] | GpuActive [b]-12.7%[/b] | RenderThread [b]-71.7%[/b] | Real Submissions [b]-29.1%[/b] | Over33 [b]-69%[/b]
+[*][b]v1.4.0 Outskirts (v1.3 -> v1.4 pacing, sym. GC):[/b] [b]63.08 -> 65.17 FPS (+3.3%)[/b] | P99.9 [b]65.00 -> 24.11 ms (-62.9%)[/b] | 1% Low [b]+52.8%[/b] | 0.1% Low [b]+313.6%[/b] | Over33 [b]2 -> 0[/b] | RgCamMax [b]36.73 -> 9.77 ms (-73.4%)[/b] | TreeBegin P99 [b]-90.8%[/b] | GpuBubble [b]-34.3%[/b]
+[*][b]v1.4.0 Dense Center (v1.3 -> v1.4 pacing):[/b] P99 [b]41.72 -> 39.99 ms (-4.1%)[/b] | P99.9 [b]52.33 -> 45.94 ms (-12.2%)[/b] | Over33 [b]119 -> 106 (-10.9%)[/b] | TreeBegin P99 [b]-97.0%[/b] | Worst non-GC frame [b]55.33 -> 44.05 ms (-20.4%)[/b]
 [/list]
-[i](Actual gains depend on your hardware, city size, camera angle, and active assets. Experimental DX11 GPU instancing requires DirectX 11 SM 4.5+ and stays OFF by default.)[/i]
+[i](All experimental DX11 instancing and v1.4 pacing toggles remain OFF by default. Gains depend on hardware, city size, and active assets.)[/i]
 
 [h2]Optional: 100+ FPS with Lossless Scaling (Frame Generation)[/h2]
-Because Unity 5.6's legacy DirectX 11 swapchain does not natively hook driver-level frame generation (e.g. AMD AFMF 2), [b]CS1 Turbo[/b] pairs great with [b]Lossless Scaling[/b] (paid Steam utility, completely optional):
+Unity 5.6's legacy DX11 swapchain does not reliably hook driver-level frame gen (e.g. AFMF 2), so CS1 Turbo pairs great with optional [b]Lossless Scaling[/b]:
 [list]
-[*][b]In-game:[/b] Display Mode [b]Fullscreen[/b] (borderless in CS1), V-Sync [b]Don't sync[/b], disable built-in [b]Anti-aliasing[/b] (CS1's legacy FXAA blurs textures when sharpened).
-[*][b]Lossless Scaling:[/b] Scaling Type [b]Off[/b], Frame Generation [b]LSFG 3.1[/b] -> Mode [b]Fixed 2x[/b], Performance [b]On[/b], Capture API [b]DXGI[/b], Queue Target [b]1[/b], FreeSync/G-Sync [b]On[/b].
-[*][b]Tip with CS1 Turbo:[/b] Enable [b]Adaptive Quality[/b] with Target FPS [b]45–50[/b] (lock Resolution Scale & LOD Bias) to keep real frames steady so LSFG 2x delivers smooth [b]90–120+ FPS[/b] without artifacts.
+[*][b]In-game:[/b] Display Mode [b]Fullscreen[/b], V-Sync [b]Don't sync[/b], built-in [b]Anti-aliasing Off[/b].
+[*][b]Lossless Scaling:[/b] Scaling [b]Off[/b], [b]LSFG 3.1 Fixed 2x[/b], Performance [b]On[/b], Capture [b]DXGI[/b], Queue Target [b]1[/b], FreeSync/G-Sync [b]On[/b].
+[*][b]Tip:[/b] Use [b]Adaptive Quality[/b] (Target [b]45–50[/b], lock Res Scale & LOD Bias) for smooth [b]90–120+ FPS[/b].
 [/list]
-[i](Note: Frame Generation increases visual smoothness only — it does not speed up simulation ticks.)[/i]
 
 [h2]Compatibility & Safety[/h2]
 [list]
-[*][b]100% Save-Safe:[/b] Never modifies original game files or save data. Removing the mod restores everything cleanly.
-[*][b]Complements existing mods (ModCompatRegistry hands-off ownership):[/b] Automatically defers overlapping graphics/visibility settings to [i]Render It![/i], [i]Render It! Plus[/i], [i]Visibility Control[/i], [i]Prop Control[/i], [i]ULOD / ULOD Updated[/i], [i]ACME[/i], [i]Dynamic Resolution[/i], [i]Theme Mixer 2.5[/i], [i]Light and Shade[/i], and [i]Lumina / Relight / Daylight Classic[/i]. Works alongside [i]FPS Booster[/i] (no duplicate UI loop patches) and [i]Loading Screen Mod Revisited[/i].
-[*][b]CSM Multiplayer:[/b] Client-side compatible — other players do not need CS1 Turbo installed to join.
-[*][b]No Telemetry / No Network Access:[/b] Zero internet connections, zero data collection. All logs and CSV/JSON exports stay strictly local.
-[*][b]Optional Startup Popup Silencer:[/b] Off by default; can be toggled in [b]F10[/b] if you want to suppress repetitive TM:PE / CSM update dialogs.
+[*][b]100% Save-Safe:[/b] Never modifies game files or save formats. Removing the mod restores everything cleanly.
+[*][b]Hands-off mod compatibility:[/b] Defers overlapping settings to [i]Render It![/i], [i]Render It! Plus[/i], [i]Visibility Control[/i], [i]Prop Control[/i], [i]ULOD / Updated[/i], [i]ACME[/i], [i]Dynamic Resolution[/i], [i]Theme Mixer 2.5[/i], [i]Light and Shade[/i], and [i]Lumina / Relight / Daylight Classic[/i]. Works alongside [i]FPS Booster[/i] and [i]Loading Screen Mod Revisited[/i].
+[*][b]CSM Multiplayer:[/b] Client-side compatible.
+[*][b]Zero Telemetry / Zero Network Calls:[/b] All logs and CSV/JSON exports stay strictly local.
+[*][b]Optional Startup Popup Silencer:[/b] Off by default (toggle in [b]F10[/b]).
 [/list]
 
 [h2]License & Credits[/h2]
-Open-source under the [b]MIT License[/b]. Uses [i]CitiesHarmony.API[/i] (MIT), requires [i]Harmony[/i] (MIT), and credits [i]MOREFPS[/i] (MIT) for referenced architecture concepts. All bundled DX11 shaders are clean-room compiled in Unity 5.6.7f1 (no proprietary game or third-party mod shader code included).
+Open-source under the [b]MIT License[/b]. Bundles [i]CitiesHarmony.API[/i] (MIT), requires [i]Harmony[/i] (MIT), adapts [i]MOREFPS[/i] (MIT) & [i]TransferManagerCE[/i] (MIT), and credits [i]LightAndShadeCS1[/i] (MIT pattern). All bundled DX11 shaders are clean-room compiled in Unity 5.6.7f1 (no proprietary game or third-party shader code).
 
 [i]Cities: Skylines[/i] is a trademark of Paradox Interactive AB / Colossal Order Ltd. [i]Unity[/i] is a trademark of Unity Technologies.

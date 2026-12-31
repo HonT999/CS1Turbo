@@ -1,6 +1,7 @@
 using System;
 using CitiesHarmony.API;
 using CS1Turbo.Optimizations;
+using CS1Turbo.Rendering;
 using CS1Turbo.UI;
 using HarmonyLib;
 using ICities;
@@ -99,6 +100,18 @@ namespace CS1Turbo
             grp.AddCheckbox("GPU Building LOD Instancer [Experimental] (restart)", cfg.EnableBuildingLodInstancer, delegate(bool val)
             {
                 cfg.EnableBuildingLodInstancer = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
+            grp.AddCheckbox("Skip Duplicate Distant Building LODs [Experimental, MIT MOREFPS] (restart)", cfg.EnableBuildingDuplicateLodCull, delegate(bool val)
+            {
+                cfg.EnableBuildingDuplicateLodCull = val;
+                CS1TurboRuntime.ApplyAll();
+                cfg.Save();
+            });
+            grp.AddCheckbox("RenderGroup Chunk Rebuild Pacing [Experimental] (restart)", cfg.EnableRenderGroupRebuildPacer, delegate(bool val)
+            {
+                cfg.EnableRenderGroupRebuildPacer = val;
                 CS1TurboRuntime.ApplyAll();
                 cfg.Save();
             });
@@ -205,6 +218,8 @@ namespace CS1Turbo
                 cfg.EnableNetLaneCache || cfg.EnableNetNameOverlayCull ||
                 cfg.EnableTreeInstancer || cfg.EnableTreeInstancerAllSources ||
                 cfg.EnableVehicleLodInstancer || cfg.EnableBuildingLodInstancer ||
+                cfg.EnableBuildingDuplicateLodCull ||
+                cfg.EnableRenderGroupRebuildPacer ||
                 cfg.EnableSelectiveShadowCaster || cfg.EnableDynamicResolution;
             cfg.EnableUiGcReduction = false;
             cfg.EnableFastFrustumCull = false;
@@ -217,6 +232,8 @@ namespace CS1Turbo
             cfg.EnableTreeInstancerAllSources = false;
             cfg.EnableVehicleLodInstancer = false;
             cfg.EnableBuildingLodInstancer = false;
+            cfg.EnableBuildingDuplicateLodCull = false;
+            cfg.EnableRenderGroupRebuildPacer = false;
             cfg.EnableDynamicResolution = false;
             return changed;
         }
@@ -252,6 +269,7 @@ namespace CS1Turbo
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
                 if (Config.Enabled && !SafeModeActive)
                 {
+                    RenderLoop.InstallPatches(HarmonyInstance, Config);
                     if (Config.EnableUiGcReduction && !UiGcOptimizer.IsPatched)
                     {
                         RecordActivation(1, true, "Activating experimental UI GC Reduction patches");
@@ -281,6 +299,10 @@ namespace CS1Turbo
                     VehicleLodInstancer.InstallPatches(HarmonyInstance, Config);
                     RecordActivation(4096, Config.Enabled && Config.EnableBuildingLodInstancer, "Activating experimental GPU Building LOD Instancer patches");
                     BuildingLodInstancer.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(8192, Config.Enabled && Config.EnableBuildingDuplicateLodCull, "Activating experimental Duplicate Building LOD Cull patches");
+                    BuildingDuplicateLodCull.InstallPatches(HarmonyInstance, Config);
+                    RecordActivation(16384, Config.Enabled && Config.EnableRenderGroupRebuildPacer, "Activating experimental RenderGroup Rebuild Pacer patches");
+                    RenderGroupRebuildPacer.InstallPatches(HarmonyInstance, Config);
                 }
                 else if (SafeModeActive) SafetyGuard.Log("Safe Mode: experimental Harmony patches skipped; Adaptive Quality and Dynamic Resolution disabled; GPU settings stay vanilla.");
 #if RENDER_DIAG
@@ -320,6 +342,9 @@ namespace CS1Turbo
             TreeInstancer.ResetPatchState();
             VehicleLodInstancer.ResetPatchState();
             BuildingLodInstancer.ResetPatchState();
+            BuildingDuplicateLodCull.ResetPatchState();
+            RenderGroupRebuildPacer.ResetPatchState();
+            RenderLoop.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
 #endif
@@ -382,6 +407,10 @@ namespace CS1Turbo
             NetLaneCache.EnsureTableCapacity();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            BuildingDuplicateLodCull.ResetSessionCache();
+            RenderGroupRebuildPacer.ResetSessionCache();
+            TreeAtlasThrottle.ResetSessionCache();
+            SafetyGuard.RunSafe("Load.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             SafetyGuard.RunSafe("Load.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Load.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
             if (Config.Enabled && Config.EnableSelectiveShadowCaster && !SafeModeActive &&
@@ -407,6 +436,10 @@ namespace CS1Turbo
             BuildingPropsCache.ResetSessionCache();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            BuildingDuplicateLodCull.ResetSessionCache();
+            RenderGroupRebuildPacer.ResetSessionCache();
+            TreeAtlasThrottle.ResetSessionCache();
+            SafetyGuard.RunSafe("Restore.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
@@ -455,12 +488,19 @@ namespace CS1Turbo
             BuildingPropsCache.ResetSessionCache();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            SafetyGuard.RunSafe("Rollback.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             TreeInstancer.UpdateConfig(Config);
             TreeInstancer.ReleaseAllBuffers();
             VehicleLodInstancer.UpdateConfig(Config);
             VehicleLodInstancer.ReleaseAllBuffers();
             BuildingLodInstancer.UpdateConfig(Config);
             BuildingLodInstancer.ReleaseAllBuffers();
+            BuildingDuplicateLodCull.UpdateConfig(Config);
+            BuildingDuplicateLodCull.ResetSessionCache();
+            RenderGroupRebuildPacer.UpdateConfig(Config);
+            RenderGroupRebuildPacer.ResetSessionCache();
+            TreeAtlasThrottle.ResetSessionCache();
+            RenderLoop.UpdateConfig(Config);
             _activeRiskyOptimizations = 0;
             Config.Save();
             SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
@@ -498,6 +538,8 @@ namespace CS1Turbo
             RecordActivation(128, Config.Enabled && Config.EnableTreeInstancer, "Activating experimental GPU Tree Instancer");
             RecordActivation(2048, Config.Enabled && Config.EnableVehicleLodInstancer, "Activating experimental GPU Vehicle LOD Instancer");
             RecordActivation(4096, Config.Enabled && Config.EnableBuildingLodInstancer, "Activating experimental GPU Building LOD Instancer");
+            RecordActivation(8192, Config.Enabled && Config.EnableBuildingDuplicateLodCull, "Activating experimental Duplicate Building LOD Cull");
+            RecordActivation(16384, Config.Enabled && Config.EnableRenderGroupRebuildPacer, "Activating experimental RenderGroup Rebuild Pacer");
             RecordActivation(256, Config.Enabled && Config.EnableSelectiveShadowCaster, "Activating experimental Selective Shadow Caster");
             RecordActivation(8, Config.Enabled && Config.EnableHighProcessPriority, "Activating High Process Priority");
             RecordActivation(16, Config.Enabled && Config.EnableAdaptiveQuality, "Activating Adaptive Quality");
@@ -520,6 +562,9 @@ namespace CS1Turbo
             TreeInstancer.UpdateConfig(Config);
             VehicleLodInstancer.UpdateConfig(Config);
             BuildingLodInstancer.UpdateConfig(Config);
+            BuildingDuplicateLodCull.UpdateConfig(Config);
+            RenderGroupRebuildPacer.UpdateConfig(Config);
+            RenderLoop.UpdateConfig(Config);
             if (GpuOpt != null)
             {
                 if (SafeModeActive) GpuOpt.RestoreVanilla(Config);
@@ -597,6 +642,7 @@ namespace CS1Turbo
 
         private void OnApplicationQuit()
         {
+            SafetyGuard.RunSafe("Quit.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             SafetyGuard.RunSafe("Quit.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Quit.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Quit.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
