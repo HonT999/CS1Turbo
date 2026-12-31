@@ -11,6 +11,7 @@ using System.Threading;
 using ColossalFramework;
 using ColossalFramework.UI;
 using CS1Turbo.Optimizations;
+using CS1Turbo.Rendering;
 using HarmonyLib;
 using UnityEngine;
 
@@ -1877,6 +1878,8 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine(",");
             WriteTreeAtlasThrottleJson(json, ci);
             json.AppendLine(",");
+            WriteRenderLoopAndPoolJson(json, ci);
+            json.AppendLine(",");
             json.AppendLine("  \"max_queued_frames\": " + QualitySettings.maxQueuedFrames + ",");
             WriteNetOptJson(json, ci);
             WriteSelectiveShadowCasterJson(json, ci);
@@ -2383,6 +2386,8 @@ namespace CS1Turbo.Diagnostics
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
+                    if (RenderLoop.ShouldInstall(cfg) && !RenderLoop.IsPatched)
+                        RenderLoop.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableBuildingPropsCache && !BuildingPropsCache.IsPatched)
                         BuildingPropsCache.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableTreeInstancer && !TreeInstancer.IsPatched)
@@ -2417,6 +2422,7 @@ namespace CS1Turbo.Diagnostics
                 UiGcOptimizer.UpdateConfig(cfg);
                 RenderGroupRebuildPacer.UpdateConfig(cfg);
                 TreeAtlasThrottle.UpdateConfig(cfg);
+                RenderLoop.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
@@ -2740,6 +2746,51 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"calls_delta\": " + (calls - _startTatCalls) + ",");
             json.AppendLine("    \"shadow_throttled_delta\": " + (shadowThrottled - _startTatShadow) + ",");
             json.AppendLine("    \"camera_throttled_delta\": " + (cameraThrottled - _startTatCam));
+            json.AppendLine("  }");
+        }
+
+        private static void WriteRenderLoopAndPoolJson(StringBuilder json, CultureInfo ci)
+        {
+            bool rlPatched, rlEnabled, rlTripped;
+            long rlFrames, rlTeardowns;
+            int rlErrors, rlFrameHooks, rlGpuHooks;
+            string rlStatus;
+            RenderLoop.GetStatsSnapshot(
+                out rlPatched, out rlEnabled, out rlTripped,
+                out rlFrames, out rlTeardowns, out rlErrors,
+                out rlFrameHooks, out rlGpuHooks, out rlStatus);
+            string safeStatus = (rlStatus ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+
+            bool poolingEn;
+            int retiredCnt, idleCnt, idleBytes;
+            long rentHits, rentMisses, retiredSub, pooledTot, immRel, poolTeardowns;
+            ComputeBufferPool.GetStatsSnapshot(
+                out poolingEn, out retiredCnt, out idleCnt, out idleBytes,
+                out rentHits, out rentMisses, out retiredSub, out pooledTot, out immRel, out poolTeardowns);
+
+            json.AppendLine("  \"render_loop\": {");
+            json.AppendLine("    \"patched\": " + (rlPatched ? "true" : "false") + ",");
+            json.AppendLine("    \"enabled\": " + (rlEnabled ? "true" : "false") + ",");
+            json.AppendLine("    \"tripped\": " + (rlTripped ? "true" : "false") + ",");
+            json.AppendLine("    \"frames_completed\": " + rlFrames + ",");
+            json.AppendLine("    \"teardown_count\": " + rlTeardowns + ",");
+            json.AppendLine("    \"errors\": " + rlErrors + ",");
+            json.AppendLine("    \"frame_hooks\": " + rlFrameHooks + ",");
+            json.AppendLine("    \"gpu_hooks\": " + rlGpuHooks + ",");
+            json.AppendLine("    \"status\": \"" + safeStatus + "\"");
+            json.AppendLine("  },");
+            json.AppendLine("  \"compute_buffer_pool\": {");
+            json.AppendLine("    \"pooling_enabled\": " + (poolingEn ? "true" : "false") + ",");
+            json.AppendLine("    \"retired_count\": " + retiredCnt + ",");
+            json.AppendLine("    \"idle_count\": " + idleCnt + ",");
+            json.AppendLine("    \"idle_bytes\": " + idleBytes + ",");
+            json.AppendLine("    \"max_idle_bytes\": " + ComputeBufferPool.MaxIdleBytes + ",");
+            json.AppendLine("    \"rent_hits\": " + rentHits + ",");
+            json.AppendLine("    \"rent_misses\": " + rentMisses + ",");
+            json.AppendLine("    \"retired_submitted\": " + retiredSub + ",");
+            json.AppendLine("    \"pooled_total\": " + pooledTot + ",");
+            json.AppendLine("    \"immediate_releases\": " + immRel + ",");
+            json.AppendLine("    \"teardown_count\": " + poolTeardowns);
             json.AppendLine("  }");
         }
 

@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ColossalFramework;
+using CS1Turbo.Rendering;
 using HarmonyLib;
 using UnityEngine;
 
@@ -26,8 +27,6 @@ namespace CS1Turbo.Optimizations
         public const int MaxLodPerPrefab = 4096;
         private const int InitialNearPerPrefab = 64;
         private const int InitialLodPerPrefab = 128;
-        private const int MaxRetiredBuffers = 256;
-        private const int RetireDelayFrames = 8;
         private const int MaxDmiBatch = 500; // Unity 5.6 UNITY_MAX_INSTANCE_COUNT = 500
         private const int InstanceDataStride = 48; // 3 * Vector4 (posScale, colorWind, indexRuined)
         private const string SafetyModule = "TreeInstancer";
@@ -104,9 +103,6 @@ namespace CS1Turbo.Optimizations
 
         private static readonly PrefabSlot[] _prefabs = new PrefabSlot[MaxTrackedPrefabs];
         private static int _prefabCount = 0;
-        private static readonly ComputeBuffer[] _retiredBuffers = new ComputeBuffer[MaxRetiredBuffers];
-        private static readonly int[] _retiredFrames = new int[MaxRetiredBuffers];
-        private static int _retiredCount = 0;
 
         // Pre-allocated scratch buffers for DrawMeshInstanced fallback (0 hot allocs)
         private static readonly Matrix4x4[] _dmiMatrices = new Matrix4x4[MaxDmiBatch];
@@ -359,7 +355,11 @@ namespace CS1Turbo.Optimizations
 
             // Only mark patched when Harmony patches actually installed AND a backend is active.
             _isPatched = runOk && patchesInstalled && _backend != BackendKind.None;
-            if (_isPatched) UpdateConfig(cfg);
+            if (_isPatched)
+            {
+                RenderLoop.InstallPatches(harmony, cfg);
+                UpdateConfig(cfg);
+            }
             else _runtimeEnabled = false;
         }
 
@@ -548,33 +548,67 @@ namespace CS1Turbo.Optimizations
         // 1. Detach active RT  2. Unbind _CS1TreeInstances & destroy cloned mats
         // 3. GL.Flush()  4. Release ComputeBuffers  5. Null prefab/mesh refs
         // =====================================================================
-        public static void ReleaseAllBuffers()
+        internal static bool HasGpuResourcesInternal()
+        {
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                if (_prefabs[i].HasGpuResources || _prefabs[i].NearMat != null || _prefabs[i].LodMat != null ||
+                    _prefabs[i].NearBuffer != null || _prefabs[i].NearArgsBuffer != null ||
+                    _prefabs[i].LodBuffer != null || _prefabs[i].LodArgsBuffer != null)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void UnbindAndDestroyMatUnity(Material mat)
+        {
+            try { mat.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
+            try { UnityEngine.Object.Destroy(mat); } catch { }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void UnbindAndDestroyMaterialsInternal()
+        {
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                Material nm = _prefabs[i].NearMat;
+                if (nm != null)
+                {
+                    UnbindAndDestroyMatUnity(nm);
+                    _prefabs[i].NearMat = null;
+                }
+                Material lm = _prefabs[i].LodMat;
+                if (lm != null)
+                {
+                    UnbindAndDestroyMatUnity(lm);
+                    _prefabs[i].LodMat = null;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void ReleaseNativeBuffersInternal()
+        {
+            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            {
+                ComputeBufferPool.ReleaseImmediate(ref _prefabs[i].NearBuffer);
+                ComputeBufferPool.ReleaseImmediate(ref _prefabs[i].NearArgsBuffer);
+                ComputeBufferPool.ReleaseImmediate(ref _prefabs[i].LodBuffer);
+                ComputeBufferPool.ReleaseImmediate(ref _prefabs[i].LodArgsBuffer);
+            }
+        }
+
+        internal static void ClearManagedStateInternal()
         {
             _inTreeEndRendering = false;
             _inAllSourcesWindow = false;
             _replaying = false;
             _activeCameraInfo = null;
-            bool hadGpu = (_retiredCount > 0);
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
-            {
-                if (_prefabs[i].HasGpuResources || _prefabs[i].NearMat != null || _prefabs[i].LodMat != null ||
-                    _prefabs[i].NearBuffer != null || _prefabs[i].LodBuffer != null)
-                {
-                    hadGpu = true;
-                    break;
-                }
-            }
-
-            if (hadGpu)
-            {
-                ReleaseGpuResources();
-            }
-
             Array.Clear(_prefabs, 0, MaxTrackedPrefabs);
             _prefabCount = 0;
-            Array.Clear(_retiredBuffers, 0, MaxRetiredBuffers);
-            Array.Clear(_retiredFrames, 0, MaxRetiredBuffers);
-            _retiredCount = 0;
             Array.Clear(_rejectedPrefabs, 0, MaxTrackedPrefabs);
             _rejectedPrefabCount = 0;
             _nearEligiblePrefabCount = 0;
@@ -622,91 +656,31 @@ namespace CS1Turbo.Optimizations
             _lodStagedInTreeMgrLast = 0;
         }
 
+        public static void ReleaseAllBuffers()
+        {
+            _inTreeEndRendering = false;
+            _inAllSourcesWindow = false;
+            _replaying = false;
+            _activeCameraInfo = null;
+            if (HasGpuResourcesInternal())
+                ReleaseGpuResources();
+            ClearManagedStateInternal();
+        }
+
         // Kept non-inlined so offline CLR4 unit tests with hadGpu==false never JIT Unity ECalls.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void ReleaseGpuResources()
         {
             try { RenderTexture.active = null; } catch { }
-
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
-            {
-                Material nm = _prefabs[i].NearMat;
-                if (nm != null)
-                {
-                    try { nm.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
-                    try { UnityEngine.Object.Destroy(nm); } catch { }
-                    _prefabs[i].NearMat = null;
-                }
-                Material lm = _prefabs[i].LodMat;
-                if (lm != null)
-                {
-                    try { lm.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
-                    try { UnityEngine.Object.Destroy(lm); } catch { }
-                    _prefabs[i].LodMat = null;
-                }
-            }
-
+            UnbindAndDestroyMaterialsInternal();
             try { GL.Flush(); } catch { }
-
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
-            {
-                ReleaseBufferSafe(ref _prefabs[i].NearBuffer);
-                ReleaseBufferSafe(ref _prefabs[i].NearArgsBuffer);
-                ReleaseBufferSafe(ref _prefabs[i].LodBuffer);
-                ReleaseBufferSafe(ref _prefabs[i].LodArgsBuffer);
-            }
-
-            for (int i = 0; i < _retiredCount; i++)
-            {
-                ReleaseBufferSafe(ref _retiredBuffers[i]);
-                _retiredFrames[i] = 0;
-            }
-            _retiredCount = 0;
-        }
-
-        private static void RetireBufferCold(ComputeBuffer buf)
-        {
-            if (buf == null) return;
-            if (_retiredCount < MaxRetiredBuffers)
-            {
-                _retiredBuffers[_retiredCount] = buf;
-                _retiredFrames[_retiredCount] = RetireDelayFrames;
-                _retiredCount++;
-                return;
-            }
-            try { GL.Flush(); } catch { }
-            ReleaseBufferSafe(ref buf);
+            ReleaseNativeBuffersInternal();
         }
 
         private static void DrainRetiredBuffers()
         {
-            int i = 0;
-            while (i < _retiredCount)
-            {
-                int rem = _retiredFrames[i] - 1;
-                if (rem <= 0)
-                {
-                    ReleaseBufferSafe(ref _retiredBuffers[i]);
-                    int last = _retiredCount - 1;
-                    _retiredBuffers[i] = _retiredBuffers[last];
-                    _retiredFrames[i] = _retiredFrames[last];
-                    _retiredBuffers[last] = null;
-                    _retiredFrames[last] = 0;
-                    _retiredCount = last;
-                }
-                else
-                {
-                    _retiredFrames[i] = rem;
-                    i++;
-                }
-            }
-        }
-
-        private static void ReleaseBufferSafe(ref ComputeBuffer buf)
-        {
-            if (buf == null) return;
-            try { buf.Release(); } catch { }
-            buf = null;
+            if (!RenderLoop.IsPatched)
+                ComputeBufferPool.TickFrame();
         }
 
         // =====================================================================
@@ -829,7 +803,7 @@ namespace CS1Turbo.Optimizations
                 }
             }
 
-            if (_retiredCount > 0)
+            if (!RenderLoop.IsPatched && ComputeBufferPool.RetiredCount > 0)
             {
                 DrainRetiredBuffers();
             }
@@ -1367,11 +1341,11 @@ namespace CS1Turbo.Optimizations
             if (_backend == BackendKind.Indirect)
             {
                 ComputeBuffer oldBuf = _prefabs[slotIdx].NearBuffer;
-                ComputeBuffer newBuf = new ComputeBuffer(newCap, InstanceDataStride);
+                ComputeBuffer newBuf = ComputeBufferPool.Rent(newCap, InstanceDataStride, ComputeBufferType.Default);
                 _prefabs[slotIdx].NearBuffer = newBuf;
                 if (_prefabs[slotIdx].NearMat != null)
                     _prefabs[slotIdx].NearMat.SetBuffer(_idInstances, newBuf);
-                RetireBufferCold(oldBuf);
+                ComputeBufferPool.Retire(ref oldBuf, oldCap, InstanceDataStride, ComputeBufferType.Default);
             }
             _prefabs[slotIdx].NearCapacity = newCap;
             return true;
@@ -1396,11 +1370,11 @@ namespace CS1Turbo.Optimizations
             if (_backend == BackendKind.Indirect)
             {
                 ComputeBuffer oldBuf = _prefabs[slotIdx].LodBuffer;
-                ComputeBuffer newBuf = new ComputeBuffer(newCap, InstanceDataStride);
+                ComputeBuffer newBuf = ComputeBufferPool.Rent(newCap, InstanceDataStride, ComputeBufferType.Default);
                 _prefabs[slotIdx].LodBuffer = newBuf;
                 if (_prefabs[slotIdx].LodMat != null)
                     _prefabs[slotIdx].LodMat.SetBuffer(_idInstances, newBuf);
-                RetireBufferCold(oldBuf);
+                ComputeBufferPool.Retire(ref oldBuf, oldCap, InstanceDataStride, ComputeBufferType.Default);
             }
             _prefabs[slotIdx].LodCapacity = newCap;
             return true;
@@ -1588,8 +1562,8 @@ namespace CS1Turbo.Optimizations
                 slot.NearRawBrightness = new float[InitialNearPerPrefab];
                 if (_backend == BackendKind.Indirect)
                 {
-                    slot.NearBuffer = new ComputeBuffer(InitialNearPerPrefab, InstanceDataStride);
-                    slot.NearArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+                    slot.NearBuffer = ComputeBufferPool.Rent(InitialNearPerPrefab, InstanceDataStride, ComputeBufferType.Default);
+                    slot.NearArgsBuffer = ComputeBufferPool.Rent(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                     slot.NearArgs = new uint[]
                     {
                         nearIdxCount,
@@ -1619,8 +1593,8 @@ namespace CS1Turbo.Optimizations
                 slot.LodCapacity = InitialLodPerPrefab;
                 slot.LodStaging = new TreeInstanceData[InitialLodPerPrefab];
                 slot.LodRawBrightness = new float[InitialLodPerPrefab];
-                slot.LodBuffer = new ComputeBuffer(InitialLodPerPrefab, InstanceDataStride);
-                slot.LodArgsBuffer = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+                slot.LodBuffer = ComputeBufferPool.Rent(InitialLodPerPrefab, InstanceDataStride, ComputeBufferType.Default);
+                slot.LodArgsBuffer = ComputeBufferPool.Rent(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
                 slot.LodArgs = new uint[]
                 {
                     lodIdxCount,
@@ -2054,7 +2028,7 @@ namespace CS1Turbo.Optimizations
                     _prefabs[i].LodCount = 0;
                 }
             }
-            if (_retiredCount > 0)
+            if (!RenderLoop.IsPatched && ComputeBufferPool.RetiredCount > 0)
             {
                 DrainRetiredBuffers();
             }

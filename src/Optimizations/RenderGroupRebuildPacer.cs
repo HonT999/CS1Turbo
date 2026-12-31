@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using CS1Turbo.Rendering;
 using HarmonyLib;
 
 namespace CS1Turbo.Optimizations
@@ -248,14 +249,17 @@ namespace CS1Turbo.Optimizations
 
             try
             {
-                MethodInfo mFrameBegin = typeof(RenderManager).GetMethod("UpdateColorMap", instFlags, null, Type.EmptyTypes, null);
-                if (mFrameBegin == null || mFrameBegin.ReturnType != typeof(void))
-                    throw new MissingMethodException("RenderManager", "UpdateColorMap");
-
-                MethodInfo mFrameEnd = typeof(LightSystem).GetMethod("EndRendering", instFlags, null,
-                    new Type[] { typeof(RenderManager.CameraInfo) }, null);
-                if (mFrameEnd == null || mFrameEnd.ReturnType != typeof(void))
-                    throw new MissingMethodException("LightSystem", "EndRendering");
+                // RenderLoop owns the single shared UpdateColorMap / LightSystem.EndRendering hook pair
+                // (FPS Booster safe) and calls FrameBeginPrefix / FrameEndFinalizer.
+                RenderLoop.InstallPatches(harmony, cfg);
+                if (!RenderLoop.IsPatched)
+                {
+                    _isPatched = false;
+                    _runtimeEnabled = false;
+                    _installStatus = "render_loop_unavailable";
+                    SafetyGuard.Log("RenderGroupRebuildPacer skipped: RenderLoop unavailable.");
+                    return;
+                }
 
                 MethodInfo mTreeBegin = typeof(TreeManager).GetMethod("BeginRenderingImpl", instFlags, null,
                     new Type[] { typeof(RenderManager.CameraInfo) }, null);
@@ -273,24 +277,12 @@ namespace CS1Turbo.Optimizations
                     throw new MissingMethodException("MegaRenderGroup", "UpdateMesh");
 
                 Type self = typeof(RenderGroupRebuildPacer);
-                MethodInfo pFrameBegin = self.GetMethod("FrameBeginPrefix", statFlags);
-                MethodInfo pFrameEnd = self.GetMethod("FrameEndFinalizer", statFlags);
                 MethodInfo pTreePre = self.GetMethod("TreeBeginPrefix", statFlags);
                 MethodInfo pTreeFin = self.GetMethod("TreeBeginFinalizer", statFlags);
                 MethodInfo pMeshPre = self.GetMethod("UpdateMeshPrefix", statFlags);
                 MethodInfo pMeshFin = self.GetMethod("UpdateMeshFinalizer", statFlags);
                 MethodInfo pMegaPre = self.GetMethod("MegaUpdateMeshPrefix", statFlags);
                 MethodInfo pMegaFin = self.GetMethod("MegaUpdateMeshFinalizer", statFlags);
-
-                HarmonyMethod hmFrameBegin = new HarmonyMethod(pFrameBegin);
-                hmFrameBegin.priority = FrameBeginPrefixPriority;
-                harmony.Patch(mFrameBegin, hmFrameBegin, null, null, null);
-                installedTargets[installedCount] = mFrameBegin; installedPatches[installedCount++] = pFrameBegin;
-
-                HarmonyMethod hmFrameEnd = new HarmonyMethod(pFrameEnd);
-                hmFrameEnd.priority = FrameEndFinalizerPriority;
-                harmony.Patch(mFrameEnd, null, null, null, hmFrameEnd);
-                installedTargets[installedCount] = mFrameEnd; installedPatches[installedCount++] = pFrameEnd;
 
                 HarmonyMethod hmTreePre = new HarmonyMethod(pTreePre);
                 hmTreePre.priority = TreeBeginPrefixPriority;

@@ -1,6 +1,7 @@
 using System;
 using CitiesHarmony.API;
 using CS1Turbo.Optimizations;
+using CS1Turbo.Rendering;
 using CS1Turbo.UI;
 using HarmonyLib;
 using ICities;
@@ -268,6 +269,7 @@ namespace CS1Turbo
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
                 if (Config.Enabled && !SafeModeActive)
                 {
+                    RenderLoop.InstallPatches(HarmonyInstance, Config);
                     if (Config.EnableUiGcReduction && !UiGcOptimizer.IsPatched)
                     {
                         RecordActivation(1, true, "Activating experimental UI GC Reduction patches");
@@ -342,6 +344,7 @@ namespace CS1Turbo
             BuildingLodInstancer.ResetPatchState();
             BuildingDuplicateLodCull.ResetPatchState();
             RenderGroupRebuildPacer.ResetPatchState();
+            RenderLoop.ResetPatchState();
 #if RENDER_DIAG
             CS1Turbo.Diagnostics.RenderDiagProfiler.DetachAndReset();
 #endif
@@ -407,6 +410,7 @@ namespace CS1Turbo
             BuildingDuplicateLodCull.ResetSessionCache();
             RenderGroupRebuildPacer.ResetSessionCache();
             TreeAtlasThrottle.ResetSessionCache();
+            SafetyGuard.RunSafe("Load.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             SafetyGuard.RunSafe("Load.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Load.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
             if (Config.Enabled && Config.EnableSelectiveShadowCaster && !SafeModeActive &&
@@ -435,6 +439,7 @@ namespace CS1Turbo
             BuildingDuplicateLodCull.ResetSessionCache();
             RenderGroupRebuildPacer.ResetSessionCache();
             TreeAtlasThrottle.ResetSessionCache();
+            SafetyGuard.RunSafe("Restore.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             SafetyGuard.RunSafe("Restore.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Restore.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });
@@ -483,6 +488,7 @@ namespace CS1Turbo
             BuildingPropsCache.ResetSessionCache();
             NetLaneCache.ResetSessionCache();
             SelectiveShadowCaster.ResetSessionCache();
+            SafetyGuard.RunSafe("Rollback.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             TreeInstancer.UpdateConfig(Config);
             TreeInstancer.ReleaseAllBuffers();
             VehicleLodInstancer.UpdateConfig(Config);
@@ -494,6 +500,7 @@ namespace CS1Turbo
             RenderGroupRebuildPacer.UpdateConfig(Config);
             RenderGroupRebuildPacer.ResetSessionCache();
             TreeAtlasThrottle.ResetSessionCache();
+            RenderLoop.UpdateConfig(Config);
             _activeRiskyOptimizations = 0;
             Config.Save();
             SafetyGuard.Log("Full Rollback to Vanilla: engine and experimental optimizations disabled; vanilla state restored.");
@@ -557,6 +564,7 @@ namespace CS1Turbo
             BuildingLodInstancer.UpdateConfig(Config);
             BuildingDuplicateLodCull.UpdateConfig(Config);
             RenderGroupRebuildPacer.UpdateConfig(Config);
+            RenderLoop.UpdateConfig(Config);
             if (GpuOpt != null)
             {
                 if (SafeModeActive) GpuOpt.RestoreVanilla(Config);
@@ -634,6 +642,7 @@ namespace CS1Turbo
 
         private void OnApplicationQuit()
         {
+            SafetyGuard.RunSafe("Quit.RenderLoop", delegate { RenderLoop.ReleaseAllGpuResources(); });
             SafetyGuard.RunSafe("Quit.TreeInstancer", delegate { TreeInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Quit.VehicleLodInstancer", delegate { VehicleLodInstancer.ReleaseAllBuffers(); });
             SafetyGuard.RunSafe("Quit.BuildingLodInstancer", delegate { BuildingLodInstancer.ReleaseAllBuffers(); });

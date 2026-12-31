@@ -66,6 +66,12 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 - **Repository:** https://github.com/Sleepy334/TransferManagerCE (commit `cbcbdb0`)
 - **Usage:** CS1 Turbo's `src/Collections/TurboFastList.cs` adapts `FastList<T>` (cached reference-type enumerator avoiding Mono 2.x `List<T>.Enumerator` boxing in single-thread `foreach` loops, with C# 3.0 compatibility and safe nested-iteration fallback).
 
+## LightAndShadeCS1 (MIT C# Lifecycle Pattern Only)
+- **Author:** ant8163
+- **License:** MIT License (`Copyright (c) 2026 ant8163`)
+- **Repository:** https://github.com/atianthony12/LightAndShadeCS1 (commit `c5e575f`)
+- **Usage:** CS1 Turbo's `src/Rendering/RenderLoop.cs` draws clean-room architectural inspiration from `RealLight/Performance/RenderLoop.cs` and `PerfController.cs` (centralized render-loop framing and lifecycle teardown coordination), adapted to hook `RenderManager.UpdateColorMap` / `LightSystem.EndRendering` for `FPS Booster` compatibility. No shader bundles (`RealLight/Resources`) and no `GameLight.cs` code are copied or included.
+
 ## MultiCoreSimulationBoost (Clean-Room Compatibility Notice)
 - **Author:** NerdTV4K
 - **License:** Source-Available, All Rights Reserved (no source code copied or redistributed).
