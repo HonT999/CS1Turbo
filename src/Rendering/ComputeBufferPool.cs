@@ -206,7 +206,7 @@ namespace CS1Turbo.Rendering
                     entry.Buffer != null &&
                     entry.Bytes > 0 &&
                     _idleCount < MaxIdleBuffers &&
-                    (_idleBytes + entry.Bytes) <= MaxIdleBytes &&
+                    ((long)_idleBytes + (long)entry.Bytes) <= MaxIdleBytes &&
                     CountIdleBucket(entry.Count, entry.Stride, entry.Type) < MaxIdlePerBucket)
                 {
                     entry.FramesRemaining = 0;

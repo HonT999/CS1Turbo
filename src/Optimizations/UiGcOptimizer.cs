@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using ColossalFramework.UI;
 using HarmonyLib;
 using UnityEngine;
@@ -22,6 +23,7 @@ namespace CS1Turbo.Optimizations
         public static bool UsesZeroAllocListSetter { get { return _setListBacking != null; } }
 
         private static bool _runtimeEnabled = false;
+        private static int _mainThreadId = -1;
         private static readonly Dictionary<int, string> _shaderNameCache = new Dictionary<int, string>();
         private static int[] _triBuffer = new int[1 << 14];
         private static int _triLen = 0;
@@ -104,6 +106,7 @@ namespace CS1Turbo.Optimizations
                 (CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.IsMcsbCompatActive(cfg))) return;
 
             _runtimeEnabled = true;
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             bool shader = SafetyGuard.RunSafe("UiGcOptimizer.ShaderEqual.Install", delegate
             {
                 MethodInfo target = RequireViewMethod("ShaderEqual", new Type[] { typeof(Shader), typeof(Shader) });
@@ -286,7 +289,8 @@ namespace CS1Turbo.Optimizations
 
         public static int[] GetTriBuffer(int len)
         {
-            if (!_runtimeEnabled) return GetTriBufferDisabledCold(len);
+            if (!_runtimeEnabled || (_mainThreadId != -1 && Thread.CurrentThread.ManagedThreadId != _mainThreadId))
+                return GetTriBufferDisabledCold(len);
             if (len < 0 || len > _triBuffer.Length) return GrowTriBufferCold(len);
             _triLen = len;
             _triBufferReuses++;
@@ -315,7 +319,7 @@ namespace CS1Turbo.Optimizations
 
         public static void SetMeshTriangles(Mesh mesh, int[] tris, int submesh)
         {
-            if (!ReferenceEquals(tris, _triBuffer))
+            if (!ReferenceEquals(tris, _triBuffer) || (_mainThreadId != -1 && Thread.CurrentThread.ManagedThreadId != _mainThreadId))
             {
                 mesh.SetTriangles(tris, submesh);
                 return;
@@ -355,6 +359,7 @@ namespace CS1Turbo.Optimizations
         {
             IsPatched = false;
             _runtimeEnabled = false;
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             _renderReplacementApplied = false;
             _triLen = 0;
             _triList.Clear();
@@ -365,6 +370,7 @@ namespace CS1Turbo.Optimizations
         {
             IsPatched = patched;
             _runtimeEnabled = enabled;
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
         }
 
         internal static List<int> GetTriListForTest()

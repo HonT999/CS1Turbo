@@ -31,7 +31,7 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 > SOFTWARE.
 
 ## Harmony (`0Harmony` / `CitiesHarmony.Harmony.dll`)
-- **Author:** Andreas Pardeike
+- **Author:** Andreas Pardeike (`Copyright (c) 2017 Andreas Pardeike`)
 - **License:** MIT License
 - **Repository:** https://github.com/pardeike/Harmony
 - **Distribution:** Not bundled directly in CS1 Turbo; required as a Steam Workshop dependency (ID `2040656402`).
@@ -71,6 +71,8 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 - **License:** MIT License (`Copyright (c) 2026 ant8163`)
 - **Repository:** https://github.com/atianthony12/LightAndShadeCS1 (commit `c5e575f`)
 - **Usage:** CS1 Turbo's `src/Rendering/RenderLoop.cs` draws clean-room architectural inspiration from `RealLight/Performance/RenderLoop.cs` and `PerfController.cs` (centralized render-loop framing and lifecycle teardown coordination), adapted to hook `RenderManager.UpdateColorMap` / `LightSystem.EndRendering` for `FPS Booster` compatibility. No shader bundles (`RealLight/Resources`) and no `GameLight.cs` code are copied or included.
+
+> *MIT License Terms:* All MIT-licensed components listed above (`CitiesHarmony.API`, `MOREFPS`, `TransferManagerCE`, and `LightAndShadeCS1` architectural pattern) are governed by the full MIT License permission text reproduced in `LICENSE` (and in `CitiesHarmony.API` / `MOREFPS` above).
 
 ## MultiCoreSimulationBoost (Clean-Room Compatibility Notice)
 - **Author:** NerdTV4K
