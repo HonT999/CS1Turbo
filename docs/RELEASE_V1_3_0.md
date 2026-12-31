@@ -26,7 +26,7 @@
 | `LEG-03` | `INFO` | **FIXED** | `THIRD_PARTY_NOTICES.md`: doplněna clean-room provenience 3 Unity `5.6.7f1` shader bundlů + trademark acknowledgment. |
 | `SEC-04..06` | `LOW` | Backlog | Rotace `CS1Turbo.log`, cleanup při OOM uprostřed `RegisterPrefabCold` v `TI`/`VLI`, parametrizace cest + hashů v `build.ps1`. |
 | `LEG-02` | `LOW` | Kept untracked | Lokální nesledovaný soubor `workshop/RELEASE_WORKFLOW.md` obsahuje osobní cestu/login — **necommitovat**. |
-| `LEG-04` | `INFO` | Pre-upload | Před uploadem na Steam Workshop aktualizovat text `workshop/WORKSHOP_DESCRIPTION.txt` o `v1.3` opt-in instancery a `MOREFPS` kredit. |
+| `LEG-04` | `INFO` | **FIXED** | Před uploadem na Steam Workshop aktualizován text `workshop/WORKSHOP_DESCRIPTION.txt` o `v1.3` opt-in instancery, `v1.2.4` preset/compat systém, výsledky `7f66a6c559e2` a `MOREFPS` kredit. |
 
 ---
 
@@ -34,7 +34,7 @@
 
 | Artefakt | Velikost | SHA256 |
 | --- | ---: | --- |
-| **`build/clean-130/off/CS1Turbo.dll` (`v1.3.0.0` Release RC)** | `307,200 B` | `C6891571A1425A4C929E07E29A549DBF14946012CBA4F423A3B41C5C1A2ABF94` |
+| **`build/clean-130/off/CS1Turbo.dll` (`v1.3.0.0` Release RC)** | `307,200 B` | `4DA99D4175A337A79923F1AFB5244ACA7281A3FE3C28B0FD607BCB3DDF0C199F` |
 | `build/v13-diag/RENDER_DIAG/CS1Turbo.dll` *(pouze diag, nenasazovat)* | `376,832 B` | `6898498CDC31216FB3EBC78CC240F2983CA41E03649338DF98A2419BD24D3C8A` |
 | `assets/bundles/cs1turbo-trees-win.bundle` *(embedded)* | `22,780 B` | `960799CD4538689F5D4ADEE2F55F442BEB839D1E7172D07D0DEEB608D88E17F8` |
 | `assets/bundles/cs1turbo-vehicles-win.bundle` *(embedded)* | `10,818 B` | `EA1FD6B00D2256B2ED38B3C71A06659147060DE703206F7E345514DDCA6CD438` |
