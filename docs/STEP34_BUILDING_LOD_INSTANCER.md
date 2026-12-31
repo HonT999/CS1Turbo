@@ -1,7 +1,7 @@
 # CS1 Turbo v1.3 — Step 3.4: `BuildingLodInstancer`
 
-**Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`)  
-**Status:** **`HOLD` (opt-in experimental OFF)** — clean single-launch A/B #2 (`89c0ad631846`) verified visuals & RenderThread/submission reduction, but net `FPS −2.8%` / `GpuActive +0.52 ms` due to low `10.4` insts/batch ratio across `100` prefabs (`200` buffer uploads/frame for `91` saved draws + `PREPASSBASE` overhead). Do NOT integrate into standard build unless refactored.  
+**Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`; Step 3.4e base: `7d1e0f8`)  
+**Status:** **`READY FOR FINAL A/B` (opt-in experimental OFF)** — Step 3.4e Option B refactor completed & lab-verified (`shared_buffer_offset = 0.0000%`, 100-prefab RX 6500 XT bench, DXT1-safe night bright-window fix, 6/6 offline suites PASS). If the final single-launch A/B does not deliver convincing net gain without regressions, keep `HOLD/OFF` and proceed to Phase 4.  
 **Default:** **OFF** (`EnableBuildingLodInstancer = false`), opt-in experimental toggle, reset on `ApplyProfile` / `ApplyVisualPreset` / `SafeMode` / `FullRollbackToVanilla`.
 
 ---
@@ -116,3 +116,46 @@
 Set-Location -LiteralPath 'C:\Users\orand\.gemini\antigravity\scratch\CS1Turbo'
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchBuildingLodInstancer130.ps1 -Run -CaptureScreenshots
 ```
+
+---
+
+## 3.4e — Option B Targeted Refactor (base `7d1e0f8`)
+
+### Root Cause of Night Bright-Window Deficit (`89c0ad631846`)
+- `Night LOD lit pixels (>=95)`: `OFF=34,707 (mean=138.4)` vs `ON=34,288 (mean=132.4)` (`coverageRatio=0.988`).
+- **`Night LOD bright (>=160)`: `OFF=8,870` vs `ON=6,164` (`coverageRatio=0.695`).**
+- Cause: `smoothstep(0.065, 0.14, winDist)` attenuated dimmer-but-real night windows. Daytime ambient (`0.58`) and `envRefl` (`0.15`) were left untouched.
+
+### Unity `5.6.7f1` DX11 Shader & Lab Verification (`unity-lab/`)
+- **Shader refactor (`unity-lab/Assets/Shaders/CS1Turbo_BuildingLodIndirect.shader`):**
+  - Added global uniform `float _CS1BldBaseInstance;` (omitted from `Properties`) indexed via `(uint)(_CS1BldBaseInstance + 0.5)` across `vert`, `vertPrePassBase`, and `vertShadow`.
+  - Added lean `vertPrePassBase` / `fragPrePassBase` with slim `v2fPrePass` (`pos`, `uv`, `worldNormal`, `worldTangent`, `localY` only — skips `_ObjectColorMap`, `_MainTex`, damage textures, `lightUV`, shadows, fog, emission).
+  - `[branch]` skips cold burned/abandoned fetches when `state.x <= 0.001 && state.z <= 0.001`; wave-uniform `[branch]` skips night-window math when `_CS1BldNightFactor <= 0.001`; `_XYSMap` gated on `_HasXysMap > 0.5`.
+  - Fixed unreported `SHADOWS_DEPTH` compiler error in `unity_build.log` (`unrecognized identifier 'SHADOW_COORDS' at line 77`) by guarding `SHADOW_COORDS(9)` with `#if defined(SHADOWS_SCREEN) || (defined(SHADOWS_DEPTH) && defined(SPOT)) || defined(SHADOWS_CUBE)`.
+  - Eliminated branch-nested implicit `tex2D` gradient hazards: hoisted `ddx`/`ddy` and switched to `tex2Dgrad` across `ClipBuilding`, `EvaluateBuilding` (`_BuildingBaseDiffuse`, `_MainTex`, `_XYSMap`, `_ACIMap`, `_BuildingBurnedDiffuse`, `_BuildingAbandonedDiffuse`), and `fragPrePassBase` (`_ACIMap`, `_XYSMap`), plus `tex2Dlod` for `_BuildingLightColorPalette`; removed unused helper `EvaluateBuildingPrePass`.
+  - DXT1-safe bright-window fix: `winStrength = smoothstep(0.048, 0.095, winDist)` (neutral DXT1 `22–24/31` stays strictly `0.000`), occupancy `0.78`, floor `0.62`, multiplier `1.85`.
+  - `unity_build.log` verified: **0 shader errors, 0 shader warnings** (`SHADOWS_DEPTH` compiles cleanly).
+- **Unity `5.6.7f1` `Shader.SetGlobalBuffer` rule:** Calling `mat.SetBuffer("_CS1BuildingLodInstances", null)` permanently shadows `Shader.SetGlobalBuffer` on that material. Fresh `Material` instances without any `SetBuffer` call read the global buffer alongside shared `ArgsBuffer` (`argsOffset = 0, 20`) and `_CS1BldBaseInstance` with **`0.0000%` pixel diff**.
+- **Lab checks (`building_bundle_check = loadAll(1/1_found)`, `building_bundle_ok = true` — 7/7 PASS):**
+  - `shader_load`, `indirect_support`, `structured_buffer_bind` (`28.1487%`), `skirt_stretch` (`1.3386%`), `night_emission` (`2.1282%`, up from `2.0096%`; abandoned #7 dark), `object_color_map_lookup` (`14.3353%`), **`shared_buffer_offset` (`0.0000%` pixel-exact)**.
+  - Day & Night PNGs visually verified crisp (real `SHADOWS_DEPTH` shadows, no acne, dark neutral walls, bright warm night windows, dark abandoned #7).
+- **100-prefab RX 6500 XT synthetic benchmark** (60 small `1..6` + 40 overflow `~20.3` = `1,024` buildings):
+  - **Final post-`SHADOWS_DEPTH`/`tex2Dgrad` run (`task-2573`):** `Classic_DrawMesh` `1024` draws / `0.5407 ms` / `6.6201 ms`; `VanillaStyle_Batch8` `128` draws / `0.1945 ms` / `6.6161 ms`; `BuildingLodIndirect` `1` draw / `0.0068 ms` / `6.6517 ms`; `Batch8_100Prefabs` `180` draws / `0.2774 ms` / `6.5076 ms`; `Indirect_PerPrefab100` `100` draws / `0.2165 ms` / `6.4735 ms`; **`Indirect_Shared_OverflowOnly` `100` draws / `0.1716 ms` (`−38.1%` vs `Batch8_100Prefabs`, `−20.7%` vs `Indirect_PerPrefab100`) / `6.4952 ms`**.
+  - *(Note: `InstancingLab.exe` hit the known intermittent DX11 teardown `exit=-1073741819` after writing `lab_results.json` and both PNGs cleanly. Earlier pre-`SHADOWS_DEPTH` runs: Run 1 `task-2452` `0.2866 → 0.1968 → 0.1841 ms`, Run 2 `task-2469` transient jitter `0.3503 ms`.)*
+- **Final shipped bundle (`assets/bundles/cs1turbo-buildings-win.bundle`):** **`11,763 B`**, SHA256 **`B4B91F97EB305A42C0D52644D8E42AD11CB2C4324D1E814710C871BBBB941D17`**. Tree (`960799CD...`) and vehicle (`EA1FD6B0...`) bundles unchanged.
+
+### C# Refactor, Diagnostics & Verification
+- `src/Optimizations/BuildingLodInstancer.cs`: overflow-only gate (`(slotIdx < 0 || Count == 0) && m_lodCount < VanillaBatchCap` bypasses to vanilla and increments `below_threshold`; tail batches keep staging if `Count > 0`), single shared `_sharedInstanceBuffer` (`InitialSharedCapacity = 1024`, grows power-of-2 up to `16384`) + single shared `_sharedArgsBuffer` (`MaxTrackedPrefabs * 20 B`, `IndirectArguments`), **`2` `SetData` uploads + `1` `Shader.SetGlobalBuffer` bind per frame total**, `LastBaseInstance` cache, never calls `dstMat.SetBuffer(..., null)`, 5-step DX11 `ReleaseGpuResources()`, `GetFallbackTelemetrySnapshot` 12-arg (`belowThreshold` at index 9), `SharedBufferCapacity` property.
+- `src/Diagnostics/RenderDiagProfiler.cs`: `WriteBuildingLodInstancerJson` exports `below_threshold`, `avg_instances_per_batch`, `shared_buffer_capacity`.
+- `scripts/SmokeBuildingLodInstancer130.ps1` prints `below_thresh=...`; `scripts/BenchBuildingLodInstancer130.ps1` prints `BliAvgInstsPerBatch`, `BliSharedBufCap`, `BliBelowThreshold`.
+- `tests/V13Step34Checks.ps1`: checks `FindSlotFast` zero-alloc (11/11 hot methods), standalone `<8` bypass (`below_threshold=1`), and `4×8+3=35 → 1 batch / 4 overflows eliminated`.
+- **Offline regression suites & embedding verification:**
+  - Embedded `CS1Turbo.Resources.cs1turbo-buildings-win.bundle` SHA256 verified byte-identical to disk (`11,763 B`, `B4B91F97EB305A42C0D52644D8E42AD11CB2C4324D1E814710C871BBBB941D17`) in both:
+    - Release `build/clean-123/off/CS1Turbo.dll` (`290,816 B`, `6A18EE5215E6BC7838EC1993855B7E82F8A025D71152E5C932D48284C4FA4739`)
+    - Diag `build/v13-diag/RENDER_DIAG/CS1Turbo.dll` (`356,352 B`, `4DB1F29AF0ADF9F0077A6F818644D45E1178989F2E2A1443BE795B5CCF1FC5B6`)
+  - `V13Step32bChecks`, `V13Step22Checks`, `V123Checks`: **PASS (exit 0)**.
+  - `V13Step34Checks`, `V13Step33Checks`, `V13Step20Checks` + `BenchBuildingLodInstancer130 -SelfTest`: all build, exclusion, IL zero-alloc (`11/11` hot methods in BLI), unit, protocol, and SelfTest checks **PASS** *(only live preflight blocked by running `LosslessScaling` PID `2996` in tray — close before running live A/B)*.
+- **Independent read-only review (`8b1e2db4-84c9-432a-8b27-b71701d99be3`):** **0 CRITICAL / 0 HIGH**.
+  - Resolved after review: branch-nested `tex2D` → `tex2Dgrad`/`tex2Dlod`, removed unused `EvaluateBuildingPrePass`, plus `SHADOW_COORDS(9)` guard fixing `SHADOWS_DEPTH`.
+  - `LOW` (optional follow-up): cold-path `dstMat` leak on exception in `RegisterPrefabCold`; `PSObject.Properties` guards on `flush_errors`/`overflows_eliminated` in `SmokeBuildingLodInstancer130.ps1`.
+  - `INFO`: overflow-only gate runs before `_rejectedPrefabs` scan (minor telemetry skew); Unity 5.6 full-buffer `SetData` uploads up to allocated capacity (`1.57 MB` if grown to `16,384`).

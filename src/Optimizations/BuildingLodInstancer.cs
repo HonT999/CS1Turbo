@@ -12,10 +12,10 @@ namespace CS1Turbo.Optimizations
 {
     /// <summary>
     /// Isolated, opt-in GPU instancing renderer for CS1 distant building LODs (Building.RenderLod).
+    /// Step 3.4e refactor: selective overflow-only instancing (bypasses single &lt;8-building batches to vanilla),
+    /// single shared StructuredBuffer + single shared ArgsBuffer (2 SetData uploads + 1 global bind/frame total),
+    /// lean PREPASSBASE shader pass, and branch-skipped cold damage/night fetches.
     /// Clean-room Unity 5.6.7f1 DX11 implementation targeting CS1Turbo/BuildingLodInstancedIndirect (SM 4.5).
-    /// Consolidates 8-building vanilla batches (including mid-frame overflows) into 1 indirect draw per prefab.
-    /// Supports Custom/Buildings/Building/Default without height/water/vertex-animation maps; all other shaders,
-    /// constructing/collapsing batches (state.y &lt; 999), InfoModes, and out-of-window calls fall back to vanilla.
     /// Strictly C# 3.0 / .NET 3.5, bounded pre-allocated pools, zero heap allocations on hot paths.
     /// </summary>
     public static class BuildingLodInstancer
@@ -25,9 +25,11 @@ namespace CS1Turbo.Optimizations
         public const int MaxPerPrefab = 2048;
         public const int VanillaBatchCap = 8;
         private const int InitialPerPrefab = 16;
+        private const int InitialSharedCapacity = 1024;
         private const int MaxRetiredBuffers = 512;
         private const int RetireDelayFrames = 8;
         private const int InstanceDataStride = 96; // 6 * Vector4 (row0, row1, row2, state, objectIndex, color)
+        private const int ArgsStrideBytes = 5 * sizeof(uint); // 20 bytes per indirect draw entry
         private const string SafetyModule = "BuildingLodInstancer";
 
         private const string EmbeddedBundleName = "CS1Turbo.Resources.cs1turbo-buildings-win.bundle";
@@ -57,12 +59,14 @@ namespace CS1Turbo.Optimizations
             public BuildingInfoBase Info;
             public Mesh LodMesh;
             public Material LodMat;
-            public ComputeBuffer Buffer;
-            public ComputeBuffer ArgsBuffer;
-            public uint[] Args;
+            public uint IndexCount;
+            public uint IndexStart;
             public BuildingLodInstanceData[] Staging;
             public int Count;
             public int Capacity;
+            public int BaseInstance;
+            public float LastBaseInstance;
+            public int ArgsIndex;
             public Bounds LodBounds;
             public float MinX;
             public float MinY;
@@ -79,6 +83,14 @@ namespace CS1Turbo.Optimizations
         private static int _prefabCount = 0;
         private static readonly BuildingInfoBase[] _rejectedPrefabs = new BuildingInfoBase[MaxTrackedPrefabs];
         private static int _rejectedPrefabCount = 0;
+
+        // Shared GPU pools (1 StructuredBuffer + 1 ArgsBuffer for ALL active overflow prefabs)
+        private static BuildingLodInstanceData[] _sharedStaging;
+        private static ComputeBuffer _sharedInstanceBuffer;
+        private static int _sharedCapacity = 0;
+        private static uint[] _sharedArgs;
+        private static ComputeBuffer _sharedArgsBuffer;
+
         private static readonly ComputeBuffer[] _retiredBuffers = new ComputeBuffer[MaxRetiredBuffers];
         private static readonly int[] _retiredFrames = new int[MaxRetiredBuffers];
         private static int _retiredCount = 0;
@@ -94,6 +106,7 @@ namespace CS1Turbo.Optimizations
 
         // Cached shader property IDs
         private static int _idInstances;
+        private static int _idBaseInstance;
         private static int _idMainTex;
         private static int _idXysMap;
         private static int _idHasXysMap;
@@ -147,6 +160,8 @@ namespace CS1Turbo.Optimizations
         private static long _fbInfoModeLast = 0;
         private static long _fbConstructingCur = 0;
         private static long _fbConstructingLast = 0;
+        private static long _fbBelowThresholdCur = 0;
+        private static long _fbBelowThresholdLast = 0;
         private static long _fbPrefabRejectedCur = 0;
         private static long _fbPrefabRejectedLast = 0;
         private static long _fbCapacityCur = 0;
@@ -164,6 +179,7 @@ namespace CS1Turbo.Optimizations
         {
             if (_idsInitialized) return;
             _idInstances = Shader.PropertyToID("_CS1BuildingLodInstances");
+            _idBaseInstance = Shader.PropertyToID("_CS1BldBaseInstance");
             _idMainTex = Shader.PropertyToID("_MainTex");
             _idXysMap = Shader.PropertyToID("_XYSMap");
             _idHasXysMap = Shader.PropertyToID("_HasXysMap");
@@ -238,7 +254,7 @@ namespace CS1Turbo.Optimizations
                 harmony.Patch(renderLod, lodPre, null, null, null);
 
                 patchesInstalled = true;
-                SafetyGuard.Log("BuildingLodInstancer installed (backend=" + _backend +
+                SafetyGuard.Log("BuildingLodInstancer installed (mode=SharedOverflowOnly, backend=" + _backend +
                     ", lodIndirect=" + (_shaderLodIndirect != null && _shaderLodIndirect.isSupported) + ").");
             });
 
@@ -414,22 +430,24 @@ namespace CS1Turbo.Optimizations
 
         // =====================================================================
         // Proven DX11 Safe Teardown (idempotent)
-        // 1. Detach active RT  2. Unbind _CS1BuildingLodInstances & destroy mats
-        // 3. GL.Flush()  4. Release ComputeBuffers  5. Clear slots & counters
+        // 1. Detach active RT  2. Unbind global _CS1BuildingLodInstances & destroy mats
+        // 3. GL.Flush()  4. Release shared & retired ComputeBuffers  5. Clear slots & counters
         // =====================================================================
         public static void ReleaseAllBuffers()
         {
             _inBuildingEndRendering = false;
             _replaying = false;
             _activeCameraInfo = null;
-            bool hadGpu = (_retiredCount > 0);
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
+            bool hadGpu = (_retiredCount > 0 || _sharedInstanceBuffer != null || _sharedArgsBuffer != null);
+            if (!hadGpu)
             {
-                if (_prefabs[i].HasGpuResources || _prefabs[i].LodMat != null ||
-                    _prefabs[i].Buffer != null || _prefabs[i].ArgsBuffer != null)
+                for (int i = 0; i < MaxTrackedPrefabs; i++)
                 {
-                    hadGpu = true;
-                    break;
+                    if (_prefabs[i].HasGpuResources || _prefabs[i].LodMat != null)
+                    {
+                        hadGpu = true;
+                        break;
+                    }
                 }
             }
 
@@ -442,6 +460,9 @@ namespace CS1Turbo.Optimizations
             _prefabCount = 0;
             Array.Clear(_rejectedPrefabs, 0, MaxTrackedPrefabs);
             _rejectedPrefabCount = 0;
+            _sharedStaging = null;
+            _sharedArgs = null;
+            _sharedCapacity = 0;
             Array.Clear(_retiredBuffers, 0, MaxRetiredBuffers);
             Array.Clear(_retiredFrames, 0, MaxRetiredBuffers);
             _retiredCount = 0;
@@ -469,6 +490,8 @@ namespace CS1Turbo.Optimizations
             _fbInfoModeLast = 0;
             _fbConstructingCur = 0;
             _fbConstructingLast = 0;
+            _fbBelowThresholdCur = 0;
+            _fbBelowThresholdLast = 0;
             _fbPrefabRejectedCur = 0;
             _fbPrefabRejectedLast = 0;
             _fbCapacityCur = 0;
@@ -483,13 +506,18 @@ namespace CS1Turbo.Optimizations
         private static void ReleaseGpuResources()
         {
             try { RenderTexture.active = null; } catch { }
+            try
+            {
+                if (_idsInitialized)
+                    Shader.SetGlobalBuffer(_idInstances, (ComputeBuffer)null);
+            }
+            catch { }
 
             for (int i = 0; i < MaxTrackedPrefabs; i++)
             {
                 Material lm = _prefabs[i].LodMat;
                 if (lm != null)
                 {
-                    try { lm.SetBuffer(_idInstances, (ComputeBuffer)null); } catch { }
                     try { UnityEngine.Object.Destroy(lm); } catch { }
                     _prefabs[i].LodMat = null;
                 }
@@ -497,11 +525,8 @@ namespace CS1Turbo.Optimizations
 
             try { GL.Flush(); } catch { }
 
-            for (int i = 0; i < MaxTrackedPrefabs; i++)
-            {
-                ReleaseBufferSafe(ref _prefabs[i].Buffer);
-                ReleaseBufferSafe(ref _prefabs[i].ArgsBuffer);
-            }
+            ReleaseBufferSafe(ref _sharedInstanceBuffer);
+            ReleaseBufferSafe(ref _sharedArgsBuffer);
 
             for (int i = 0; i < _retiredCount; i++)
             {
@@ -572,6 +597,7 @@ namespace CS1Turbo.Optimizations
             _fbCameraMismatchCur = 0;
             _fbInfoModeCur = 0;
             _fbConstructingCur = 0;
+            _fbBelowThresholdCur = 0;
             _fbPrefabRejectedCur = 0;
             _fbCapacityCur = 0;
             _fbExceptionCur = 0;
@@ -644,6 +670,7 @@ namespace CS1Turbo.Optimizations
             _fbCameraMismatchLast = _fbCameraMismatchCur;
             _fbInfoModeLast = _fbInfoModeCur;
             _fbConstructingLast = _fbConstructingCur;
+            _fbBelowThresholdLast = _fbBelowThresholdCur;
             _fbPrefabRejectedLast = _fbPrefabRejectedCur;
             _fbCapacityLast = _fbCapacityCur;
             _fbExceptionLast = _fbExceptionCur;
@@ -747,6 +774,17 @@ namespace CS1Turbo.Optimizations
             }
         }
 
+        private static int FindSlotFast(BuildingInfoBase info)
+        {
+            int cnt = _prefabCount;
+            for (int i = 0; i < cnt; i++)
+            {
+                if (ReferenceEquals(_prefabs[i].Info, info))
+                    return i;
+            }
+            return -1;
+        }
+
         public static bool RenderLodPrefix(RenderManager.CameraInfo cameraInfo, BuildingInfoBase info)
         {
             if (_replaying || !_runtimeEnabled || _tripped || _backend == BackendKind.None)
@@ -782,7 +820,18 @@ namespace CS1Turbo.Optimizations
                     return true;
                 }
 
-                int slotIdx = FindOrRegisterPrefab(info);
+                // Selective overflow-only gate: leave standalone 1..7-building batches in vanilla's single combined draw!
+                // If an earlier overflow batch already staged instances this frame (Count > 0), keep staging the tail batch.
+                int slotIdx = FindSlotFast(info);
+                if ((slotIdx < 0 || _prefabs[slotIdx].Count == 0) && info.m_lodCount < VanillaBatchCap)
+                {
+                    _vanillaFallbacksCur++;
+                    _fbBelowThresholdCur++;
+                    return true;
+                }
+
+                if (slotIdx < 0)
+                    slotIdx = FindOrRegisterPrefab(info);
                 if (slotIdx < 0)
                 {
                     _vanillaFallbacksCur++;
@@ -852,7 +901,7 @@ namespace CS1Turbo.Optimizations
             int needed = c + n;
             if (needed > _prefabs[slotIdx].Capacity)
             {
-                if (_prefabs[slotIdx].TestOnly || needed > MaxPerPrefab || !TryGrowCold(slotIdx, needed))
+                if (_prefabs[slotIdx].TestOnly || needed > MaxPerPrefab || !TryGrowSlotCold(slotIdx, needed))
                 {
                     _fbCapacityCur++;
                     return false;
@@ -897,23 +946,100 @@ namespace CS1Turbo.Optimizations
             return true;
         }
 
+        private static bool EnsureSharedBuffersCold(int needed)
+        {
+            if (_sharedArgsBuffer == null)
+            {
+                _sharedArgs = new uint[MaxTrackedPrefabs * 5];
+                _sharedArgsBuffer = new ComputeBuffer(MaxTrackedPrefabs, ArgsStrideBytes, ComputeBufferType.IndirectArguments);
+            }
+            if (_sharedInstanceBuffer != null && _sharedCapacity >= needed)
+                return true;
+
+            int newCap = (_sharedCapacity > 0) ? (_sharedCapacity * 2) : InitialSharedCapacity;
+            while (newCap < needed && newCap < MaxInstancesPerFrame)
+                newCap *= 2;
+            if (newCap > MaxInstancesPerFrame) newCap = MaxInstancesPerFrame;
+            if (newCap < needed) return false;
+
+            BuildingLodInstanceData[] newStaging = new BuildingLodInstanceData[newCap];
+            ComputeBuffer newBuf = new ComputeBuffer(newCap, InstanceDataStride);
+            ComputeBuffer oldBuf = _sharedInstanceBuffer;
+            _sharedStaging = newStaging;
+            _sharedInstanceBuffer = newBuf;
+            _sharedCapacity = newCap;
+            if (oldBuf != null)
+                RetireBufferCold(oldBuf);
+            return true;
+        }
+
+        private static void ThrowSharedCapacityCold(int totalActive)
+        {
+            throw new InvalidOperationException("BuildingLodInstancer shared buffer capacity exceeded: " + totalActive);
+        }
+
         private static void FlushLod(ref int lodBatches, ref int lodInsts)
         {
             int cnt = _prefabCount;
+            int totalActive = 0;
+            int activeSlots = 0;
             for (int i = 0; i < cnt; i++)
             {
                 int n = _prefabs[i].Count;
                 if (n <= 0 || _prefabs[i].TestOnly) continue;
-                ComputeBuffer buf = _prefabs[i].Buffer;
-                ComputeBuffer argsBuf = _prefabs[i].ArgsBuffer;
+                if (_prefabs[i].LodMat == null || _prefabs[i].LodMesh == null) continue;
+                totalActive += n;
+                activeSlots++;
+            }
+            if (activeSlots == 0 || totalActive <= 0) return;
+
+            if (_sharedInstanceBuffer == null || _sharedArgsBuffer == null || _sharedCapacity < totalActive)
+            {
+                if (!EnsureSharedBuffersCold(totalActive))
+                    ThrowSharedCapacityCold(totalActive);
+            }
+
+            // Pack all active overflow prefabs contiguously into 1 shared staging array + 1 shared args array.
+            int writeOffset = 0;
+            int argIdx = 0;
+            for (int i = 0; i < cnt; i++)
+            {
+                int n = _prefabs[i].Count;
+                if (n <= 0 || _prefabs[i].TestOnly) continue;
+                if (_prefabs[i].LodMat == null || _prefabs[i].LodMesh == null) continue;
+
+                Array.Copy(_prefabs[i].Staging, 0, _sharedStaging, writeOffset, n);
+                _prefabs[i].BaseInstance = writeOffset;
+                _prefabs[i].ArgsIndex = argIdx;
+                int aOff = argIdx * 5;
+                _sharedArgs[aOff + 0] = _prefabs[i].IndexCount;
+                _sharedArgs[aOff + 1] = (uint)n;
+                _sharedArgs[aOff + 2] = _prefabs[i].IndexStart;
+                _sharedArgs[aOff + 3] = 0u;
+                _sharedArgs[aOff + 4] = 0u;
+                writeOffset += n;
+                argIdx++;
+            }
+
+            // EXACTLY 2 GPU uploads + 1 global bind for the entire frame regardless of prefab count!
+            _sharedInstanceBuffer.SetData(_sharedStaging);
+            _sharedArgsBuffer.SetData(_sharedArgs);
+            Shader.SetGlobalBuffer(_idInstances, _sharedInstanceBuffer);
+
+            for (int i = 0; i < cnt; i++)
+            {
+                int n = _prefabs[i].Count;
+                if (n <= 0 || _prefabs[i].TestOnly) continue;
                 Material mat = _prefabs[i].LodMat;
                 Mesh mesh = _prefabs[i].LodMesh;
-                if (buf == null || argsBuf == null || mat == null || mesh == null) continue;
+                if (mat == null || mesh == null) continue;
 
-                buf.SetData(_prefabs[i].Staging);
-                _prefabs[i].Args[1] = (uint)n;
-                argsBuf.SetData(_prefabs[i].Args);
-                mat.SetBuffer(_idInstances, buf);
+                float baseF = (float)_prefabs[i].BaseInstance;
+                if (_prefabs[i].LastBaseInstance != baseF)
+                {
+                    mat.SetFloat(_idBaseInstance, baseF);
+                    _prefabs[i].LastBaseInstance = baseF;
+                }
 
                 Vector3 bMin;
                 bMin.x = _prefabs[i].MinX - 100f;
@@ -930,7 +1056,8 @@ namespace CS1Turbo.Optimizations
                 }
                 _prefabs[i].LodBounds.SetMinMax(bMin, bMax);
 
-                Graphics.DrawMeshInstancedIndirect(mesh, 0, mat, _prefabs[i].LodBounds, argsBuf, 0, null,
+                Graphics.DrawMeshInstancedIndirect(mesh, 0, mat, _prefabs[i].LodBounds,
+                    _sharedArgsBuffer, _prefabs[i].ArgsIndex * ArgsStrideBytes, null,
                     UnityEngine.Rendering.ShadowCastingMode.On, true, _prefabs[i].Layer);
                 lodBatches++;
                 lodInsts += n;
@@ -938,7 +1065,7 @@ namespace CS1Turbo.Optimizations
             }
         }
 
-        private static bool TryGrowCold(int slotIdx, int needed)
+        private static bool TryGrowSlotCold(int slotIdx, int needed)
         {
             int oldCap = _prefabs[slotIdx].Capacity;
             if (oldCap >= MaxPerPrefab) return false;
@@ -952,20 +1079,7 @@ namespace CS1Turbo.Optimizations
             BuildingLodInstanceData[] newStaging = new BuildingLodInstanceData[newCap];
             if (_prefabs[slotIdx].Staging != null && n > 0)
                 Array.Copy(_prefabs[slotIdx].Staging, newStaging, n);
-            ComputeBuffer oldBuf = _prefabs[slotIdx].Buffer;
-            ComputeBuffer newBuf = null;
-            if (_backend == BackendKind.Indirect)
-            {
-                newBuf = new ComputeBuffer(newCap, InstanceDataStride);
-            }
             _prefabs[slotIdx].Staging = newStaging;
-            if (_backend == BackendKind.Indirect)
-            {
-                _prefabs[slotIdx].Buffer = newBuf;
-                if (_prefabs[slotIdx].LodMat != null)
-                    _prefabs[slotIdx].LodMat.SetBuffer(_idInstances, newBuf);
-                RetireBufferCold(oldBuf);
-            }
             _prefabs[slotIdx].Capacity = newCap;
             return true;
         }
@@ -1065,6 +1179,8 @@ namespace CS1Turbo.Optimizations
                 return -1;
             }
 
+            // IMPORTANT (Unity 5.6.7f1 DX11): NEVER call dstMat.SetBuffer("_CS1BuildingLodInstances", null)
+            // because it shadows Shader.SetGlobalBuffer on this material!
             Material dstMat = new Material(_shaderLodIndirect);
             dstMat.hideFlags = HideFlags.HideAndDontSave;
             Texture mainTex = srcMat.HasProperty(_idMainTex) ? srcMat.GetTexture(_idMainTex) : null;
@@ -1112,29 +1228,12 @@ namespace CS1Turbo.Optimizations
             slot.Info = info;
             slot.LodMesh = info.m_lodMeshCombined1;
             slot.LodMat = dstMat;
+            slot.IndexCount = idxCount;
+            slot.IndexStart = idxStart;
             slot.Layer = info.m_prefabDataLayer;
             slot.Capacity = InitialPerPrefab;
             slot.Staging = new BuildingLodInstanceData[InitialPerPrefab];
-            ComputeBuffer newBuf = null;
-            ComputeBuffer newArgsBuf = null;
-            uint[] argsArr = new uint[] { idxCount, 0u, idxStart, 0u, 0u };
-            try
-            {
-                newBuf = new ComputeBuffer(InitialPerPrefab, InstanceDataStride);
-                newArgsBuf = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
-                newArgsBuf.SetData(argsArr);
-            }
-            catch (Exception ex)
-            {
-                ReleaseBufferSafe(ref newArgsBuf);
-                ReleaseBufferSafe(ref newBuf);
-                try { UnityEngine.Object.Destroy(dstMat); } catch { }
-                RecordRejectedPrefab(info, "gpu_alloc:" + ex.GetType().Name);
-                return -1;
-            }
-            slot.Buffer = newBuf;
-            slot.ArgsBuffer = newArgsBuf;
-            slot.Args = argsArr;
+            slot.LastBaseInstance = -1f;
             slot.LodBounds = new Bounds(Vector3.zero, new Vector3(20000f, 4000f, 20000f));
             slot.HasGpuResources = true;
 
@@ -1146,7 +1245,7 @@ namespace CS1Turbo.Optimizations
             if (_coldLogCount < 10)
             {
                 _coldLogCount++;
-                SafetyGuard.Log("BuildingLodInstancer prefab REGISTERED: name=" + (info.name ?? "<null>") +
+                SafetyGuard.Log("BuildingLodInstancer prefab REGISTERED (overflow): name=" + (info.name ?? "<null>") +
                     ", shader=" + shaderName +
                     ", idxCount=" + idxCount +
                     ", layer=" + slot.Layer);
@@ -1273,6 +1372,7 @@ namespace CS1Turbo.Optimizations
             out long capacity,
             out long exceptionCount,
             out long flushReplay,
+            out long belowThreshold,
             out int registeredPrefabs,
             out int rejectedPrefabs)
         {
@@ -1285,9 +1385,12 @@ namespace CS1Turbo.Optimizations
             capacity = _fbCapacityLast;
             exceptionCount = _fbExceptionLast;
             flushReplay = _fbFlushReplayLast;
+            belowThreshold = _fbBelowThresholdLast;
             registeredPrefabs = _prefabCount;
             rejectedPrefabs = _rejectedPrefabCount;
         }
+
+        internal static int SharedBufferCapacity { get { return _sharedCapacity; } }
 
         // =====================================================================
         // Offline Unit-Test Helpers (used by tests/V13Step34Checks.ps1)
@@ -1342,10 +1445,12 @@ namespace CS1Turbo.Optimizations
             _fbCameraMismatchCur = 0;
             _fbInfoModeCur = 0;
             _fbConstructingCur = 0;
+            _fbBelowThresholdCur = 0;
             _fbPrefabRejectedCur = 0;
             _fbCapacityCur = 0;
             _fbExceptionCur = 0;
             _fbFlushReplayCur = 0;
+            for (int i = 0; i < _prefabCount; i++) _prefabs[i].Count = 0;
         }
 
         internal static void RegisterTestPrefab(int slotIdx, BuildingInfoBase info, int cap)
@@ -1356,6 +1461,7 @@ namespace CS1Turbo.Optimizations
             _prefabs[slotIdx].TestOnly = true;
             _prefabs[slotIdx].Capacity = cap;
             if (cap > 0) _prefabs[slotIdx].Staging = new BuildingLodInstanceData[cap];
+            _prefabs[slotIdx].LastBaseInstance = -1f;
             _prefabs[slotIdx].MinX = 1e6f; _prefabs[slotIdx].MinY = 1e6f; _prefabs[slotIdx].MinZ = 1e6f;
             _prefabs[slotIdx].MaxX = -1e6f; _prefabs[slotIdx].MaxY = -1e6f; _prefabs[slotIdx].MaxZ = -1e6f;
             if (slotIdx + 1 > _prefabCount) _prefabCount = slotIdx + 1;
@@ -1385,6 +1491,7 @@ namespace CS1Turbo.Optimizations
             _fbCameraMismatchLast = _fbCameraMismatchCur;
             _fbInfoModeLast = _fbInfoModeCur;
             _fbConstructingLast = _fbConstructingCur;
+            _fbBelowThresholdLast = _fbBelowThresholdCur;
             _fbPrefabRejectedLast = _fbPrefabRejectedCur;
             _fbCapacityLast = _fbCapacityCur;
             _fbExceptionLast = _fbExceptionCur;
@@ -1401,6 +1508,7 @@ namespace CS1Turbo.Optimizations
             _fbCameraMismatchCur = 0;
             _fbInfoModeCur = 0;
             _fbConstructingCur = 0;
+            _fbBelowThresholdCur = 0;
             _fbPrefabRejectedCur = 0;
             _fbCapacityCur = 0;
             _fbExceptionCur = 0;

@@ -539,9 +539,9 @@ try {
         $offBldReal, $onBldReal, $bli.vanilla_fallbacks, $bli.registered_prefabs, $bli.rejected_prefabs) -ForegroundColor Cyan
     if ($bli.PSObject.Properties['fallbacks_by_reason']) {
         $r = $bli.fallbacks_by_reason
-        Write-Host ("Fallbacks: outside={0} null={1} cam_mis={2} info={3} constructing={4} rej={5} cap={6} exc={7} replay={8}" -f
+        Write-Host ("Fallbacks: outside={0} null={1} cam_mis={2} info={3} constructing={4} rej={5} cap={6} exc={7} replay={8} below_thresh={9}" -f
             $r.outside_window, $r.null_arg, $r.camera_mismatch, $r.info_mode, $r.constructing,
-            $r.prefab_rejected, $r.capacity, $r.exception, $r.flush_replay)
+            $r.prefab_rejected, $r.capacity, $r.exception, $r.flush_replay, $r.below_threshold)
     }
 
     $errs = @(Get-BuildingLodValidationErrors $onJ $offJ)

@@ -435,6 +435,9 @@ function Format-ArmSummary($fm, $dj, $hw) {
         RealSubmissions        = [int]$dj.draw_call_data_snapshot.total_real_submissions
         BliLodBatches          = [int]$bli.lod_batches
         BliLodInstances        = [int]$bli.lod_instances
+        BliAvgInstsPerBatch    = if ($bli.PSObject.Properties['avg_instances_per_batch']) { Parse-Num $bli.avg_instances_per_batch } else { 0.0 }
+        BliSharedBufCap        = if ($bli.PSObject.Properties['shared_buffer_capacity']) { [int]$bli.shared_buffer_capacity } else { 0 }
+        BliBelowThreshold      = if ($bli.PSObject.Properties['fallbacks_by_reason'] -and $bli.fallbacks_by_reason.PSObject.Properties['below_threshold']) { [long]$bli.fallbacks_by_reason.below_threshold } else { 0 }
         BliOverflowsEliminated = [long]$bli.overflows_eliminated
         BliFallbacks           = [long]$bli.vanilla_fallbacks
         GcGen0Delta            = if ($dj.gc_collections) { [int]$dj.gc_collections.gen0_delta } else { -1 }
@@ -454,7 +457,7 @@ function Show-Comparison([string]$title, $baseRow, $bliRow) {
         'GpuActiveMs','GpuSpanMs','GpuBubbleMs','PresentApiMs',
         'MainCpuCyclesM','MainCpuExecMs','MainWaitMs','OsNonMainCpuMs',
         'CameraMainMs','BuildingMgrEndMs','BldRealSubmissions','RealSubmissions',
-        'BliLodBatches','BliLodInstances','BliOverflowsEliminated','BliFallbacks',
+        'BliLodBatches','BliLodInstances','BliAvgInstsPerBatch','BliSharedBufCap','BliBelowThreshold','BliOverflowsEliminated','BliFallbacks',
         'GcGen0Delta','TopSpikeMs',
         'AdapterDedAvgMB','CitiesLocalAvgMB','CitiesEvictedAvgMB','CitiesSharedAvgMB','CitiesCopyMaxPct'
     )

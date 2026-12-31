@@ -2328,14 +2328,15 @@ namespace CS1Turbo.Diagnostics
             }
             catch { }
 
-            long fbOutside, fbNullArg, fbCamMis, fbInfoMode, fbConstructing, fbPrefabRej, fbCap, fbExc, fbReplay;
+            long fbOutside, fbNullArg, fbCamMis, fbInfoMode, fbConstructing, fbPrefabRej, fbCap, fbExc, fbReplay, fbBelow;
             int regPrefabs, rejPrefabs;
             BuildingLodInstancer.GetFallbackTelemetrySnapshot(
                 out fbOutside, out fbNullArg, out fbCamMis, out fbInfoMode, out fbConstructing,
-                out fbPrefabRej, out fbCap, out fbExc, out fbReplay,
+                out fbPrefabRej, out fbCap, out fbExc, out fbReplay, out fbBelow,
                 out regPrefabs, out rejPrefabs);
 
             string safeErr = (loadError ?? "").Replace("\\", "\\\\").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+            float avgInstsPerBatch = (lodBatches > 0) ? ((float)lodInsts / (float)lodBatches) : 0f;
             json.AppendLine("  \"building_lod_instancer\": {");
             json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
             json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
@@ -2345,6 +2346,8 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"load_error\": \"" + safeErr + "\",");
             json.AppendLine("    \"lod_batches\": " + lodBatches + ",");
             json.AppendLine("    \"lod_instances\": " + lodInsts + ",");
+            json.AppendLine("    \"avg_instances_per_batch\": " + avgInstsPerBatch.ToString("F2", ci) + ",");
+            json.AppendLine("    \"shared_buffer_capacity\": " + BuildingLodInstancer.SharedBufferCapacity + ",");
             json.AppendLine("    \"intercepted_calls\": " + interceptedCalls + ",");
             json.AppendLine("    \"overflows_eliminated\": " + overflowsElim + ",");
             json.AppendLine("    \"vanilla_fallbacks\": " + fallbacks + ",");
@@ -2361,7 +2364,8 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("      \"prefab_rejected\": " + fbPrefabRej + ",");
             json.AppendLine("      \"capacity\": " + fbCap + ",");
             json.AppendLine("      \"exception\": " + fbExc + ",");
-            json.AppendLine("      \"flush_replay\": " + fbReplay);
+            json.AppendLine("      \"flush_replay\": " + fbReplay + ",");
+            json.AppendLine("      \"below_threshold\": " + fbBelow);
             json.AppendLine("    },");
             json.AppendLine("    \"tripped\": " + (tripped ? "true" : "false"));
             json.AppendLine("  }");

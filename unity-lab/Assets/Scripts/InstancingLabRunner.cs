@@ -1251,7 +1251,7 @@ public class InstancingLabRunner : MonoBehaviour
     private void RenderBuildingCheckFrame(int stage)
     {
         // Controls hold camera, lights, material and geometry constant except for the tested input.
-        bool nightLighting = stage >= 4;
+        bool nightLighting = (stage == 4 || stage == 5);
         _sun.intensity = nightLighting ? 0.04f : 1.15f;
         RenderSettings.ambientLight = nightLighting ? new Color(0.03f, 0.04f, 0.06f, 1f) : new Color(0.32f, 0.36f, 0.42f, 1f);
         Shader.SetGlobalFloat("_CS1BldNightFactor", stage == 5 ? 1f : 0f);
@@ -1262,8 +1262,43 @@ public class InstancingLabRunner : MonoBehaviour
         _bbBuffer.SetData(data);
         _bbMat.SetBuffer("_CS1BuildingLodInstances", _bbBuffer);
         Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+        if (stage == 6)
+        {
+            // Prove 1 global shared StructuredBuffer + 1 shared ArgsBuffer (argsOffset=0 & 20) + _CS1BldBaseInstance=0 & 4 via MPB
+            ComputeBuffer sharedArgs = new ComputeBuffer(2, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+            uint ic = (uint)_bbMesh.GetIndexCount(0);
+            uint isx = (uint)_bbMesh.GetIndexStart(0);
+            sharedArgs.SetData(new uint[] { ic, 4u, isx, 0u, 0u, ic, 4u, isx, 0u, 0u });
+            Material globalMat = new Material(_bbIndirectShader);
+            globalMat.SetTexture("_MainTex", _bbMainTex);
+            globalMat.SetTexture("_XYSMap", _bbXysTex); globalMat.SetFloat("_HasXysMap", 1f);
+            globalMat.SetTexture("_ACIMap", _bbAciTex); globalMat.SetFloat("_HasAciMap", 1f);
+            globalMat.SetFloat("_HasObjectColorMap", 1f);
+            globalMat.SetFloat("_HasBuildingBase", 0f); globalMat.SetFloat("_HasBuildingGlobals", 0f);
+            globalMat.SetVector("_FloorParams", new Vector4(0f, 2f, 2f, 0f));
+            Shader.SetGlobalBuffer("_CS1BuildingLodInstances", _bbBuffer);
+            _tmpMpb.Clear();
+            _tmpMpb.SetFloat("_CS1BldBaseInstance", 0f);
+            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, globalMat, _bigBounds, sharedArgs, 0, _tmpMpb, ShadowCastingMode.On, true, 0, _cam);
+            _tmpMpb.Clear();
+            _tmpMpb.SetFloat("_CS1BldBaseInstance", 4f);
+            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, globalMat, _bigBounds, sharedArgs, 20, _tmpMpb, ShadowCastingMode.On, true, 0, _cam);
+            _cam.Render();
+            RenderTexture.active = _rt;
+            _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0); _readTex.Apply();
+            RenderTexture.active = null;
+            DestroyImmediate(globalMat);
+            GL.Flush();
+            Shader.SetGlobalBuffer("_CS1BuildingLodInstances", (ComputeBuffer)null);
+            sharedArgs.Release();
+            return;
+        }
         if (stage != 0)
-            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, _bbMat, _bigBounds, _bbArgs, 0, null, ShadowCastingMode.On, true, 0, _cam);
+        {
+            _tmpMpb.Clear();
+            _tmpMpb.SetFloat("_CS1BldBaseInstance", 0f);
+            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, _bbMat, _bigBounds, _bbArgs, 0, _tmpMpb, ShadowCastingMode.On, true, 0, _cam);
+        }
         _cam.Render();
         RenderTexture.active = _rt;
         _readTex.ReadPixels(new Rect(0, 0, ShotSize, ShotSize), 0, 0); _readTex.Apply();
@@ -1289,7 +1324,7 @@ public class InstancingLabRunner : MonoBehaviour
         _cam.transform.LookAt(new Vector3(0f, 1.2f, 6f));
         _cam.renderingPath = RenderingPath.DeferredLighting;
         _cam.allowHDR = true;
-        Color32[][] pixels = new Color32[6][];
+        Color32[][] pixels = new Color32[7][];
         if (ready)
         {
             for (int stage = 0; stage < pixels.Length; stage++)
@@ -1326,11 +1361,14 @@ public class InstancingLabRunner : MonoBehaviour
         double colorDiff = BuildingPixelChange(pixels[1], pixels[3], false);
         // Compare identical night lighting with only the night-factor uniform changed.
         double nightDiff = BuildingPixelChange(pixels[4], pixels[5], true);
+        // Shared StructuredBuffer + ArgsBuffer (argsOffset=0 vs 20) + _CS1BldBaseInstance=0 vs 4 must match stage 1!
+        double sharedOffsetDiff = BuildingPixelChange(pixels[1], pixels[6], false);
         AddBuildingCheck("structured_buffer_bind", ready && bufferDiff > 0.1, bufferDiff);
         AddBuildingCheck("skirt_stretch", ready && skirtDiff > 0.02, skirtDiff);
         AddBuildingCheck("night_emission", ready && nightDiff > 0.02, nightDiff);
         AddBuildingCheck("object_color_map_lookup", ready && colorDiff > 0.1, colorDiff);
-        _buildingBundleOk = _buildingChecks.Count == 6;
+        AddBuildingCheck("shared_buffer_offset", ready && sharedOffsetDiff < 0.05, sharedOffsetDiff);
+        _buildingBundleOk = _buildingChecks.Count == 7;
         for (int i = 0; i < _buildingChecks.Count; i++) _buildingBundleOk &= _buildingChecks[i].passed;
 
         _cam.transform.position = savedPosition; _cam.transform.rotation = savedRotation;
@@ -1374,6 +1412,201 @@ public class InstancingLabRunner : MonoBehaviour
                 }
             }
             _buildingBench.Add(row);
+        }
+
+        // Realistic 100-prefab benchmark: 60 small (1..7) + 40 overflow (9..48) = 1,024 buildings.
+        if (ready)
+        {
+            const int prefabCount = 100;
+            const int smallCount = 60;
+            int[] counts = new int[prefabCount];
+            int[] offsets = new int[prefabCount];
+            int running = 0;
+            for (int p = 0; p < smallCount; p++)
+            {
+                counts[p] = 1 + (p % 6); // 1..6 (sum = 210)
+                offsets[p] = running; running += counts[p];
+            }
+            int remaining = BuildingBenchCount - running; // 814 across 40 overflow prefabs (~20.3 each)
+            int ovBase = remaining / (prefabCount - smallCount);
+            int ovRem = remaining % (prefabCount - smallCount);
+            for (int p = smallCount; p < prefabCount; p++)
+            {
+                int idx = p - smallCount;
+                counts[p] = ovBase + (idx < ovRem ? 1 : 0);
+                offsets[p] = running; running += counts[p];
+            }
+            uint ic = (uint)_bbMesh.GetIndexCount(0);
+            uint isx = (uint)_bbMesh.GetIndexStart(0);
+            BuildingLodInstance[] allData = new BuildingLodInstance[running];
+            ComputeBuffer[] perBuf = new ComputeBuffer[prefabCount];
+            ComputeBuffer[] perArgs = new ComputeBuffer[prefabCount];
+            BuildingLodInstance[][] perStage = new BuildingLodInstance[prefabCount][];
+            uint[][] perArgsData = new uint[prefabCount][];
+            for (int p = 0; p < prefabCount; p++)
+            {
+                int c = counts[p];
+                perStage[p] = new BuildingLodInstance[c];
+                for (int k = 0; k < c; k++)
+                {
+                    int gi = offsets[p] + k;
+                    Vector3 pos = new Vector3((gi % 32 - 15.5f) * 5f, 0f, (gi / 32 - 10f) * 5f);
+                    Matrix4x4 m = Matrix4x4.TRS(pos, Quaternion.identity, Vector3.one * 0.65f);
+                    BuildingLodInstance inst;
+                    inst.m0 = m.GetRow(0); inst.m1 = m.GetRow(1); inst.m2 = m.GetRow(2);
+                    inst.state = new Vector4(0f, 0f, 0f, 1f);
+                    inst.objectIndex = new Vector4((gi % 4 + 0.5f) / 4f, ((gi / 4) % 4 + 0.5f) / 4f, 1f, 1f);
+                    inst.color = _bbBenchColors[gi % _bbBenchColors.Length];
+                    perStage[p][k] = inst;
+                    allData[gi] = inst;
+                }
+                perBuf[p] = new ComputeBuffer(c, 96);
+                perBuf[p].SetData(perStage[p]);
+                perArgsData[p] = new uint[] { ic, (uint)c, isx, 0u, 0u };
+                perArgs[p] = new ComputeBuffer(1, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+                perArgs[p].SetData(perArgsData[p]);
+            }
+            ComputeBuffer sharedInstBuf = new ComputeBuffer(running, 96);
+            ComputeBuffer sharedArgsBuf = new ComputeBuffer(prefabCount, 5 * sizeof(uint), ComputeBufferType.IndirectArguments);
+            uint[] sharedArgsData = new uint[prefabCount * 5];
+            BuildingLodInstance[] ovData = new BuildingLodInstance[running - offsets[smallCount]];
+            Array.Copy(allData, offsets[smallCount], ovData, 0, ovData.Length);
+            ComputeBuffer sharedOvBuf = new ComputeBuffer(ovData.Length, 96);
+            int ovPrefabs = prefabCount - smallCount;
+            uint[] ovArgsData = new uint[ovPrefabs * 5];
+            for (int p = smallCount; p < prefabCount; p++)
+            {
+                int b = p - smallCount;
+                ovArgsData[b * 5 + 0] = ic; ovArgsData[b * 5 + 1] = (uint)counts[p];
+                ovArgsData[b * 5 + 2] = isx; ovArgsData[b * 5 + 3] = 0u; ovArgsData[b * 5 + 4] = 0u;
+            }
+            Material[] perMats = new Material[prefabCount];
+            Material[] sharedMats = new Material[prefabCount];
+            for (int p = 0; p < prefabCount; p++)
+            {
+                perMats[p] = new Material(_bbIndirectShader);
+                perMats[p].SetTexture("_MainTex", _bbMainTex);
+                perMats[p].SetTexture("_XYSMap", _bbXysTex); perMats[p].SetFloat("_HasXysMap", 1f);
+                perMats[p].SetTexture("_ACIMap", _bbAciTex); perMats[p].SetFloat("_HasAciMap", 1f);
+                perMats[p].SetFloat("_HasObjectColorMap", 0f);
+                perMats[p].SetFloat("_HasBuildingBase", 0f); perMats[p].SetFloat("_HasBuildingGlobals", 0f);
+                perMats[p].SetVector("_FloorParams", new Vector4(0f, 2f, 2f, 0f));
+
+                sharedMats[p] = new Material(_bbIndirectShader);
+                sharedMats[p].SetTexture("_MainTex", _bbMainTex);
+                sharedMats[p].SetTexture("_XYSMap", _bbXysTex); sharedMats[p].SetFloat("_HasXysMap", 1f);
+                sharedMats[p].SetTexture("_ACIMap", _bbAciTex); sharedMats[p].SetFloat("_HasAciMap", 1f);
+                sharedMats[p].SetFloat("_HasObjectColorMap", 0f);
+                sharedMats[p].SetFloat("_HasBuildingBase", 0f); sharedMats[p].SetFloat("_HasBuildingGlobals", 0f);
+                sharedMats[p].SetVector("_FloorParams", new Vector4(0f, 2f, 2f, 0f));
+            }
+            string[] m100Names = new string[] { "Batch8_100Prefabs", "Indirect_PerPrefab100", "Indirect_Shared_OverflowOnly" };
+            for (int m100 = 0; m100 < m100Names.Length; m100++)
+            {
+                VehicleBenchRow row = new VehicleBenchRow(); row.modeName = m100Names[m100]; row.supported = true;
+                Stopwatch sub = new Stopwatch(), tot = new Stopwatch();
+                int draws = 0;
+                for (int f = 0; f < 90; f++)
+                {
+                    bool measure = f >= 30;
+                    if (measure) { tot.Start(); sub.Start(); }
+                    Graphics.DrawMesh(_groundMesh, Matrix4x4.identity, _matGround, 0, _cam, 0, null, ShadowCastingMode.Off, true);
+                    if (m100 == 0)
+                    {
+                        draws = 0;
+                        for (int p = 0; p < prefabCount; p++)
+                        {
+                            for (int s = 0; s < counts[p]; s += BuildingBatchCap)
+                            {
+                                int ch = Math.Min(BuildingBatchCap, counts[p] - s);
+                                for (int k = 0; k < BuildingBatchCap; k++)
+                                {
+                                    int src = offsets[p] + s + (k < ch ? k : 0);
+                                    Vector4 pos = _bbBenchMatrices[src].GetColumn(3);
+                                    _b16Loc[k] = new Vector4(pos.x, pos.y, pos.z, 0f);
+                                    _b16Scl[k] = new Vector4(k < ch ? 0.65f : 0f, 0f, 0f, 0f);
+                                    _b16Col[k] = _bbBenchColors[src % _bbBenchColors.Length];
+                                }
+                                _tmpMpb.Clear();
+                                _tmpMpb.SetVectorArray("_BatchLocations", _b16Loc);
+                                _tmpMpb.SetVectorArray("_BatchScales", _b16Scl);
+                                _tmpMpb.SetVectorArray("_BatchColors", _b16Col);
+                                Graphics.DrawMesh(_bbBatch8Mesh, Matrix4x4.identity, _bbBatchMat, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+                                draws++;
+                            }
+                        }
+                    }
+                    else if (m100 == 1)
+                    {
+                        Shader.SetGlobalBuffer("_CS1BuildingLodInstances", (ComputeBuffer)null);
+                        draws = 0;
+                        for (int p = 0; p < prefabCount; p++)
+                        {
+                            perBuf[p].SetData(perStage[p]);
+                            perArgs[p].SetData(perArgsData[p]);
+                            perMats[p].SetBuffer("_CS1BuildingLodInstances", perBuf[p]);
+                            perMats[p].SetFloat("_CS1BldBaseInstance", 0f);
+                            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, perMats[p], _bigBounds, perArgs[p], 0, null, ShadowCastingMode.On, true, 0, _cam);
+                            draws++;
+                        }
+                    }
+                    else
+                    {
+                        draws = 0;
+                        // 60 small prefabs stay in vanilla Batch8 (0 GPU upload overhead)
+                        for (int p = 0; p < smallCount; p++)
+                        {
+                            int ch = counts[p];
+                            for (int k = 0; k < BuildingBatchCap; k++)
+                            {
+                                int src = offsets[p] + (k < ch ? k : 0);
+                                Vector4 pos = _bbBenchMatrices[src].GetColumn(3);
+                                _b16Loc[k] = new Vector4(pos.x, pos.y, pos.z, 0f);
+                                _b16Scl[k] = new Vector4(k < ch ? 0.65f : 0f, 0f, 0f, 0f);
+                                _b16Col[k] = _bbBenchColors[src % _bbBenchColors.Length];
+                            }
+                            _tmpMpb.Clear();
+                            _tmpMpb.SetVectorArray("_BatchLocations", _b16Loc);
+                            _tmpMpb.SetVectorArray("_BatchScales", _b16Scl);
+                            _tmpMpb.SetVectorArray("_BatchColors", _b16Col);
+                            Graphics.DrawMesh(_bbBatch8Mesh, Matrix4x4.identity, _bbBatchMat, 0, _cam, 0, _tmpMpb, ShadowCastingMode.On, true);
+                            draws++;
+                        }
+                        // 40 overflow prefabs share 1 StructuredBuffer + 1 ArgsBuffer (2 SetData + 1 global bind TOTAL!)
+                        sharedOvBuf.SetData(ovData);
+                        sharedArgsBuf.SetData(ovArgsData);
+                        Shader.SetGlobalBuffer("_CS1BuildingLodInstances", sharedOvBuf);
+                        int ovStart = offsets[smallCount];
+                        for (int p = smallCount; p < prefabCount; p++)
+                        {
+                            int b = p - smallCount;
+                            sharedMats[p].SetFloat("_CS1BldBaseInstance", (float)(offsets[p] - ovStart));
+                            Graphics.DrawMeshInstancedIndirect(_bbMesh, 0, sharedMats[p], _bigBounds, sharedArgsBuf, b * 20, null, ShadowCastingMode.On, true, 0, _cam);
+                            draws++;
+                        }
+                    }
+                    if (measure) sub.Stop();
+                    _cam.Render();
+                    if (measure) tot.Stop();
+                    yield return null;
+                }
+                row.submittedDraws = draws;
+                row.avgSubmitMs = sub.ElapsedTicks * 1000.0 / Stopwatch.Frequency / 60.0;
+                row.avgTotalMs = tot.ElapsedTicks * 1000.0 / Stopwatch.Frequency / 60.0;
+                _buildingBench.Add(row);
+            }
+            Shader.SetGlobalBuffer("_CS1BuildingLodInstances", (ComputeBuffer)null);
+            for (int p = 0; p < prefabCount; p++)
+            {
+                perMats[p].SetBuffer("_CS1BuildingLodInstances", (ComputeBuffer)null);
+                DestroyImmediate(perMats[p]);
+                DestroyImmediate(sharedMats[p]);
+            }
+            GL.Flush();
+            for (int p = 0; p < prefabCount; p++) { perBuf[p].Release(); perArgs[p].Release(); }
+            sharedInstBuf.Release();
+            sharedArgsBuf.Release();
+            sharedOvBuf.Release();
         }
         if (_bbMat != null)
         {
@@ -2007,6 +2240,7 @@ public class InstancingLabRunner : MonoBehaviour
         }
         if (_bbClassicMat != null) { DestroyImmediate(_bbClassicMat); _bbClassicMat = null; }
         if (_bbBatchMat != null) { DestroyImmediate(_bbBatchMat); _bbBatchMat = null; }
+        Shader.SetGlobalBuffer("_CS1BuildingLodInstances", (ComputeBuffer)null);
         Shader.SetGlobalTexture("_ObjectColorMap", (Texture)null);
         if (_tbNearDmiMat != null) { DestroyImmediate(_tbNearDmiMat); _tbNearDmiMat = null; }
         if (_matClassic != null) { DestroyImmediate(_matClassic); _matClassic = null; }

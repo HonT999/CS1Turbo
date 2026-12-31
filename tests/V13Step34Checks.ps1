@@ -254,7 +254,7 @@ $bliType = $relAsm.GetType('CS1Turbo.Optimizations.BuildingLodInstancer', $true)
 $hotNames = @(
     'BeginFrameStaging', 'EndRenderingPrefix', 'EndRenderingFinalizer',
     'UpdateNightFactorGlobal', 'ReplayUnflushedToVanilla', 'RenderLodPrefix',
-    'IsInfoModeNone', 'TryStageBatch', 'FlushLod', 'DrainRetiredBuffers'
+    'IsInfoModeNone', 'TryStageBatch', 'FindSlotFast', 'FlushLod', 'DrainRetiredBuffers'
 )
 $allocs = @()
 $bf = [Reflection.BindingFlags]'Public,NonPublic,Static'
@@ -333,7 +333,19 @@ for ($k = 0; $k -lt 4; $k++) {
 }
 if ([bool]$renderLodPre.Invoke($null, @($camA, $fakeInfo)) -ne $true) { throw 'Constructing batch (state.y < 999) must fall back to vanilla!' }
 
+# Single small batch (< VanillaBatchCap=8, slot.Count==0) must bypass to vanilla (overflow-only gate)
+$bliType.GetMethod('ConfigureForTest', $bf).Invoke($null, @($true, 1, $true, 0, $camA)) | Out-Null
+$fakeInfo.m_lodCount = 5
+if ([bool]$renderLodPre.Invoke($null, @($camA, $fakeInfo)) -ne $true) {
+    throw 'Single small batch (<8) with Count==0 must bypass to vanilla (return true)!'
+}
+$fbArgs = [object[]]@([long]0, [long]0, [long]0, [long]0, [long]0, [long]0, [long]0, [long]0, [long]0, [long]0, 0, 0)
+$bliType.GetMethod('SimulateFlushForTest', $bf).Invoke($null, [object[]]@(0, 0)) | Out-Null
+$bliType.GetMethod('GetFallbackTelemetrySnapshot', $bf).Invoke($null, $fbArgs) | Out-Null
+if ([long]$fbArgs[9] -ne 1) { throw "Expected below_threshold=1, got $($fbArgs[9])" }
+
 # 8-building overflow consolidation: 4*8 + 3 = 35 -> 1 batch, 4 overflows eliminated, m_lodCount reset to 0
+# (tail batch 3 MUST be intercepted because slot.Count > 0!)
 $bliType.GetMethod('ConfigureForTest', $bf).Invoke($null, @($true, 1, $true, 0, $camA)) | Out-Null
 foreach ($batchSz in @(8, 8, 8, 8, 3)) {
     $fakeInfo.m_lodCount = $batchSz

@@ -50,6 +50,7 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
         float _HasBuildingBase, _HasBuildingGlobals;
         float4 _FloorParams;
         float _CS1BldNightFactor; // Engine/lab global, 0 = day, 1 = night.
+        float _CS1BldBaseInstance; // Shared StructuredBuffer start index (DX11 SV_InstanceID starts at 0).
 
         struct appdata
         {
@@ -72,7 +73,9 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             float3 objectIndex : TEXCOORD6;
             float4 buildingColor : TEXCOORD7;
             float4 lightUV : TEXCOORD8;
-            SHADOW_COORDS(9)
+            #if defined(SHADOWS_SCREEN) || (defined(SHADOWS_DEPTH) && defined(SPOT)) || defined(SHADOWS_CUBE)
+                SHADOW_COORDS(9)
+            #endif
             UNITY_FOG_COORDS(10)
         };
 
@@ -95,11 +98,34 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             worldTangent = float4(SafeNormalize(mul(normalToWorld, v.tangent.xyz), float3(0, 0, 0)), v.tangent.w);
         }
 
+        // Lean PrePassBase vertex/fragment pipeline: zero _ObjectColorMap, _MainTex, damage, lightUV, shadow, or fog work.
+        struct v2fPrePass
+        {
+            float4 pos : SV_POSITION;
+            float2 uv : TEXCOORD0;
+            float3 worldNormal : TEXCOORD1;
+            float4 worldTangent : TEXCOORD2;
+            float localY : TEXCOORD3;
+        };
+
+        v2fPrePass vertPrePassBase(appdata v)
+        {
+            v2fPrePass o;
+            UNITY_INITIALIZE_OUTPUT(v2fPrePass, o);
+            BuildingLodInstance inst = _CS1BuildingLodInstances[v.instanceID + (uint)(_CS1BldBaseInstance + 0.5)];
+            float3 wPos;
+            TransformBuilding(v, inst, wPos, o.worldNormal, o.worldTangent);
+            o.pos = mul(UNITY_MATRIX_VP, float4(wPos, 1));
+            o.uv = v.uv;
+            o.localY = v.vertex.y;
+            return o;
+        }
+
         v2f vert(appdata v)
         {
             v2f o;
             UNITY_INITIALIZE_OUTPUT(v2f, o);
-            BuildingLodInstance inst = _CS1BuildingLodInstances[v.instanceID];
+            BuildingLodInstance inst = _CS1BuildingLodInstances[v.instanceID + (uint)(_CS1BldBaseInstance + 0.5)];
             TransformBuilding(v, inst, o.worldPos, o.worldNormal, o.worldTangent);
             o.pos = mul(UNITY_MATRIX_VP, float4(o.worldPos, 1));
             o.uv = v.uv;
@@ -140,8 +166,10 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
         void ClipBuilding(float2 uv, float localY)
         {
             // ACI R is inverted alpha. Missing ACI and the foundation are always opaque.
+            float2 uvDx = ddx(uv);
+            float2 uvDy = ddy(uv);
             if (_HasAciMap > 0.5 && localY > -0.01)
-                clip((1.0 - tex2D(_ACIMap, uv).r) - 0.5);
+                clip((1.0 - tex2Dgrad(_ACIMap, uv, uvDx, uvDy).r) - 0.5);
         }
 
         float BuildingHash(float3 p)
@@ -157,13 +185,16 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
                 float neon = saturate((illum - 0.04) / 0.435);
                 return texRgb * (neon * 2.0);
             }
-            // m_lodAciAtlas is DXT1 (5-bit B, step 0.0323): neutral 192/255 (0.753) quantizes to 23/31 or 24/31 (0.7742).
-            // Use smooth distance from 0.753 so neutral unlit walls stay completely dark even under DXT1 noise.
+            // m_lodAciAtlas is DXT1 (5-bit B, step 0.0323): neutral 192/255 (0.753) quantizes to 23/31 (0.742) or 24/31 (0.774).
+            // winDist <= 0.0213 stays strictly 0.000; smoothstep(0.048, 0.095) recovers genuine lit windows.
             if (illum < 0.502)
                 return half3(0, 0, 0);
             float winDist = abs(illum - 0.753);
-            float winStrength = smoothstep(0.065, 0.14, winDist);
+            float winStrength = smoothstep(0.048, 0.095, winDist);
             if (winStrength <= 0.001)
+                return half3(0, 0, 0);
+            [branch]
+            if (_CS1BldNightFactor <= 0.001)
                 return half3(0, 0, 0);
             float upperHeight = max(0.1, _FloorParams.z);
             float floorIdx = (i.localPos.y < _FloorParams.y) ? 0.0 :
@@ -174,11 +205,11 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             float winGroup = floor(illum * 24.0 + 0.5);
             float seed = BuildingHash(float3(i.objectIndex.xy * 4096.0, floorIdx));
             float randomOn = BuildingHash(float3(winGroup, floorIdx, seed * 31.0));
-            float on = step(randomOn, 0.72) * saturate(_CS1BldNightFactor) * aboveFirstFloor;
+            float on = step(randomOn, 0.78) * saturate(_CS1BldNightFactor) * aboveFirstFloor;
             half3 interior = half3(1.0, 0.78, 0.48);
             if (_HasBuildingGlobals > 0.5)
-                interior = tex2D(_BuildingLightColorPalette, float2(seed, 0.5)).rgb;
-            return max(texRgb, half3(0.50, 0.50, 0.50)) * interior * (on * winStrength * 1.55);
+                interior = tex2Dlod(_BuildingLightColorPalette, float4(seed, 0.5, 0.0, 0.0)).rgb;
+            return max(texRgb, half3(0.62, 0.62, 0.62)) * interior * (on * winStrength * 1.85);
         }
 
         struct BuildingSurface
@@ -200,25 +231,29 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             float hasNormal;
             s.normal = SafeNormalize(i.worldNormal, float3(0, 1, 0));
             s.emission = half3(0, 0, 0);
+            float2 baseUV = float2(i.localPos.x + i.localPos.z, i.localPos.y) * 0.25;
+            float2 baseDx = ddx(baseUV);
+            float2 baseDy = ddy(baseUV);
+            float2 uvDx = ddx(i.uv);
+            float2 uvDy = ddy(i.uv);
             if (isBase > 0.5)
             {
                 // Negative skirt UVs never reach the body atlas. Tile foundation in local space.
-                float2 baseUV = float2(i.localPos.x + i.localPos.z, i.localPos.y) * 0.25;
                 baseAlbedo = half3(0.36, 0.34, 0.30);
                 normalXY = float2(0.5, 0.5);
                 hasNormal = 0.0;
                 if (_HasBuildingBase > 0.5)
                 {
-                    baseAlbedo = tex2D(_BuildingBaseDiffuse, baseUV).rgb;
+                    baseAlbedo = tex2Dgrad(_BuildingBaseDiffuse, baseUV, baseDx, baseDy).rgb;
                     // Keep hasNormal = 0.0 to avoid UnpackNormal format mismatch on _BuildingBaseNormal.
                 }
                 s.spec = 0.08;
             }
             else
             {
-                half4 tex = tex2D(_MainTex, i.uv);
-                float4 xys = tex2D(_XYSMap, i.uv);
-                float4 aci = (_HasAciMap > 0.5) ? tex2D(_ACIMap, i.uv) : float4(0, 1, 0, 1);
+                half4 tex = tex2Dgrad(_MainTex, i.uv, uvDx, uvDy);
+                float4 xys = (_HasXysMap > 0.5) ? tex2Dgrad(_XYSMap, i.uv, uvDx, uvDy) : float4(0.5, 0.5, 0.85, 1.0);
+                float4 aci = (_HasAciMap > 0.5) ? tex2Dgrad(_ACIMap, i.uv, uvDx, uvDy) : float4(0, 1, 0, 1);
                 clip((1.0 - aci.r) - 0.5);
                 float colorMask = saturate(1.0 - aci.g);
                 baseAlbedo = lerp(tex.rgb, tex.rgb * i.buildingColor.rgb, colorMask);
@@ -228,21 +263,27 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
                 s.emission = BuildingEmission(tex.rgb, aci.b, i);
             }
             float2 damageUV = i.localPos.xz * 0.0625 + i.localPos.yy * 0.03125;
-            half3 burned = baseAlbedo * half3(0.22, 0.19, 0.16);
-            half3 abandoned = baseAlbedo * half3(0.60, 0.65, 0.53);
-            if (_HasBuildingGlobals > 0.5)
+            float2 damageDx = ddx(damageUV);
+            float2 damageDy = ddy(damageUV);
+            [branch]
+            if (i.state.x > 0.001 || i.state.z > 0.001)
             {
-                half3 bTex = tex2D(_BuildingBurnedDiffuse, damageUV).rgb;
-                half3 aTex = tex2D(_BuildingAbandonedDiffuse, damageUV).rgb;
-                baseAlbedo = lerp(baseAlbedo, baseAlbedo * aTex * 1.4, saturate(i.state.z) * 0.75);
-                baseAlbedo = lerp(baseAlbedo, bTex * 0.85, saturate(i.state.x) * 0.85);
+                half3 burned = baseAlbedo * half3(0.22, 0.19, 0.16);
+                half3 abandoned = baseAlbedo * half3(0.60, 0.65, 0.53);
+                if (_HasBuildingGlobals > 0.5)
+                {
+                    half3 bTex = tex2Dgrad(_BuildingBurnedDiffuse, damageUV, damageDx, damageDy).rgb;
+                    half3 aTex = tex2Dgrad(_BuildingAbandonedDiffuse, damageUV, damageDx, damageDy).rgb;
+                    baseAlbedo = lerp(baseAlbedo, baseAlbedo * aTex * 1.4, saturate(i.state.z) * 0.75);
+                    baseAlbedo = lerp(baseAlbedo, bTex * 0.85, saturate(i.state.x) * 0.85);
+                }
+                else
+                {
+                    baseAlbedo = lerp(baseAlbedo, abandoned, saturate(i.state.z));
+                    baseAlbedo = lerp(baseAlbedo, burned, saturate(i.state.x));
+                }
+                s.emission *= (1.0 - saturate(i.state.x)) * (1.0 - saturate(i.state.z));
             }
-            else
-            {
-                baseAlbedo = lerp(baseAlbedo, abandoned, saturate(i.state.z));
-                baseAlbedo = lerp(baseAlbedo, burned, saturate(i.state.x));
-            }
-            s.emission *= (1.0 - saturate(i.state.x)) * (1.0 - saturate(i.state.z));
             s.normal = ApplyXysNormal(s.normal, i.worldTangent, normalXY, hasNormal);
             s.diffuse = baseAlbedo * saturate(1.0 - s.spec * 0.85);
             s.specular = lerp(half3(1, 1, 1), baseAlbedo, 0.25) * (s.spec * 0.22);
@@ -256,14 +297,37 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             Name "PREPASSBASE"
             Tags { "LightMode"="PrePassBase" }
             CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
+            #pragma vertex vertPrePassBase
+            #pragma fragment fragPrePassBase
             #pragma target 4.5
             #pragma only_renderers d3d11
-            fixed4 frag(v2f i) : SV_Target
+            fixed4 fragPrePassBase(v2fPrePass i) : SV_Target
             {
-                BuildingSurface s = EvaluateBuilding(i);
-                return fixed4(s.normal * 0.5 + 0.5, s.smoothness);
+                float3 geoN = SafeNormalize(i.worldNormal, float3(0, 1, 0));
+                float spec = 0.08;
+                float2 normalXY = float2(0.5, 0.5);
+                float hasNormal = 0.0;
+                float2 uvDx = ddx(i.uv);
+                float2 uvDy = ddy(i.uv);
+                if (i.localY > -0.01)
+                {
+                    if (_HasAciMap > 0.5)
+                        clip((1.0 - tex2Dgrad(_ACIMap, i.uv, uvDx, uvDy).r) - 0.5);
+                    if (_HasXysMap > 0.5)
+                    {
+                        float4 xys = tex2Dgrad(_XYSMap, i.uv, uvDx, uvDy);
+                        spec = saturate(1.0 - xys.b);
+                        normalXY = xys.rg;
+                        hasNormal = 1.0;
+                    }
+                    else
+                    {
+                        spec = 0.15;
+                    }
+                }
+                float3 n = ApplyXysNormal(geoN, i.worldTangent, normalXY, hasNormal);
+                float sm = clamp(0.15 + spec * 0.75, 0.05, 0.92);
+                return fixed4(n * 0.5 + 0.5, sm);
             }
             ENDCG
         }
@@ -377,7 +441,7 @@ Shader "CS1Turbo/BuildingLodInstancedIndirect"
             {
                 v2fShadow o;
                 UNITY_INITIALIZE_OUTPUT(v2fShadow, o);
-                BuildingLodInstance inst = _CS1BuildingLodInstances[v.instanceID];
+                BuildingLodInstance inst = _CS1BuildingLodInstances[v.instanceID + (uint)(_CS1BldBaseInstance + 0.5)];
                 float3 wPos, wNrm;
                 float4 wTangent;
                 TransformBuilding(v, inst, wPos, wNrm, wTangent);
