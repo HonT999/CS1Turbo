@@ -127,10 +127,12 @@ Každá optimalizace musí samostatně projít všemi branami, jinak zůstane mi
 
 ---
 
-## 4. Aktuální stav vývoje `v1.3-rendering` (k 31. 12. 2026, tag `v1.3-124-integrated`)
+## 4. Aktuální stav vývoje `v1.3-rendering` (k 31. 12. 2026, tag `v1.3-verified`)
 
 > **Stabilní vydání nedotčena:** `v1.2.3 == 57ebacb...`, `main == v1.2.4 == 019d409...` (`v1.2.4-hotfix` worktree čistý na `7a602ba`). Živá `v1.2.3 RC` DLL (`693C373D...`) i savy (`66E63563...`) jsou nedotčeny. Všechny experimentální přepínače `v1.3` jsou **výchozí `false`**.
-> **Integrace `v1.2.4-hotfix` (`7a602ba`) dokončena:** Kategorie A (7 souborů byte-identických), Kategorie B (3-way merge `Config.cs`, `Mod.cs`, `TurboPanel.cs`, `build.ps1`, verze `1.3.0.0`), Kategorie C (ownership guardy v `BuildingPropsCache` a `SelectiveShadowCaster`). Offline matice **11/11 PASS**, nezávislá revize **`0 CRITICAL / 0 HIGH`**.
+> **Finální validace `v1.3` dokončena (`7f66a6c559e2`, `v1.3-verified`, podrobnosti viz [V13_FINAL_VALIDATION.md](V13_FINAL_VALIDATION.md)):** jednotný zero-compromise `MaximumQuality + CrispNordic` (`V124_BASE` vs `V13_FULL = TI+BPC+NLC+NNO+VLI+BLI, SSC=0`, single-launch, `GcGen0 = 1→1`, `GcGen2 = 1→1`):
+> - **Dense Center:** **`31.22 → 35.25 FPS (+4.03 / +12.9%)`**, **`GpuActive 22.32 → 19.49 ms (−12.7%)`**, **`MainCpuExec 17.52 → 11.24 ms (−35.8%)`**, **`RenderThread 11.694 → 3.313 ms (−71.7%)`**, **`RealSubmissions 1,788 → 1,268 (−29.1%)`**, `Low1 +15.1%`, `Low01 +75.2%`, `Over33 277 → 86 (−69.0%)`.
+> - **Outskirts:** **`64.24 → 66.40 FPS (+2.16 / +3.4%)`**, **`GpuActive 10.76 → 10.37 ms (−3.6%)`**, **`RealSubmissions 594 → 459 (−22.7%)`** *(tail `P99/P99.9` z vanilla `RenderGroup.Render(Cam)` rebuild špiček `25.2–35.0 ms`, viz `v1.4.3`)*.
 
 ### 4.1 Dokončené etapy a naměřené výsledky
 
@@ -168,9 +170,9 @@ Hardware: Ryzen 5 3600 | RX 6500 XT 4 GB (PCIe 3.0 ×4) | 32 GB RAM | 1080p / 14
 1. **Krok 3.3 — `VehicleLodInstancer`:** **DONE & VERIFIED (`v1.3-step33-ab-verified`, `003c9ac8bcb5`)**. `GpuActive` stažen z `19.40 → 18.73 ms` (`−0.67 ms`), RenderThread `−44.4%`, `VehRealSubmissions −38.3%`, `46` eliminovaných overflowů.
 2. **Krok 3.4 — `BuildingLodInstancer` (Step 3.4e Option B refactor):** **DONE & VERIFIED (`v1.3-step34-ab-verified`, `132c8638555f`)**. **`37.76 → 38.98 FPS (+3.2%)`**, **`GpuActive 17.99 → 17.61 ms`**, `35` batchů (`25.03` inst/batch), `DAY 1.009× / 1.002×`, `NIGHT 1.007× / 0.995×`, `BRIGHT >=160 cov=1.076`.
    - Následující krok: integrace `v1.2.4-hotfix` (`main` `019d409` / `7a602ba`, `docs/V1_3_INTEGRATION_PLAN.md`) a sjednocená referenční baseline `v1.2.4` vs `v1.3` (`scripts/BenchV13Final130.ps1`).
-3. **Krok 3.5 — Sloučení `v1.2.4-hotfix` & Sjednocená finální validace `v1.2.4` vs `v1.3`:**
-   - **Sloučení `v1.2.4-hotfix`:** **DONE** (tag `v1.3-124-integrated`, `build/clean-130/off/CS1Turbo.dll` `1.3.0.0`, `307,200 B`).
-   - **Finální benchmark:** single-launch **`scripts/BenchV13Final130.ps1 -Run -CaptureScreenshots`** porovnává novou sjednocenou `v1.2.4` baseline (zero-compromise `MaximumQuality + CrispNordic`, všechny `v1.3` opt-in OFF) proti plnému ověřenému stacku `v1.3` (`TI + BPC + NLC + NNO + VLI + BLI, SSC=0`) na **Dense Center + Outskirts** včetně frozen-tick Day/Night PNG, GC-separated i nefiltrovaných metrik a VRAM. *(Pozn.: staré `v1.2.3 MaximumQuality` nelze bez korekce přímo porovnávat s novým zero-compromise `v1.2.4/v1.3 MaximumQuality`.)*
+3. **Krok 3.5 — Sloučení `v1.2.4-hotfix` & Sjednocená finální validace `v1.2.4` vs `v1.3`:** **DONE & VERIFIED (`v1.3-verified`, `7f66a6c559e2`)**.
+   - **Sloučení `v1.2.4-hotfix`:** **DONE** (`cdee7aa`, tag `v1.3-124-integrated`, `build/clean-130/off/CS1Turbo.dll` `1.3.0.0`, `307,200 B`).
+   - **Finální benchmark:** **`7f66a6c559e2` (`VALID`)** — Dense Center **`31.22 → 35.25 FPS (+12.9%)`, `GpuActive −12.7%`, `RealSubmissions −29.1%`**, Outskirts **`64.24 → 66.40 FPS (+3.4%)`, `GpuActive −3.6%`, `RealSubmissions −22.7%`**, day/night `VisualDiff` vizuálně čistý (`DC day=3.45 / night=1.89`, `OUT day=5.60 / night=1.55` z 1,432 LOD tree billboardů). Detailní záznam: [V13_FINAL_VALIDATION.md](V13_FINAL_VALIDATION.md).
 
 ---
 
