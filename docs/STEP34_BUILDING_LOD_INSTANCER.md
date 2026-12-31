@@ -1,7 +1,7 @@
 # CS1 Turbo v1.3 — Step 3.4: `BuildingLodInstancer`
 
-**Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`; Step 3.4e base: `7d1e0f8`)  
-**Status:** **`READY FOR FINAL A/B` (opt-in experimental OFF)** — Step 3.4e Option B refactor completed & lab-verified (`shared_buffer_offset = 0.0000%`, 100-prefab RX 6500 XT bench, DXT1-safe night bright-window fix, 6/6 offline suites PASS). If the final single-launch A/B does not deliver convincing net gain without regressions, keep `HOLD/OFF` and proceed to Phase 4.  
+**Branch:** `v1.3-rendering` (base checkpoint: `31d0aa8`, tag `v1.3-step33-ab-verified`; Step 3.4e refactor: `fb319de`)  
+**Status:** **`PASS` (opt-in experimental OFF)** — final single-launch locked-camera A/B (`132c8638555f`, bundle `11,763 B` / `B4B91F97...`) verified **+3.2% FPS (`37.76 → 38.98`)**, **`GpuActive 17.99 → 17.61 ms (−2.1%, sub-18 ms achieved!)`**, `BldRealSubmissions 397 → 305 (−23.2%)`, `avg 25.03 insts/batch`, and clean day/night visual parity (`DAY 1.009× / 1.002×`, `NIGHT 1.007× / 0.995×`, `BRIGHT >=160 cov=1.076`).  
 **Default:** **OFF** (`EnableBuildingLodInstancer = false`), opt-in experimental toggle, reset on `ApplyProfile` / `ApplyVisualPreset` / `SafeMode` / `FullRollbackToVanilla`.
 
 ---
@@ -103,7 +103,8 @@
 |---|---|---|---|---|---|---|---|
 | `TreeInstancer` | `2,803` | `15` | **`187`** | `−255 (−94.4%)` | **`−1.76 ms`** | **`+8.4%`** | **PASS** |
 | `VehicleLodInstancer` | `930` | `34` | **`27.4`** | `−41 (−38.3%)` | **`−0.67 ms`** | **`+3.9%`** | **PASS** |
-| `BuildingLodInstancer` | `1,037` | `100` | **`10.4`** | `−91 (−22.9%)` | **`+0.52 ms`** | **`−2.8%`** | **HOLD** |
+| `BuildingLodInstancer` (3.4e) | **`876`** | **`35`** | **`25.03`** | **`−92 (−23.2%)`** | **`−0.38 ms`** | **`+3.2%`** | **`PASS`** |
+| `BuildingLodInstancer` (pre-refactor) | `1,037` | `100` | `10.4` | `−91 (−22.9%)` | `+0.52 ms` | `−2.8%` | `HOLD` (superseded) |
 
 - **Root cause:** With `~10.4` buildings/prefab across `100` prefabs, `BuildingLodInstancer` performs **`200` `ComputeBuffer.SetData` uploads/frame** (vertex + indirect args per prefab, Unity 5.6 lacks partial `SetData`) plus `100` indirect shader binds and full `EvaluateBuilding` inside `PREPASSBASE` (where only normal + smoothness are needed) — outweighing the `91` saved draw calls.
 - **If revisited later (3 levers):**
@@ -159,3 +160,20 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\BenchBui
   - Resolved after review: branch-nested `tex2D` → `tex2Dgrad`/`tex2Dlod`, removed unused `EvaluateBuildingPrePass`, plus `SHADOW_COORDS(9)` guard fixing `SHADOWS_DEPTH`.
   - `LOW` (optional follow-up): cold-path `dstMat` leak on exception in `RegisterPrefabCold`; `PSObject.Properties` guards on `flush_errors`/`overflows_eliminated` in `SmokeBuildingLodInstancer130.ps1`.
   - `INFO`: overflow-only gate runs before `_rejectedPrefabs` scan (minor telemetry skew); Unity 5.6 full-buffer `SetData` uploads up to allocated capacity (`1.57 MB` if grown to `16,384`).
+
+### Live Final A/B Results (`132c8638555f`, 30 s 1× Dense Center, bundle `B4B91F97...`, commit `fb319de`)
+- **Verdict:** **`PASS` (opt-in experimental OFF)** — Option B overflow-only shared-buffer refactor reversed the pre-refactor `−2.8%` regression into a clean **`+3.2%` FPS** win, pushed **`GpuActive` below `18.0 ms` (`17.61 ms`)**, and restored full night bright-window parity.
+- **Unfiltered metrics (`BASE = TI+BPC+NLC+NNO+VLI, SSC=0, BLI=0` vs `+BLI`):**
+  - `FPS`: **`37.76 → 38.98` (`+1.22`, `+3.2%`)** | `FrameTime`: `26.48 → 25.66 ms` (`−0.82 ms`, `−3.1%`) | `P50`: `25.82 → 25.00 ms` (`−3.2%`)
+  - `P99`: `34.80 → 35.54 ms` (`+0.74 ms`, `+2.1%`) | `P99.9`: `42.63 → 39.20 ms` (`−3.43 ms`, `−8.0%`) | `Low1`: `21.21 → 21.51` (`+1.4%`) | `Low01`: `9.93 → 10.42` (`+4.9%`) | `Over33`: `20 → 29`
+  - `GpuActive`: **`17.99 → 17.61 ms` (`−0.38 ms`, `−2.1%`)** | `GpuSpan`: `26.36 → 25.54 ms` | `GpuBubble`: `8.38 → 7.93 ms` (`−5.4%`) | `PresentApi`: `0.77 → 0.78 ms`
+  - `MainCpuCycles`: `94.13M → 91.19M` (`−3.1%`) | `MainCpuExec`: `6.31 → 6.53 ms` (`+3.5%`) | `MainWait`: `20.28 → 19.19 ms` (`−5.4%`) | `OsNonMainCpu`: `22.16 → 21.81 ms` (`−1.6%`)
+  - `Camera.main`: **`6.8147 → 6.2442 ms` (`−8.4%`)** | `BuildingMgrEnd`: `3.7207 → 3.6355 ms` (`−2.3%`)
+  - **OS Threads:** `tid 14228` `14.855 → 13.929 ms`, `tid 21616 (main)` `6.313 → 6.573 ms`, `tid 28664` `2.655 → 3.075 ms`.
+  - **Submissions & shared-buffer overflow-only telemetry:** `BldRealSubmissions 397 → 305 (−92, −23.2%)` | `RealSubmissions 1,281 → 1,193 (−88, −6.9%)` | `lod_batches = 35` (`avg = 25.03` insts/batch, up from `10.4`) | `lod_instances = 876` | `shared_buffer_capacity = 1024` | `below_threshold = 73` | `overflows_eliminated = 96` | `fallbacks = 78` (`below_threshold=73, constructing=4, prefab_rejected=1, capacity/exc/replay=0`) | `flush_errors = 0` | `tripped = false`
+  - **VRAM:** `AdapterDed 3844.4 → 3849.3 MB` | `CitiesLocal 2110.2 → 2115.4 MB` | `CitiesEvicted 290.9 → 290.2 MB` | `CitiesShared 50.8 → 51.0 MB` | `CitiesCopyMaxPct = 0%`
+- **GC-separated metrics:** `FpsNoGc`: **`37.93 → 39.14` (`+1.21`, `+3.2%`)** | `GcGen0Delta`: `1 → 1` (symmetric!) | `TopSpikeMs`: `160.96 → 152.80 ms` (`−5.1%`)
+- **Visual audit PASS:** `DC VisualDiff(day=2.2093, night=1.2909)`. Quantitative LOD-band audit (`x=5%..95%, y=12%..58%`):
+  - `DAY_LOD`: `MAD = 2.302` | `Shaded 46.1 → 46.5 (1.009×)` | `Lit 128.2 → 128.4 (1.002×)`
+  - `NIGHT_LOD`: `MAD = 1.235` | `Shaded 45.1 → 45.4 (1.007×)` | `Lit 149.6 → 148.9 (0.995×)`
+  - `NIGHT_LIT (>=95)`: `OFF=12,141 (mean=149.6)` vs `ON=12,732 (mean=149.6, cov=1.049)` | **`BRIGHT (>=160)`: `OFF=4,403` vs `ON=4,738` (`cov=1.076`, fully recovered from `0.695`)**
