@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using CS1Turbo.Collections;
 using UnityEngine;
 
 namespace CS1Turbo.Optimizations
@@ -68,7 +69,7 @@ namespace CS1Turbo.Optimizations
 
         // Cached vanilla PostFX enabled state (track ONLY components Turbo disabled)
         private readonly Dictionary<MonoBehaviour, bool> _origPostFxState = new Dictionary<MonoBehaviour, bool>();
-        private readonly List<MonoBehaviour> _disabledPostFx = new List<MonoBehaviour>();
+        private readonly TurboFastList<MonoBehaviour> _disabledPostFx = new TurboFastList<MonoBehaviour>();
 
         // Cached vanilla Prefab LOD distances (restorable at any time)
         private bool _prefabsCaptured = false;

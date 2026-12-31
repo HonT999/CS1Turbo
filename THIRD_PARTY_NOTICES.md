@@ -60,6 +60,12 @@ This mod bundles, adapts, or interacts with the following third-party open-sourc
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
 
+## TransferManagerCE (`Source/TransferManagerCE 3.0/Common/FastList.cs`)
+- **Author:** pcfantasy (TransferManagerCE); original gist by Yuri Tikhomirov @ VRARLab
+- **License:** MIT License (`Copyright (c) 2019 pcfantasy`; original gist `(c) 2015 Yuri Tikhomirov @ VRARLab`)
+- **Repository:** https://github.com/Sleepy334/TransferManagerCE (commit `cbcbdb0`)
+- **Usage:** CS1 Turbo's `src/Collections/TurboFastList.cs` adapts `FastList<T>` (cached reference-type enumerator avoiding Mono 2.x `List<T>.Enumerator` boxing in single-thread `foreach` loops, with C# 3.0 compatibility and safe nested-iteration fallback).
+
 ## MultiCoreSimulationBoost (Clean-Room Compatibility Notice)
 - **Author:** NerdTV4K
 - **License:** Source-Available, All Rights Reserved (no source code copied or redistributed).

@@ -96,7 +96,53 @@ namespace CS1Turbo.Diagnostics
         private static readonly int[] _stackZone = new int[MaxDepth];
         private static readonly long[] _stackStartTicks = new long[MaxDepth];
         private static readonly long[] _stackChildTicks = new long[MaxDepth];
+        private static readonly bool[] _stackTrackAlloc = new bool[MaxDepth];
+        private static readonly long[] _stackStartHeap = new long[MaxDepth];
+        private static readonly long[] _stackChildAlloc = new long[MaxDepth];
         private static int _stackDepth = 0;
+
+        // Per-zone allocation tracking (coarse zones only to keep GetTotalMemory overhead minimal)
+        private static readonly bool[] ZoneTrackAlloc = BuildZoneTrackAllocMask();
+        private static readonly long[] _curFrameInclAlloc = new long[ZoneCount];
+        private static readonly long[] _curFrameExclAlloc = new long[ZoneCount];
+        private static readonly long[] _sumInclAlloc = new long[ZoneCount];
+        private static readonly long[] _sumExclAlloc = new long[ZoneCount];
+        private static long _lastFrameHeapBytes = 0;
+        private static long _totalPositiveAllocBytes = 0;
+        private static long _totalRenderAllocBytes = 0;
+        private static int _gcPauseFrames = 0;
+        private static float _maxGcFrameMs = 0f;
+        private static readonly float[] _gcPauseMs = new float[32];
+        private static int _gcPauseCount = 0;
+
+        private static bool[] BuildZoneTrackAllocMask()
+        {
+            bool[] mask = new bool[ZoneCount];
+            mask[(int)ZoneId.RenderManager_LateUpdate] = true;
+            mask[(int)ZoneId.RenderGroup_RenderCam] = true;
+            mask[(int)ZoneId.RenderGroup_RenderMask] = true;
+            mask[(int)ZoneId.MegaRenderGroup_Render] = true;
+            mask[(int)ZoneId.BuildingManager_EndRendering] = true;
+            mask[(int)ZoneId.TreeManager_BeginRendering] = true;
+            mask[(int)ZoneId.TreeManager_EndRendering] = true;
+            mask[(int)ZoneId.TreeManager_OnPostRender] = true;
+            mask[(int)ZoneId.PropManager_EndRendering] = true;
+            mask[(int)ZoneId.NetManager_EndRendering] = true;
+            mask[(int)ZoneId.VehicleManager_EndRendering] = true;
+            mask[(int)ZoneId.CitizenManager_EndRendering] = true;
+            mask[(int)ZoneId.TerrainManager_EndRendering] = true;
+            mask[(int)ZoneId.LightSystem_EndRendering] = true;
+            mask[(int)ZoneId.UIView_LateUpdate] = true;
+            mask[(int)ZoneId.UIView_Render] = true;
+            mask[(int)ZoneId.CameraMain_Render] = true;
+            mask[(int)ZoneId.NetManager_EndOverlay] = true;
+            return mask;
+        }
+
+        private static long _startUiGcShaderHits;
+        private static long _startUiGcEmptyRel;
+        private static long _startUiGcTriReuses;
+        private static long _startUiGcTriFallbacks;
 
         // Per-frame zone accumulators (reset with Array.Clear, 0 alloc)
         private static readonly long[] _curFrameInclTicks = new long[ZoneCount];
@@ -911,6 +957,16 @@ namespace CS1Turbo.Diagnostics
             _stackZone[d] = zoneId;
             _stackChildTicks[d] = 0L;
             _stackStartTicks[d] = Stopwatch.GetTimestamp();
+            if (ZoneTrackAlloc[zoneId])
+            {
+                _stackTrackAlloc[d] = true;
+                _stackStartHeap[d] = GC.GetTotalMemory(false);
+                _stackChildAlloc[d] = 0L;
+            }
+            else
+            {
+                _stackTrackAlloc[d] = false;
+            }
             _stackDepth = d + 1;
         }
 
@@ -941,6 +997,24 @@ namespace CS1Turbo.Diagnostics
             if (topIdx > 0)
             {
                 _stackChildTicks[topIdx - 1] += elapsed;
+            }
+            if (_stackTrackAlloc[topIdx])
+            {
+                long curHeap = GC.GetTotalMemory(false);
+                long alloc = curHeap - _stackStartHeap[topIdx];
+                if (alloc < 0L) alloc = 0L;
+                long childAlloc = _stackChildAlloc[topIdx];
+                long exclAlloc = alloc > childAlloc ? (alloc - childAlloc) : 0L;
+                _curFrameInclAlloc[zoneId] += alloc;
+                _curFrameExclAlloc[zoneId] += exclAlloc;
+                for (int p = topIdx - 1; p >= 0; p--)
+                {
+                    if (_stackTrackAlloc[p])
+                    {
+                        _stackChildAlloc[p] += alloc;
+                        break;
+                    }
+                }
             }
             _curFrameInclTicks[zoneId] += elapsed;
             _curFrameExclTicks[zoneId] += excl;
@@ -1235,9 +1309,24 @@ namespace CS1Turbo.Diagnostics
                 _lastFrameGc0 = curGc0;
                 _lastFrameGc2 = curGc2;
 
+                long curHeap = GC.GetTotalMemory(false);
+                if (curHeap > _lastFrameHeapBytes && _lastFrameHeapBytes > 0L)
+                    _totalPositiveAllocBytes += (curHeap - _lastFrameHeapBytes);
+                _lastFrameHeapBytes = curHeap;
+
                 int sampleIdx = _capturedFrames;
                 double tickToMs = 1000.0 / Stopwatch.Frequency;
                 float wallMs = (float)((now - _curFrameStartTicks) * tickToMs);
+                if (dGc0 > 0 || dGc2 > 0)
+                {
+                    _gcPauseFrames++;
+                    if (wallMs > _maxGcFrameMs) _maxGcFrameMs = wallMs;
+                    if (_gcPauseCount < _gcPauseMs.Length)
+                    {
+                        _gcPauseMs[_gcPauseCount] = wallMs;
+                        _gcPauseCount++;
+                    }
+                }
                 if (sampleIdx < MaxSamples)
                 {
                     _frameWallSamples[sampleIdx] = wallMs;
@@ -1252,6 +1341,14 @@ namespace CS1Turbo.Diagnostics
                     _sumInclTicks[z] += incl;
                     _sumExclTicks[z] += excl;
                     _sumCalls[z] += _curFrameCalls[z];
+                    if (ZoneTrackAlloc[z])
+                    {
+                        long inclA = _curFrameInclAlloc[z];
+                        long exclA = _curFrameExclAlloc[z];
+                        _sumInclAlloc[z] += inclA;
+                        _sumExclAlloc[z] += exclA;
+                        _totalRenderAllocBytes += exclA;
+                    }
                     if (incl > _maxFrameInclTicks[z]) _maxFrameInclTicks[z] = incl;
                     if (excl > _maxFrameExclTicks[z]) _maxFrameExclTicks[z] = excl;
                     frameSumExclTicks += excl;
@@ -1270,6 +1367,8 @@ namespace CS1Turbo.Diagnostics
                 Array.Clear(_curFrameInclTicks, 0, ZoneCount);
                 Array.Clear(_curFrameExclTicks, 0, ZoneCount);
                 Array.Clear(_curFrameCalls, 0, ZoneCount);
+                Array.Clear(_curFrameInclAlloc, 0, ZoneCount);
+                Array.Clear(_curFrameExclAlloc, 0, ZoneCount);
                 _frameGen++;
                 if (_frameGen <= 0)
                 {
@@ -1476,6 +1575,23 @@ namespace CS1Turbo.Diagnostics
             _lastFrameGc0 = _startGc0;
             _lastFrameGc2 = _startGc2;
             _startHeapBytes = GC.GetTotalMemory(false);
+            _lastFrameHeapBytes = _startHeapBytes;
+            _totalPositiveAllocBytes = 0;
+            _totalRenderAllocBytes = 0;
+            _gcPauseFrames = 0;
+            _maxGcFrameMs = 0f;
+            _gcPauseCount = 0;
+            Array.Clear(_stackTrackAlloc, 0, MaxDepth);
+            Array.Clear(_stackStartHeap, 0, MaxDepth);
+            Array.Clear(_stackChildAlloc, 0, MaxDepth);
+            Array.Clear(_curFrameInclAlloc, 0, ZoneCount);
+            Array.Clear(_curFrameExclAlloc, 0, ZoneCount);
+            Array.Clear(_sumInclAlloc, 0, ZoneCount);
+            Array.Clear(_sumExclAlloc, 0, ZoneCount);
+            Array.Clear(_gcPauseMs, 0, _gcPauseMs.Length);
+            bool ugEn, ugPat, ugRep, ugZero;
+            UiGcOptimizer.GetStatsSnapshot(out ugEn, out ugPat, out ugRep, out ugZero,
+                out _startUiGcShaderHits, out _startUiGcEmptyRel, out _startUiGcTriReuses, out _startUiGcTriFallbacks);
             _startBpcHits = BuildingPropsCache.CacheHits;
             _startBpcMisses = BuildingPropsCache.CacheMisses;
             _startBpcEvictions = BuildingPropsCache.Evictions;
@@ -1727,6 +1843,10 @@ namespace CS1Turbo.Diagnostics
             WriteBuildingLodInstancerJson(json, ci);
             json.AppendLine(",");
             WriteBuildingDuplicateLodCullJson(json, ci);
+            json.AppendLine(",");
+            WriteAllocDiagnosticsJson(json, ci, frames, totalWallMs);
+            json.AppendLine(",");
+            WriteUiGcOptimizerJson(json, ci);
             json.AppendLine(",");
             WriteNetOptJson(json, ci);
             WriteSelectiveShadowCasterJson(json, ci);
@@ -2164,6 +2284,7 @@ namespace CS1Turbo.Diagnostics
                 int vli = cfg.EnableVehicleLodInstancer ? 1 : 0;
                 int bli = cfg.EnableBuildingLodInstancer ? 1 : 0;
                 int bdlc = cfg.EnableBuildingDuplicateLodCull ? 1 : 0;
+                int uigc = cfg.EnableUiGcReduction ? 1 : 0;
                 string[] parts = args.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -2181,6 +2302,7 @@ namespace CS1Turbo.Diagnostics
                     else if (k == "VLI") vli = (v != 0) ? 1 : 0;
                     else if (k == "BLI") bli = (v != 0) ? 1 : 0;
                     else if (k == "BDLC") bdlc = (v != 0) ? 1 : 0;
+                    else if (k == "UIGC") uigc = (v != 0) ? 1 : 0;
                 }
 
                 // In-memory only (never persists to CS1Turbo_Config.xml)
@@ -2194,6 +2316,7 @@ namespace CS1Turbo.Diagnostics
                 cfg.EnableVehicleLodInstancer = (vli != 0);
                 cfg.EnableBuildingLodInstancer = (bli != 0);
                 cfg.EnableBuildingDuplicateLodCull = (bdlc != 0);
+                cfg.EnableUiGcReduction = (uigc != 0);
 
                 if (CS1TurboRuntime.HarmonyInstance != null && !CS1TurboRuntime.SafeModeActive)
                 {
@@ -2213,6 +2336,8 @@ namespace CS1Turbo.Diagnostics
                         BuildingLodInstancer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                     if (cfg.EnableBuildingDuplicateLodCull && !BuildingDuplicateLodCull.IsPatched)
                         BuildingDuplicateLodCull.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
+                    if (cfg.EnableUiGcReduction && !UiGcOptimizer.IsPatched)
+                        UiGcOptimizer.InstallPatches(CS1TurboRuntime.HarmonyInstance, cfg);
                 }
                 BuildingPropsCache.UpdateConfig(cfg);
                 TreeInstancer.UpdateConfig(cfg);
@@ -2222,6 +2347,7 @@ namespace CS1Turbo.Diagnostics
                 VehicleLodInstancer.UpdateConfig(cfg);
                 BuildingLodInstancer.UpdateConfig(cfg);
                 BuildingDuplicateLodCull.UpdateConfig(cfg);
+                UiGcOptimizer.UpdateConfig(cfg);
 
                 string status = "OPT_SET BPC=" + bpc +
                     " TI=" + ti +
@@ -2232,6 +2358,7 @@ namespace CS1Turbo.Diagnostics
                     " VLI=" + vli +
                     " BLI=" + bli +
                     " BDLC=" + bdlc +
+                    " UIGC=" + uigc +
                     " BPC_PATCHED=" + (BuildingPropsCache.IsPatched ? "1" : "0") +
                     " TI_PATCHED=" + (TreeInstancer.IsPatched ? "1" : "0") +
                     " SSC_PATCHED=" + (SelectiveShadowCaster.IsPatched ? "1" : "0") +
@@ -2240,6 +2367,7 @@ namespace CS1Turbo.Diagnostics
                     " VLI_PATCHED=" + (VehicleLodInstancer.IsPatched ? "1" : "0") +
                     " BLI_PATCHED=" + (BuildingLodInstancer.IsPatched ? "1" : "0") +
                     " BDLC_PATCHED=" + (BuildingDuplicateLodCull.IsPatched ? "1" : "0") +
+                    " UIGC_PATCHED=" + (UiGcOptimizer.IsPatched ? "1" : "0") +
                     " TI_BACKEND=" + TreeInstancer.ActiveBackendName +
                     " VLI_BACKEND=" + VehicleLodInstancer.ActiveBackendName +
                     " BLI_BACKEND=" + BuildingLodInstancer.ActiveBackendName;
@@ -2405,6 +2533,90 @@ namespace CS1Turbo.Diagnostics
             json.AppendLine("    \"skipped_total\": " + skippedTotal + ",");
             json.AppendLine("    \"errors\": " + errors + ",");
             json.AppendLine("    \"status\": \"" + safeStatus + "\"");
+            json.AppendLine("  }");
+        }
+
+        private static void WriteAllocDiagnosticsJson(StringBuilder json, CultureInfo ci, int frames, double totalWallMs)
+        {
+            double wallSec = totalWallMs > 0.0 ? (totalWallMs / 1000.0) : 0.0;
+            double totalAllocMb = _totalPositiveAllocBytes / (1024.0 * 1024.0);
+            double allocKbS = wallSec > 0.0 ? ((_totalPositiveAllocBytes / 1024.0) / wallSec) : 0.0;
+            long nonRenderBytes = _totalPositiveAllocBytes - _totalRenderAllocBytes;
+            if (nonRenderBytes < 0L) nonRenderBytes = 0L;
+            double nonRenderKbS = wallSec > 0.0 ? ((nonRenderBytes / 1024.0) / wallSec) : 0.0;
+            bool watchIt = CS1TurboRuntime.GpuOpt != null && CS1TurboRuntime.GpuOpt.CompatDetection != null &&
+                CS1TurboRuntime.GpuOpt.CompatDetection.WatchItDetected;
+
+            json.AppendLine("  \"alloc_diagnostics\": {");
+            json.AppendLine("    \"total_positive_alloc_mb\": " + totalAllocMb.ToString("F2", ci) + ",");
+            json.AppendLine("    \"alloc_kb_s\": " + allocKbS.ToString("F1", ci) + ",");
+            json.AppendLine("    \"non_render_alloc_kb_s\": " + nonRenderKbS.ToString("F1", ci) + ",");
+            json.AppendLine("    \"gc_frames_count\": " + _gcPauseFrames + ",");
+            json.AppendLine("    \"max_gc_frame_ms\": " + _maxGcFrameMs.ToString("F2", ci) + ",");
+            json.Append("    \"gc_pause_ms_list\": [");
+            for (int i = 0; i < _gcPauseCount; i++)
+            {
+                if (i > 0) json.Append(",");
+                json.Append(_gcPauseMs[i].ToString("F1", ci));
+            }
+            json.AppendLine("],");
+            json.AppendLine("    \"watch_it_detected\": " + (watchIt ? "true" : "false") + ",");
+
+            // Top 10 tracked zones sorted descending by exclusive allocation bytes
+            int[] order = new int[ZoneCount];
+            int count = 0;
+            for (int z = 0; z < ZoneCount; z++)
+            {
+                if (!ZoneTrackAlloc[z]) continue;
+                order[count++] = z;
+            }
+            for (int i = 0; i < count - 1; i++)
+            {
+                int best = i;
+                for (int j = i + 1; j < count; j++)
+                {
+                    if (_sumExclAlloc[order[j]] > _sumExclAlloc[order[best]]) best = j;
+                }
+                if (best != i)
+                {
+                    int tmp = order[i];
+                    order[i] = order[best];
+                    order[best] = tmp;
+                }
+            }
+            int limit = count < 10 ? count : 10;
+            json.AppendLine("    \"top_alloc_zones\": [");
+            for (int i = 0; i < limit; i++)
+            {
+                int zid = order[i];
+                double exclKbS = wallSec > 0.0 ? ((_sumExclAlloc[zid] / 1024.0) / wallSec) : 0.0;
+                double inclKbS = wallSec > 0.0 ? ((_sumInclAlloc[zid] / 1024.0) / wallSec) : 0.0;
+                double exclBFrame = frames > 0 ? ((double)_sumExclAlloc[zid] / frames) : 0.0;
+                string comma = (i < limit - 1) ? "," : "";
+                json.AppendLine("      {\"zone\":\"" + ZoneNames[zid] + "\"" +
+                    ",\"excl_kb_s\":" + exclKbS.ToString("F1", ci) +
+                    ",\"incl_kb_s\":" + inclKbS.ToString("F1", ci) +
+                    ",\"excl_bytes_frame\":" + exclBFrame.ToString("F1", ci) + "}" + comma);
+            }
+            json.AppendLine("    ]");
+            json.AppendLine("  }");
+        }
+
+        private static void WriteUiGcOptimizerJson(StringBuilder json, CultureInfo ci)
+        {
+            bool enabled, patched, renderRep, zeroAllocSetter;
+            long shHits, empRel, triReuse, triFb;
+            UiGcOptimizer.GetStatsSnapshot(out enabled, out patched, out renderRep, out zeroAllocSetter,
+                out shHits, out empRel, out triReuse, out triFb);
+            json.AppendLine("  \"ui_gc_optimizer\": {");
+            json.AppendLine("    \"enabled\": " + (enabled ? "true" : "false") + ",");
+            json.AppendLine("    \"patched\": " + (patched ? "true" : "false") + ",");
+            json.AppendLine("    \"render_replaced\": " + (renderRep ? "true" : "false") + ",");
+            json.AppendLine("    \"zero_alloc_list_setter\": " + (zeroAllocSetter ? "true" : "false") + ",");
+            json.AppendLine("    \"shader_equal_hits_delta\": " + (shHits - _startUiGcShaderHits) + ",");
+            json.AppendLine("    \"empty_buffers_released_delta\": " + (empRel - _startUiGcEmptyRel) + ",");
+            json.AppendLine("    \"tri_buffer_reuses_delta\": " + (triReuse - _startUiGcTriReuses) + ",");
+            json.AppendLine("    \"tri_buffer_fallbacks_delta\": " + (triFb - _startUiGcTriFallbacks));
             json.AppendLine("  }");
         }
 

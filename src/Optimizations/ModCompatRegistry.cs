@@ -21,12 +21,15 @@ namespace CS1Turbo.Optimizations
         public bool FpsBoosterDetected;
         public bool MoreFpsDetected;
         public bool McsbDetected;
+        // Informational GC churn hint only — not part of AnyDetected() or external ownership.
+        public bool WatchItDetected;
 
         public void Reset()
         {
             RenderItDetected = RenderItPlusDetected = VisibilityControlDetected = PropControlDetected = false;
             UlodDetected = DynamicResModDetected = ThemeMixerDetected = LightAndShadeDetected = false;
             OtherLightingModDetected = AcmeDetected = FpsBoosterDetected = MoreFpsDetected = McsbDetected = false;
+            WatchItDetected = false;
         }
 
         public bool AnyDetected()
@@ -97,6 +100,8 @@ namespace CS1Turbo.Optimizations
             if (!self && (ContainsToken(identity, "MoreFPS") || ContainsToken(identity, "CullingIntelligente"))) result.MoreFpsDetected = true;
             if (!self && (ContainsToken(identity, "MultiCoreSimulationBoost") || ContainsToken(identity, "Watki") ||
                 ContainsToken(identity, "3850568136"))) result.McsbDetected = true;
+            if (!self && (ContainsToken(identity, "WatchIt") || ContainsToken(identity, "Watch It!") ||
+                ContainsToken(identity, "WatchItRevisited"))) result.WatchItDetected = true;
         }
 
         // A folder is not a mod identity. Remove its self-name marker before feeding

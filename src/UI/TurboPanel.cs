@@ -315,6 +315,10 @@ namespace CS1Turbo.UI
             ProfilerSnapshot s = profiler.Latest;
             GUILayout.Label("Bottleneck: " + s.Bottleneck);
             GUILayout.Label("Watchdog Tripped: " + SafetyGuard.GetTrippedSummary());
+            if (gpu != null && gpu.CompatDetection != null && gpu.CompatDetection.WatchItDetected)
+                GUILayout.Label("GC Tip: Watch It! detected (can add ~1-2 MB/s UI alloc churn).");
+            else if (s.GcAllocKBPerSec > 4000f)
+                GUILayout.Label("GC Alloc: " + (s.GcAllocKBPerSec / 1024f).ToString("F1") + " MB/s (high churn increases Boehm STW pauses)");
             if (cfg.BaselineAvgFps > 1f)
             {
                 GUILayout.Label(string.Format("Baseline: {0:F1} FPS -> Now: {1:F1} FPS ({2:+0.0;-0.0})", cfg.BaselineAvgFps, s.AvgFps, s.AvgFps - cfg.BaselineAvgFps));
