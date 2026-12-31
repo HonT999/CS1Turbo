@@ -33,14 +33,16 @@ namespace CS1Turbo.Optimizations
 
         // Harmony priorities nested cleanly with TreeAtlasThrottle (800/0),
         // RenderDiagProfiler (400/400), and TreeInstancer.BeginRenderingPostfix (Last).
-        public const int LateUpdatePrefixPriority = Priority.First;       // 800
-        public const int LateUpdateFinalizerPriority = Priority.Last;     // 0
-        public const int TreeBeginPrefixPriority = Priority.VeryHigh;     // 700
-        public const int TreeBeginFinalizerPriority = Priority.VeryLow;   // 100
-        public const int UpdateMeshPrefixPriority = Priority.High;        // 600
-        public const int UpdateMeshFinalizerPriority = Priority.Low;      // 300
-        public const int MegaUpdateMeshPrefixPriority = Priority.High;    // 600
-        public const int MegaUpdateMeshFinalizerPriority = Priority.Low;  // 300
+        // Frames the RenderManager render loop via UpdateColorMap (Prefix) and LightSystem.EndRendering
+        // (Finalizer) instead of MonoBehaviour.LateUpdate so FPS Booster / PatchLoader renames cannot break it.
+        public const int FrameBeginPrefixPriority = Priority.First;         // 800
+        public const int FrameEndFinalizerPriority = Priority.Last;         // 0
+        public const int TreeBeginPrefixPriority = Priority.VeryHigh;       // 700
+        public const int TreeBeginFinalizerPriority = Priority.VeryLow;     // 100
+        public const int UpdateMeshPrefixPriority = Priority.High;          // 600
+        public const int UpdateMeshFinalizerPriority = Priority.Low;        // 300
+        public const int MegaUpdateMeshPrefixPriority = Priority.High;      // 600
+        public const int MegaUpdateMeshFinalizerPriority = Priority.Low;    // 300
 
         private static bool _isPatched = false;
         private static bool _runtimeEnabled = false;
@@ -246,9 +248,14 @@ namespace CS1Turbo.Optimizations
 
             try
             {
-                MethodInfo mLateUpdate = typeof(RenderManager).GetMethod("LateUpdate", instFlags, null, Type.EmptyTypes, null);
-                if (mLateUpdate == null || mLateUpdate.ReturnType != typeof(void))
-                    throw new MissingMethodException("RenderManager", "LateUpdate");
+                MethodInfo mFrameBegin = typeof(RenderManager).GetMethod("UpdateColorMap", instFlags, null, Type.EmptyTypes, null);
+                if (mFrameBegin == null || mFrameBegin.ReturnType != typeof(void))
+                    throw new MissingMethodException("RenderManager", "UpdateColorMap");
+
+                MethodInfo mFrameEnd = typeof(LightSystem).GetMethod("EndRendering", instFlags, null,
+                    new Type[] { typeof(RenderManager.CameraInfo) }, null);
+                if (mFrameEnd == null || mFrameEnd.ReturnType != typeof(void))
+                    throw new MissingMethodException("LightSystem", "EndRendering");
 
                 MethodInfo mTreeBegin = typeof(TreeManager).GetMethod("BeginRenderingImpl", instFlags, null,
                     new Type[] { typeof(RenderManager.CameraInfo) }, null);
@@ -266,8 +273,8 @@ namespace CS1Turbo.Optimizations
                     throw new MissingMethodException("MegaRenderGroup", "UpdateMesh");
 
                 Type self = typeof(RenderGroupRebuildPacer);
-                MethodInfo pLatePre = self.GetMethod("LateUpdatePrefix", statFlags);
-                MethodInfo pLateFin = self.GetMethod("LateUpdateFinalizer", statFlags);
+                MethodInfo pFrameBegin = self.GetMethod("FrameBeginPrefix", statFlags);
+                MethodInfo pFrameEnd = self.GetMethod("FrameEndFinalizer", statFlags);
                 MethodInfo pTreePre = self.GetMethod("TreeBeginPrefix", statFlags);
                 MethodInfo pTreeFin = self.GetMethod("TreeBeginFinalizer", statFlags);
                 MethodInfo pMeshPre = self.GetMethod("UpdateMeshPrefix", statFlags);
@@ -275,13 +282,15 @@ namespace CS1Turbo.Optimizations
                 MethodInfo pMegaPre = self.GetMethod("MegaUpdateMeshPrefix", statFlags);
                 MethodInfo pMegaFin = self.GetMethod("MegaUpdateMeshFinalizer", statFlags);
 
-                HarmonyMethod hmLatePre = new HarmonyMethod(pLatePre);
-                hmLatePre.priority = LateUpdatePrefixPriority;
-                HarmonyMethod hmLateFin = new HarmonyMethod(pLateFin);
-                hmLateFin.priority = LateUpdateFinalizerPriority;
-                harmony.Patch(mLateUpdate, hmLatePre, null, null, hmLateFin);
-                installedTargets[installedCount] = mLateUpdate; installedPatches[installedCount++] = pLatePre;
-                installedTargets[installedCount] = mLateUpdate; installedPatches[installedCount++] = pLateFin;
+                HarmonyMethod hmFrameBegin = new HarmonyMethod(pFrameBegin);
+                hmFrameBegin.priority = FrameBeginPrefixPriority;
+                harmony.Patch(mFrameBegin, hmFrameBegin, null, null, null);
+                installedTargets[installedCount] = mFrameBegin; installedPatches[installedCount++] = pFrameBegin;
+
+                HarmonyMethod hmFrameEnd = new HarmonyMethod(pFrameEnd);
+                hmFrameEnd.priority = FrameEndFinalizerPriority;
+                harmony.Patch(mFrameEnd, null, null, null, hmFrameEnd);
+                installedTargets[installedCount] = mFrameEnd; installedPatches[installedCount++] = pFrameEnd;
 
                 HarmonyMethod hmTreePre = new HarmonyMethod(pTreePre);
                 hmTreePre.priority = TreeBeginPrefixPriority;
@@ -359,10 +368,18 @@ namespace CS1Turbo.Optimizations
             return _frameRebuildTicks < _budgetTicks;
         }
 
-        public static void LateUpdatePrefix()
+        public static void FrameBeginPrefix()
         {
             if (!_runtimeEnabled || _tripped || Thread.CurrentThread.ManagedThreadId != _mainThreadId)
                 return;
+            // Self-heal if a previous frame aborted before LightSystem.EndRendering.
+            if (_inLateUpdate)
+            {
+                if (_rebuildsThisFrame > 0 || !_skippedDueToCollisionThisFrame)
+                    _consecutiveCollisionSkipFrames = 0;
+                else
+                    _consecutiveCollisionSkipFrames++;
+            }
             _inLateUpdate = true;
             _inMegaUpdateMesh = false;
             _frameRebuildTicks = 0L;
@@ -372,8 +389,8 @@ namespace CS1Turbo.Optimizations
             _skippedDueToCollisionThisFrame = false;
         }
 
-        // Void Harmony finalizer preserves the original exception.
-        public static void LateUpdateFinalizer()
+        // Void Harmony finalizer preserves the original exception and runs even if skipped by another prefix.
+        public static void FrameEndFinalizer()
         {
             if (_inLateUpdate)
             {

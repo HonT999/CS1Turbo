@@ -5,6 +5,9 @@
 #   4. RenderGroupRebuildPacer unit tests (anti-hole, min-1, budget, collision+starvation, _inMegaUpdateMesh, circuit breaker, SafeMode)
 #   5. TreeAtlasThrottle unit tests (DynamicMethod zero-alloc getters, deadzone clamp/restore, counters, CompatMcsb/SafeMode)
 #   6. BenchB03Pacing140.ps1 static protocol checks, SelfTest, read-only PreflightOnly
+param(
+    [switch]$SkipLivePreflight
+)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -148,7 +151,7 @@ $bf = [Reflection.BindingFlags]'Public,NonPublic,Static'
 $rbpType = $relAsm.GetType('CS1Turbo.Optimizations.RenderGroupRebuildPacer', $true)
 $tatType = $relAsm.GetType('CS1Turbo.Optimizations.TreeAtlasThrottle', $true)
 $rbpHot = @(
-    'LateUpdatePrefix', 'LateUpdateFinalizer',
+    'FrameBeginPrefix', 'FrameEndFinalizer',
     'TreeBeginPrefix', 'TreeBeginFinalizer',
     'ShouldAllowExistingMeshRebuild',
     'UpdateMeshPrefix', 'UpdateMeshFinalizer',
@@ -206,8 +209,8 @@ function Invoke-MegaPre($layer) {
     return [pscustomobject]@{ Allow = $ret; State = [long]$args.GetValue(1) }
 }
 
-$mLatePre = $rbpType.GetMethod('LateUpdatePrefix', $bf)
-$mLateFin = $rbpType.GetMethod('LateUpdateFinalizer', $bf)
+$mLatePre = $rbpType.GetMethod('FrameBeginPrefix', $bf)
+$mLateFin = $rbpType.GetMethod('FrameEndFinalizer', $bf)
 $mMeshFin = $rbpType.GetMethod('UpdateMeshFinalizer', $bf)
 $mMegaFin = $rbpType.GetMethod('MegaUpdateMeshFinalizer', $bf)
 $mSimBudget = $rbpType.GetMethod('SimulateElapsedRebuildMsForTest', $bf)
@@ -311,7 +314,29 @@ $rtrip = Invoke-MeshPre $existingRg
 if (-not $rtrip.Allow) { throw 'Tripped pacer must pass through to vanilla!' }
 $mLateFin.Invoke($null, @()) | Out-Null
 
-# 4g. SafeMode disables UpdateConfig
+# 4g. FPS Booster compat: hooks resolve UpdateColorMap/LightSystem.EndRendering and never MonoBehaviour.LateUpdate
+$rbpInstFlags = [Reflection.BindingFlags]'Instance,Public,NonPublic,DeclaredOnly'
+$rmUpdateColor = $gameAsm.GetType('RenderManager', $true).GetMethod('UpdateColorMap', $rbpInstFlags, $null, [Type]::EmptyTypes, $null)
+$lsEndRender = $gameAsm.GetType('LightSystem', $true).GetMethod('EndRendering', $rbpInstFlags, $null, [Type[]]@($gameAsm.GetType('RenderManager+CameraInfo', $true)), $null)
+if ($null -eq $rmUpdateColor -or $rmUpdateColor.ReturnType -ne [void]) { throw 'RenderManager.UpdateColorMap() signature missing!' }
+if ($null -eq $lsEndRender -or $lsEndRender.ReturnType -ne [void]) { throw 'LightSystem.EndRendering(CameraInfo) signature missing!' }
+$rbpSrc = [IO.File]::ReadAllText((Join-Path $root 'src\Optimizations\RenderGroupRebuildPacer.cs'))
+if ($rbpSrc.Contains('GetMethod("LateUpdate"')) { throw 'RenderGroupRebuildPacer must NOT hook MonoBehaviour.LateUpdate (FPS Booster compat)!' }
+
+# 4h. Self-healing rollover when FrameBeginPrefix runs consecutively without FrameEndFinalizer
+$rbpType.GetMethod('ResetTestState', $bf).Invoke($null, @()) | Out-Null
+$rbpType.GetMethod('ConfigureForTest', $bf).Invoke($null, @($true, $true, [single]4.0)) | Out-Null
+$mLatePre.Invoke($null, @()) | Out-Null
+$mSimTree.Invoke($null, @([single]5.0)) | Out-Null
+$rSkip = Invoke-MeshPre $existingRg
+if ($rSkip.Allow) { throw 'Expected deferred rebuild during simulated collision frame before rollover' }
+# Consecutive FrameBeginPrefix (no FrameEndFinalizer in between) must close out prior skip count
+$mLatePre.Invoke($null, @()) | Out-Null
+$skipsRoll = [int]$rbpType.GetProperty('ConsecutiveCollisionSkipFramesForTest', $bf).GetValue($null, $null)
+if ($skipsRoll -ne 1) { throw "Expected ConsecutiveCollisionSkipFrames=1 after self-healing rollover, got $skipsRoll" }
+$mLateFin.Invoke($null, @()) | Out-Null
+
+# 4i. SafeMode disables UpdateConfig
 $rtType = $relAsm.GetType('CS1Turbo.CS1TurboRuntime', $true)
 $rbpType.GetMethod('ResetTestState', $bf).Invoke($null, @()) | Out-Null
 $rbpType.GetMethod('ConfigureForTest', $bf).Invoke($null, @($true, $true, [single]4.0)) | Out-Null
@@ -399,7 +424,11 @@ foreach ($reqTok in '-noWorkshop', '-force-d3d11', 'SET_PAUSED 1', 'SET_SPEED 1'
 }
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$benchPath" -SelfTest
 if ($LASTEXITCODE -ne 0) { throw 'BenchB03Pacing140 SelfTest failed' }
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$benchPath" -PreflightOnly
-if ($LASTEXITCODE -ne 0) { throw 'BenchB03Pacing140 PreflightOnly failed' }
+if ($SkipLivePreflight) {
+    Write-Output 'BenchB03Pacing140 PreflightOnly: SKIPPED (-SkipLivePreflight)'
+} else {
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$benchPath" -PreflightOnly
+    if ($LASTEXITCODE -ne 0) { throw 'BenchB03Pacing140 PreflightOnly failed' }
+}
 
 Write-Host "`nALL v1.4 B-03 pacing offline checks PASSED." -ForegroundColor Green
