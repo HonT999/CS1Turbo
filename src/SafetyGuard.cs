@@ -40,7 +40,8 @@ namespace CS1Turbo
                 PreviousLastAction = "Unknown";
                 try
                 {
-                    PreviousSessionUnclean = File.Exists(Path.Combine(DataDir, "CS1Turbo_Session.state"));
+                    string sessionPath = Path.Combine(DataDir, "CS1Turbo_Session.state");
+                    PreviousSessionUnclean = File.Exists(sessionPath);
                     if (!PreviousSessionUnclean) return;
                     string actionPath = Path.Combine(DataDir, "CS1Turbo_LastAction.log");
                     if (File.Exists(actionPath))
@@ -48,6 +49,8 @@ namespace CS1Turbo
                         string action = File.ReadAllText(actionPath).Replace('\r', ' ').Replace('\n', ' ').Trim();
                         if (action.Length > 0) PreviousLastAction = action;
                     }
+                    // Consume the stale sentinel so one past crash does not repeat on future restarts.
+                    try { File.Delete(sessionPath); } catch { }
                 }
                 catch (Exception ex) { LogError("SafetyGuard.CheckPreviousSession", ex); }
                 if (PreviousSessionUnclean)

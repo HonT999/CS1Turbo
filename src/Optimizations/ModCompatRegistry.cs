@@ -224,6 +224,7 @@ namespace CS1Turbo.Optimizations
             if (IsMoreFpsOwnedExternally(cfg, det)) AppendDomain(summary, "MoreFPS culling");
             if (IsMcsbOwnedExternally(cfg, det)) AppendDomain(summary, "MCSB simulation");
             string ownership = summary.Length == 0 ? "External ownership: none" : "External ownership: " + summary.ToString();
+            if (cfg != null && cfg.OverrideExternalShadows) ownership += "; Turbo Smart Shadows override";
             if (det != null && det.FpsBoosterDetected) ownership += "; FPS Booster compatible";
             return ownership;
         }

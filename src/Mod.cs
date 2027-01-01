@@ -54,8 +54,8 @@ namespace CS1Turbo
             grp.AddCheckbox("Safe Mode (disables experimental patches, restart)", cfg.SafeMode, delegate(bool val)
             {
                 cfg.SafeMode = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddButton("Full Rollback to Vanilla", delegate
             {
@@ -64,56 +64,56 @@ namespace CS1Turbo
             grp.AddCheckbox("Fast Frustum Intersect [Experimental, MIT MOREFPS] (restart)", cfg.EnableFastFrustumCull, delegate(bool val)
             {
                 cfg.EnableFastFrustumCull = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("Building Props Cache [Experimental] (restart)", cfg.EnableBuildingPropsCache, delegate(bool val)
             {
                 cfg.EnableBuildingPropsCache = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("Selective Shadow Caster [Experimental] (restart)", cfg.EnableSelectiveShadowCaster, delegate(bool val)
             {
                 cfg.EnableSelectiveShadowCaster = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("GPU Tree Instancer [Experimental] (restart)", cfg.EnableTreeInstancer, delegate(bool val)
             {
                 cfg.EnableTreeInstancer = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("GPU Tree Instancer: Building & Road Trees [Experimental] (restart)", cfg.EnableTreeInstancerAllSources, delegate(bool val)
             {
                 cfg.EnableTreeInstancerAllSources = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("GPU Vehicle LOD Instancer [Experimental] (restart)", cfg.EnableVehicleLodInstancer, delegate(bool val)
             {
                 cfg.EnableVehicleLodInstancer = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("GPU Building LOD Instancer [Experimental] (restart)", cfg.EnableBuildingLodInstancer, delegate(bool val)
             {
                 cfg.EnableBuildingLodInstancer = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("Skip Duplicate Distant Building LODs [Experimental, MIT MOREFPS] (restart)", cfg.EnableBuildingDuplicateLodCull, delegate(bool val)
             {
                 cfg.EnableBuildingDuplicateLodCull = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("RenderGroup Chunk Rebuild Pacing [Experimental] (restart)", cfg.EnableRenderGroupRebuildPacer, delegate(bool val)
             {
                 cfg.EnableRenderGroupRebuildPacer = val;
-                CS1TurboRuntime.ApplyAll();
                 cfg.Save();
+                CS1TurboRuntime.ApplyAll();
             });
             grp.AddCheckbox("Show Performance Overlay", cfg.ShowOverlay, delegate(bool val)
             {
@@ -205,9 +205,11 @@ namespace CS1Turbo
         public static void EnforceSafetyPolicy(TurboConfig cfg)
         {
             if (cfg == null) return;
-            if (cfg.SafeMode) _safeModeActive = true;
-            if (_safeModeActive || SafetyGuard.PreviousSessionUnclean)
+            if (cfg.SafeMode)
+            {
+                _safeModeActive = true;
                 DisableExperimentalOptimizations(cfg);
+            }
             if (_safeModeActive) cfg.EnableAdaptiveQuality = false;
         }
 
@@ -267,7 +269,7 @@ namespace CS1Turbo
                 Profiler.PatchSimTiming(HarmonyInstance);
                 CpuOpt.InstallPatches(HarmonyInstance, Config);
                 StartupCleanups.InstallPatches(HarmonyInstance, Config);
-                if (Config.Enabled && !SafeModeActive)
+                if (Config.Enabled && !SafeModeActive && !SafetyGuard.PreviousSessionUnclean)
                 {
                     RenderLoop.InstallPatches(HarmonyInstance, Config);
                     if (Config.EnableUiGcReduction && !UiGcOptimizer.IsPatched)

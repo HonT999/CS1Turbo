@@ -49,6 +49,7 @@ namespace CS1Turbo
 
         // GPU Optimizations (RX 6500 XT 4 GB VRAM + PCIe 3.0 x4)
         public bool EnableSmartShadows = true;
+        public bool OverrideExternalShadows = false;
         public float ShadowBaseDistance = 650f;
         public float ShadowMaxZoomDistance = 1200f;
         public int ShadowCascades = 2;
@@ -378,6 +379,7 @@ namespace CS1Turbo
                 EnableSceneTransitionGc = false;
                 EnableHighProcessPriority = false;
                 EnableSmartShadows = false;
+                OverrideExternalShadows = false;
                 EnableLayerCulling = false;
                 EnableLodTuning = false;
                 EnablePostFxTrim = false;
@@ -408,6 +410,7 @@ namespace CS1Turbo
                 EnableHighProcessPriority = false;
                 EnableAdaptiveQuality = false;
                 EnableSmartShadows = false;
+                OverrideExternalShadows = false;
                 ShadowCascades = 4;
                 EnableLayerCulling = false;
                 EnableFarClipTrim = false;

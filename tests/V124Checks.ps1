@@ -13,7 +13,7 @@ foreach ($name in 'UnityEngine','ColossalManaged','ICities','Assembly-CSharp') {
 
 $rc = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dllPath))
 $ver = $rc.GetName().Version.ToString()
-if ($ver -notin '1.2.4.0','1.3.0.0','1.4.0.0') { throw "Expected version 1.2.4.0, 1.3.0.0 or 1.4.0.0, got $ver" }
+if ($ver -notin '1.2.4.0','1.3.0.0','1.4.0.0','1.4.1.0') { throw "Expected version 1.2.4.0, 1.3.0.0, 1.4.0.0 or 1.4.1.0, got $ver" }
 Write-Output "Version: PASS ($ver)"
 
 # 1. Zero direct allocations in all 6 verified hot methods
