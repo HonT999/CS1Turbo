@@ -100,9 +100,26 @@ namespace CS1Turbo.UI
             b = GUILayout.Toggle(cfg.EnableSmartShadows, " Smart Camera-Height Shadows"); if (b != cfg.EnableSmartShadows) { cfg.EnableSmartShadows = b; changed = true; }
             if (cfg.EnableSmartShadows)
             {
-                GUILayout.Label("Shadow Distance: " + Mathf.RoundToInt(cfg.ShadowBaseDistance) + "m");
+                if (gpu != null && gpu.IsShadowDistanceCompatActive(cfg) && !cfg.OverrideExternalShadows)
+                    GUILayout.Label("  [Paused by Render It!/ACME/ULOD compat - enable Override below]");
+                b = GUILayout.Toggle(cfg.OverrideExternalShadows, "  Override External Shadow Control (Render It! / ACME)");
+                if (b != cfg.OverrideExternalShadows) { cfg.OverrideExternalShadows = b; changed = true; }
+                GUILayout.Label("Shadow Distance (Close): " + Mathf.RoundToInt(cfg.ShadowBaseDistance) + "m");
                 f = GUILayout.HorizontalSlider(cfg.ShadowBaseDistance, 120f, 2500f);
-                if (f != cfg.ShadowBaseDistance) { cfg.ShadowBaseDistance = f; changed = true; }
+                if (f != cfg.ShadowBaseDistance)
+                {
+                    cfg.ShadowBaseDistance = f;
+                    if (cfg.ShadowMaxZoomDistance < f) cfg.ShadowMaxZoomDistance = f;
+                    changed = true;
+                }
+                GUILayout.Label("Shadow Distance (Zoomed Out): " + Mathf.RoundToInt(cfg.ShadowMaxZoomDistance) + "m");
+                f = GUILayout.HorizontalSlider(cfg.ShadowMaxZoomDistance, 120f, 4000f);
+                if (f != cfg.ShadowMaxZoomDistance)
+                {
+                    cfg.ShadowMaxZoomDistance = f;
+                    if (cfg.ShadowBaseDistance > f) cfg.ShadowBaseDistance = f;
+                    changed = true;
+                }
                 if (GUILayout.Button("Shadow Cascades: " + cfg.ShadowCascades))
                 {
                     cfg.ShadowCascades = cfg.ShadowCascades == 1 ? 2 : (cfg.ShadowCascades == 2 ? 4 : 1);
@@ -238,27 +255,28 @@ namespace CS1Turbo.UI
             GUILayout.Label("FPS Booster: " + ((gpu != null && gpu.FpsBoosterDetected) ? "[detected - compatible]" : "not detected"));
             bool compatChanged = false;
             bool detectedMods = gpu != null && (gpu.RenderItDetected || gpu.RenderItPlusDetected || gpu.VisibilityControlDetected || gpu.PropControlDetected || gpu.UlodDetected || gpu.ThemeMixerDetected || gpu.LightAndShadeDetected || gpu.AcmeDetected || gpu.DynamicResModDetected || gpu.MoreFpsDetected || gpu.McsbDetected || gpu.FpsBoosterDetected);
+            string detTag = cfg.AutoDetectCompatMods ? " [detected - auto]" : " [detected]";
             b = GUILayout.Toggle(cfg.AutoDetectCompatMods, " Auto-detect Compatible Mods" + (detectedMods ? " [detected]" : ""));
             if (b != cfg.AutoDetectCompatMods) { cfg.AutoDetectCompatMods = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatRenderIt, " Render It! / Render It! Plus Compat" + ((gpu != null && (gpu.RenderItDetected || gpu.RenderItPlusDetected)) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatRenderIt, " Render It! / Render It! Plus Compat" + ((gpu != null && (gpu.RenderItDetected || gpu.RenderItPlusDetected)) ? detTag : ""));
             if (b != cfg.CompatRenderIt) { cfg.CompatRenderIt = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatVisibilityControl, " Visibility Control Compat" + ((gpu != null && gpu.VisibilityControlDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatVisibilityControl, " Visibility Control Compat" + ((gpu != null && gpu.VisibilityControlDetected) ? detTag : ""));
             if (b != cfg.CompatVisibilityControl) { cfg.CompatVisibilityControl = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatPropControl, " Prop Control Compat" + ((gpu != null && gpu.PropControlDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatPropControl, " Prop Control Compat" + ((gpu != null && gpu.PropControlDetected) ? detTag : ""));
             if (b != cfg.CompatPropControl) { cfg.CompatPropControl = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatUlod, " ULOD / Updated Compat" + ((gpu != null && gpu.UlodDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatUlod, " ULOD / Updated Compat" + ((gpu != null && gpu.UlodDetected) ? detTag : ""));
             if (b != cfg.CompatUlod) { cfg.CompatUlod = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatThemeMixer, " Theme Mixer Compat" + ((gpu != null && gpu.ThemeMixerDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatThemeMixer, " Theme Mixer Compat" + ((gpu != null && gpu.ThemeMixerDetected) ? detTag : ""));
             if (b != cfg.CompatThemeMixer) { cfg.CompatThemeMixer = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatLightAndShade, " Light and Shade Compat" + ((gpu != null && gpu.LightAndShadeDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatLightAndShade, " Light and Shade Compat" + ((gpu != null && gpu.LightAndShadeDetected) ? detTag : ""));
             if (b != cfg.CompatLightAndShade) { cfg.CompatLightAndShade = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatAcme, " ACME Camera Mod Compat" + ((gpu != null && gpu.AcmeDetected) ? " [detected]" : "") + " (keeps draw/shadow dist)");
+            b = GUILayout.Toggle(cfg.CompatAcme, " ACME Camera Mod Compat" + ((gpu != null && gpu.AcmeDetected) ? detTag : "") + " (keeps draw/shadow dist)");
             if (b != cfg.CompatAcme) { cfg.CompatAcme = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatDynamicResolution, " Dynamic Resolution Mod Compat" + ((gpu != null && (gpu.DynamicResModDetected || gpu.RenderItPlusDetected)) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatDynamicResolution, " Dynamic Resolution Mod Compat" + ((gpu != null && (gpu.DynamicResModDetected || gpu.RenderItPlusDetected)) ? detTag : ""));
             if (b != cfg.CompatDynamicResolution) { cfg.CompatDynamicResolution = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatMoreFps, " MOREFPS Compat" + ((gpu != null && gpu.MoreFpsDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatMoreFps, " MOREFPS Compat" + ((gpu != null && gpu.MoreFpsDetected) ? detTag : ""));
             if (b != cfg.CompatMoreFps) { cfg.CompatMoreFps = b; compatChanged = true; }
-            b = GUILayout.Toggle(cfg.CompatMcsb, " MultiCoreSimBoost Compat" + ((gpu != null && gpu.McsbDetected) ? " [detected]" : ""));
+            b = GUILayout.Toggle(cfg.CompatMcsb, " MultiCoreSimBoost Compat" + ((gpu != null && gpu.McsbDetected) ? detTag : ""));
             if (b != cfg.CompatMcsb) { cfg.CompatMcsb = b; compatChanged = true; }
             if (compatChanged)
             {
@@ -313,7 +331,7 @@ namespace CS1Turbo.UI
             }
 
             GUILayout.Space(4);
-            GUILayout.Label("--- Lock Settings (protect from Adaptive) ---");
+            GUILayout.Label("--- Adaptive Quality Locks (stop Adaptive from changing) ---");
             bool locksChanged = false;
             b = GUILayout.Toggle(cfg.LockShadowQuality, " Lock Shadow Cascades / Quality"); if (b != cfg.LockShadowQuality) { cfg.LockShadowQuality = b; locksChanged = true; }
             b = GUILayout.Toggle(cfg.LockShadowDistance, " Lock Shadow Distance"); if (b != cfg.LockShadowDistance) { cfg.LockShadowDistance = b; locksChanged = true; }

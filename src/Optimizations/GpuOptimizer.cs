@@ -672,9 +672,11 @@ namespace CS1Turbo.Optimizations
                 }
             }
 
-            if (!shadowLightCompat && !lodCompat && !farClipCompat && !cfg.EnableSmartShadows && _appliedShadowDist)
+            bool allowSmartShadowRestore = cfg.OverrideExternalShadows || (!shadowLightCompat && !lodCompat && !farClipCompat);
+            bool allowCascadeRestore = cfg.OverrideExternalShadows || !shadowLightCompat;
+            if (allowSmartShadowRestore && !cfg.EnableSmartShadows && _appliedShadowDist)
                 RestoreShadowDistance();
-            if (!shadowLightCompat && !cfg.EnableSmartShadows && _appliedShadowCascades)
+            if (allowCascadeRestore && !cfg.EnableSmartShadows && _appliedShadowCascades)
                 RestoreShadowCascades();
         }
 
@@ -684,8 +686,9 @@ namespace CS1Turbo.Optimizations
             _lastCfg = cfg;
             if (SafetyGuard.IsTripped("GpuOptimizer.Shadows")) return;
 
+            bool overrideShadows = cfg.OverrideExternalShadows;
             bool shadowLightCompat = IsShadowLightingCompatActive(cfg);
-            if (shadowLightCompat)
+            if (shadowLightCompat && !overrideShadows)
             {
                 ReleaseShadowLightingOwnership();
                 return;
@@ -693,11 +696,12 @@ namespace CS1Turbo.Optimizations
 
             bool lodCompat = IsLodVisibilityCompatActive(cfg);
             bool farClipCompat = IsFarClipCompatActive(cfg);
-            bool shadowDistBlocked = lodCompat || farClipCompat;
+            bool shadowDistBlocked = !overrideShadows && (shadowLightCompat || lodCompat || farClipCompat);
+            bool shadowCascadesBlocked = !overrideShadows && shadowLightCompat;
             if (!cfg.Enabled || !cfg.EnableSmartShadows)
             {
                 if (!shadowDistBlocked && _appliedShadowDist) RestoreShadowDistance();
-                if (_appliedShadowCascades) RestoreShadowCascades();
+                if (!shadowCascadesBlocked && _appliedShadowCascades) RestoreShadowCascades();
                 return;
             }
             if (shadowDistBlocked && _appliedShadowDist)
@@ -707,13 +711,13 @@ namespace CS1Turbo.Optimizations
 
             try
             {
-                ApplyFrameShadows(cfg, shadowDistBlocked);
+                ApplyFrameShadows(cfg, shadowDistBlocked, shadowCascadesBlocked);
                 SafetyGuard.RecordSuccess("GpuOptimizer.Shadows");
             }
             catch (Exception ex) { SafetyGuard.RecordError("GpuOptimizer.Shadows", ex); }
         }
 
-        private void ApplyFrameShadows(TurboConfig cfg, bool lodCompat)
+        private void ApplyFrameShadows(TurboConfig cfg, bool shadowDistBlocked, bool shadowCascadesBlocked)
         {
             CameraController cc = CameraControllerRef.Get();
             if (cc == null) return;
@@ -722,19 +726,19 @@ namespace CS1Turbo.Optimizations
             float zoom = Mathf.Clamp(cc.m_currentSize, 40f, 3000f);
             float t = Mathf.InverseLerp(80f, 1400f, zoom);
 
-            if (!lodCompat && !cfg.LockShadowDistance)
+            if (!shadowDistBlocked)
             {
                 EnsureShadowDistCaptured(cc);
                 float targetDist = Mathf.Lerp(cfg.ShadowBaseDistance, cfg.ShadowMaxZoomDistance, t) * AdaptiveShadowDistMult;
                 targetDist = Mathf.Clamp(targetDist, 140f, 2500f);
-                if (Mathf.Abs(QualitySettings.shadowDistance - targetDist) > 10f)
+                if (Mathf.Abs(QualitySettings.shadowDistance - targetDist) > 1f)
                     QualitySettings.shadowDistance = targetDist;
                 cc.m_maxShadowDistance = targetDist;
                 _appliedShadowDist = true;
             }
 
-            // LockShadowDistance is decoupled from LockShadowQuality so locking distance never freezes cascades.
-            if (!cfg.LockShadowQuality)
+            // Adaptive locks live in AdaptiveQualityEngine so manual Smart Shadows remain responsive.
+            if (!shadowCascadesBlocked)
             {
                 EnsureShadowCascadesCaptured();
                 int wantCascades = AdaptiveShadowCascadesOverride > 0 ? AdaptiveShadowCascadesOverride : cfg.ShadowCascades;
